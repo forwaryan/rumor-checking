@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AnalysisRun, AnalysisRunComparison, ClaimResult, Evidence, EvidenceSnapshot } from "@/types/report";
 import { getEvidenceSnapshotView } from "@/lib/evidence-snapshot";
-import { EvidenceCard } from "@/components/evidence-list";
+import { EvidenceCard, EvidenceList, RetrievalHitsList } from "@/components/evidence-list";
 import { ClaimList } from "@/components/claim-list";
 import { RunVersions } from "@/components/recheck-panel";
 import { parseReport } from "@/lib/api-client";
@@ -134,10 +134,45 @@ describe("evidence snapshot rendering", () => {
     expect(markup).toContain("并非本轮重新抓取");
   });
 
-  it.each(["supported", "conflicting"] as const)("passes snapshots through %s claim evidence cards", (verdict) => {
+  it("labels an older clarification's publication date separately from its later capture time", () => {
+    const report = parseReport({
+      sources: [{ ...evidence, title: "官方澄清", published_at: "2021-03-01T00:00:00+08:00" }],
+      evidence_snapshots: [snapshot],
+    });
+    const markup = renderToStaticMarkup(createElement(EvidenceList, {
+      evidence: report.sources, report, isOpen: true, onToggle: () => {},
+    }));
+    expect(markup).toContain("官方澄清");
+    expect(markup).toContain('来源发布时间：<time dateTime="2021-03-01">2021-03-01</time>');
+    expect(markup).toContain(`<dt>留档时间</dt><dd><time dateTime="${snapshot.captured_at}">${snapshot.captured_at}</time></dd>`);
+  });
+
+  it.each(["", "日期无效", "2025-02-29T00:15:00+08:00"])("shows an unknown publication date for %j", (published_at) => {
+    const markup = renderToStaticMarkup(createElement(EvidenceCard, {
+      item: { ...evidence, published_at }, snapshots: [snapshot],
+    }));
+    expect(markup).toContain("来源发布时间：未知");
+    expect(markup).toContain(snapshot.captured_at);
+  });
+
+  it("shows publication dates without promoting unaccepted search hits to evidence", () => {
+    const markup = renderToStaticMarkup(createElement(RetrievalHitsList, {
+      hits: [{ ...evidence, published_at: "2020-02-29", snapshot_id: undefined }],
+      isOpen: true, onToggle: () => {},
+    }));
+    expect(markup).toContain("检索命中（未被采信）");
+    expect(markup).toContain("没有被任何核查点当作判定证据");
+    expect(markup).toContain('来源发布时间：<time dateTime="2020-02-29">2020-02-29</time>');
+    expect(markup).not.toContain("留档时间");
+  });
+
+  it.each(["supported", "conflicting"] as const)("passes publication dates and snapshots through %s claim evidence cards", (verdict) => {
+    const datedEvidence = { ...evidence, published_at: "2021-03-01T00:00:00.123456Z" };
     const claim: ClaimResult = { claim: "事项", verdict, claim_type: "fact", confidence: "high", notes: "",
-      evidence: verdict === "conflicting" ? [evidence, { ...evidence, stance: "refutes" }] : [evidence] };
+      evidence: verdict === "conflicting" ? [datedEvidence, { ...datedEvidence, stance: "refutes" }] : [datedEvidence] };
     const markup = renderToStaticMarkup(createElement(ClaimList, { claims: [claim], snapshots: [snapshot], isOpen: true, onToggle: () => {} }));
+    expect(markup).toContain(`claim-item__verdict--${verdict}`);
+    expect(markup).toContain('来源发布时间：<time dateTime="2021-03-01">2021-03-01</time>');
     expect(markup).toContain("网页正文（提取文本）");
     expect(markup).toContain('<mark class="evidence-snapshot__quote">原文𠮷</mark>');
   });

@@ -13,7 +13,9 @@ import logging
 import re
 import time
 from datetime import UTC, datetime
-from urllib.parse import quote_plus
+from html import unescape
+from html.parser import HTMLParser
+from urllib.parse import quote_plus, urljoin, urlsplit
 
 from backend.app.core.config import Settings, get_settings
 from backend.app.services.progress import emit_api_call, get_retrieval_stage_key
@@ -22,18 +24,147 @@ from backend.app.services.retrieval_provider import _authority_score
 
 logger = logging.getLogger(__name__)
 
-_PIYAO_SEARCH_URL = (
-    "https://www.piyao.org.cn/s?wd={query}"
-)
+_PIYAO_ORIGIN = "https://www.piyao.org.cn"
+_PIYAO_SEARCH_URL = f"{_PIYAO_ORIGIN}/s?wd={{query}}"
+_PIYAO_HOSTS = {"piyao.org.cn", "www.piyao.org.cn"}
+_RESULT_CLASSES = {"result", "search-result", "result-item"}
+_NON_METADATA_TAGS = {"a", "h1", "h2", "h3", "h4", "h5", "h6", "script", "style", "template"}
+_NON_METADATA_CLASSES = {"title", "headline", "summary", "desc", "description", "section", "tag", "tags", "topic", "label", "badge"}
+_VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 
-_ITEM_RE = re.compile(
-    r'<div[^>]*class="[^"]*result[^"]*"[^>]*>(.*?)</div>\s*(?=<div[^>]*class="[^"]*result|$)',
-    re.DOTALL,
+_TITLE_LINK_RE = re.compile(r'<a\b[^>]*?\shref="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
+_SNIPPET_CLASSES = re.compile(r"content|desc|summary")
+_SNIPPET_RE = re.compile(
+    rf'<(p|span)[^>]*class="[^"]*(?:{_SNIPPET_CLASSES.pattern})[^"]*"[^>]*>(.*?)</\1>', re.DOTALL,
 )
-_TITLE_LINK_RE = re.compile(r'<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
-_SNIPPET_RE = re.compile(r'<(?:p|span)[^>]*class="[^"]*(?:content|desc|summary)[^"]*"[^>]*>(.*?)</(?:p|span)>', re.DOTALL)
-_DATE_RE = re.compile(r'(\d{4})[-.年/](\d{1,2})[-.月/](\d{1,2})')
+_DATE_RE = re.compile(r'(?<!\d)(\d{4})[-.年/](\d{1,2})[-.月/](\d{1,2})(?!\d)')
 _TAG_RE = re.compile(r"<[^>]+>")
+
+
+class _ResultCardParser(HTMLParser):
+    """Keep each result's original markup within its own container."""
+
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        self._html = html
+        self._line_offsets = [0, *(match.end() for match in re.finditer("\n", html))]
+        self._starts: dict[str, list[int | None]] = {"div": [], "li": []}
+        self._cards: dict[str, list[tuple[int, str]]] = {"div": [], "li": []}
+        self.feed(html)
+        self.close()
+
+    def _offset(self) -> int:
+        line, column = self.getpos()
+        return self._line_offsets[line - 1] + column
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._starts:
+            classes = (dict(attrs).get("class") or "").split()
+            is_card = tag == "li" or not _RESULT_CLASSES.isdisjoint(classes)
+            start = self._offset() + len(self.get_starttag_text()) if is_card else None
+            self._starts[tag].append(start)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self._starts.get(tag):
+            return
+        start = self._starts[tag].pop()
+        if start is None:
+            return
+        cards = self._cards[tag]
+        # A result-like wrapper can contain actual cards of the same kind.
+        if cards and cards[-1][0] > start:
+            return
+        item = self._html[start:self._offset()]
+        if _TITLE_LINK_RE.search(item):
+            cards.append((start, item))
+
+    def items(self) -> list[str]:
+        return [item for _, item in self._cards["div"] or self._cards["li"]]
+
+
+class _PublicationDateParser(HTMLParser):
+    """Read publication fields outside the headline, snippet and topic labels."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._scopes: list[tuple[str, bool, list[str] | None]] = []
+        self._fields: dict[str, list[str]] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _VOID_TAGS:
+            return
+        attributes = dict(attrs)
+        class_attribute = attributes.get("class") or ""
+        classes = set(class_attribute.split())
+        class_parts = {part for name in classes for part in name.split("-")}
+        _, excluded, field = self._scopes[-1] if self._scopes else ("", False, None)
+        excluded = (
+            excluded
+            or tag in _NON_METADATA_TAGS
+            or not _NON_METADATA_CLASSES.isdisjoint(class_parts)
+            or (tag in {"p", "span"} and _SNIPPET_CLASSES.search(class_attribute) is not None)
+        )
+        if not excluded and field is None and tag in {"time", "span", "p"}:
+            kind = "publish-date" if "publish-date" in classes else "date"
+            if kind in classes and kind not in self._fields:
+                machine_date = attributes.get("datetime") if tag == "time" else None
+                self._fields[kind] = [machine_date] if machine_date else []
+                if not machine_date:
+                    field = self._fields[kind]
+        self._scopes.append((tag, excluded, field))
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self._scopes) - 1, -1, -1):
+            if self._scopes[index][0] == tag:
+                del self._scopes[index:]
+                break
+
+    def handle_data(self, data: str) -> None:
+        if self._scopes:
+            _, excluded, field = self._scopes[-1]
+            if not excluded and field is not None:
+                field.append(data)
+
+    def parse(self, item_html: str) -> str:
+        self.feed(item_html)
+        self.close()
+        # Prefer an explicitly labeled publication field over the legacy date class.
+        parts = self._fields.get("publish-date", self._fields.get("date", []))
+        match = _DATE_RE.search("".join(parts))
+        if match:
+            try:
+                year, month, day = map(int, match.groups())
+                return datetime(year, month, day, tzinfo=UTC).isoformat()
+            except ValueError:
+                pass
+        return ""
+
+
+def _official_article_url(href: str) -> str | None:
+    href = unescape(href).strip()
+    # Browsers can reinterpret backslashes or discard control characters.
+    if not href or re.search(r"[\x00-\x20\x7f\\]", href):
+        return None
+    try:
+        if href.startswith("//"):
+            href = f"https:{href}"
+        parts = urlsplit(href)
+        if not parts.scheme:
+            href = urljoin(_PIYAO_ORIGIN, href)
+            parts = urlsplit(href)
+        host = parts.hostname
+        if parts.scheme not in {"http", "https"} or host not in _PIYAO_HOSTS or parts.username is not None:
+            return None
+        default_port = 443 if parts.scheme == "https" else 80
+        if parts.port not in {None, default_port} or parts.netloc.endswith(":"):
+            return None
+    except ValueError:
+        return None
+    if parts.netloc.lower() != host:
+        # Remove only the explicit default port before evidence grouping uses netloc.
+        start = href.index("://") + 3
+        return f"{href[:start]}{host}{href[start + len(parts.netloc):]}"
+    return href
 
 
 class PiyaoSearchProvider:
@@ -123,42 +254,27 @@ class PiyaoSearchProvider:
     def _parse_results(self, html: str, query_text: str, max_results: int) -> list[SearchResult]:
         results: list[SearchResult] = []
 
-        items = _ITEM_RE.findall(html)
-        if not items:
-            items = re.findall(r'<li[^>]*>(.*?)</li>', html, re.DOTALL)
-
-        for i, item_html in enumerate(items[:max_results]):
+        for i, item_html in enumerate(_ResultCardParser(html).items()):
+            if len(results) >= max_results:
+                break
             link_match = _TITLE_LINK_RE.search(item_html)
             if not link_match:
                 continue
 
-            href = link_match.group(1).strip()
-            title_raw = link_match.group(2).strip()
-            title = _TAG_RE.sub("", title_raw).strip()
-            if not title:
+            href = _official_article_url(link_match.group(1))
+            title = _TAG_RE.sub("", link_match.group(2)).strip()
+            if not href or not title:
                 continue
 
-            if not href.startswith("http"):
-                if href.startswith("/"):
-                    href = f"https://www.piyao.org.cn{href}"
-                else:
-                    continue
-
             snippet_match = _SNIPPET_RE.search(item_html)
-            snippet = _TAG_RE.sub("", snippet_match.group(1)).strip() if snippet_match else ""
+            snippet = _TAG_RE.sub("", snippet_match.group(2)).strip() if snippet_match else ""
 
-            date_match = _DATE_RE.search(item_html)
-            published_at = ""
-            if date_match:
-                try:
-                    y, m, d = int(date_match.group(1)), int(date_match.group(2)), int(date_match.group(3))
-                    published_at = datetime(y, m, d, tzinfo=UTC).isoformat()
-                except (ValueError, OverflowError):
-                    pass
+            published_at = _PublicationDateParser().parse(item_html)
 
             results.append(SearchResult(
                 result_id=f"piyao_{i}",
                 case_id="real_search",
+                query=query_text,
                 title=title,
                 url=href,
                 snippet=snippet[:300],
