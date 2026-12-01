@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from backend.app.models.schemas import ClaimItem, ClaimResult, EvidenceGap, NormalizedEvent
 from backend.app.services.per_claim_retriever import _build_focused_query, _claim_needs_retrieval
 from backend.app.services.retrieval_models import RetrievalBundle, SearchResult
@@ -268,6 +270,64 @@ def test_focused_queries_rotate_without_starving_unchecked_claims():
                                     claim_results=results, searched_claims=searched)
     assert any("未被核查的声明" in query for query in selected)
     assert searched == {claim.claim for claim in claims}
+
+
+def test_refinement_rounds_deduplicate_queries_and_prioritize_unsearched_claims():
+    from backend.app.services.per_claim_retriever import enrich_retrieval_for_claims
+
+    queries = []
+
+    class Service:
+        def retrieve_for_event(self, event, request_context):
+            query = request_context["force_retrieval_query"]
+            queries.append(query)
+            return RetrievalBundle(query=query)
+
+    suggestions = [
+        ["共同 公告", "票价一"], ["共同  公告", "票价二"],
+        ["运营时间", "开放时间"], ["共同 公告", "首查票价"],
+    ]
+    claims = [_fact(f"待核声明{index}") for index in range(len(suggestions))]
+    results = [ClaimResult(
+        claim=claim.claim, claim_type="fact", verdict="supported", confidence="high", notes="",
+        evidence_gaps=[EvidenceGap(dimension="price", description="票价待核实", suggested_queries=options)],
+    ) for claim, options in zip(claims, suggestions, strict=True)]
+    searched = set()
+    attempted = set()
+    bundle = _base_bundle()
+    for iteration, expected in enumerate([{"共同 公告", "运营时间"}, {"首查票价", "票价一", "票价二"}, {"开放时间"}]):
+        queries.clear()
+        assert enrich_retrieval_for_claims(
+            claims, bundle, Service(), _event(), iteration=iteration, claim_results=results,
+            searched_claims=searched, attempted_queries=attempted,
+        ) is bundle
+        assert len(queries) == len(expected)
+        assert set(queries) == expected
+
+
+@pytest.mark.parametrize("text,previous_query,expected", [
+    ("博物馆临时关闭", "博物馆临时关闭 真实数量", ["博物馆临时关闭 官方回应"]),
+    ("博物馆临时关闭" * 10, "博物馆临时关闭" * 10, []),
+])
+def test_refinement_query_angles_skip_repeated_options(text, previous_query, expected):
+    from backend.app.services.per_claim_retriever import enrich_retrieval_for_claims
+
+    queries = []
+
+    class Service:
+        def retrieve_for_event(self, event, request_context):
+            query = request_context["force_retrieval_query"]
+            queries.append(query)
+            return RetrievalBundle(query=query)
+
+    bundle = _base_bundle()
+    outcome = ClaimResult(claim=text, claim_type="fact", verdict="insufficient", confidence="low", notes="")
+    result = enrich_retrieval_for_claims(
+        [_fact(text)], bundle, Service(), _event(), iteration=1, claim_results=[outcome],
+        attempted_queries={previous_query},
+    )
+    assert result is bundle
+    assert queries == expected
 
 
 def test_enrich_preserves_existing_ids_and_pins_new_collisions():
