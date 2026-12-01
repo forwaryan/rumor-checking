@@ -1,6 +1,7 @@
 "use client";
 
 import type { TimelineNode } from "@/types/report";
+import { formatPublishedDate } from "@/lib/source-date";
 import { SectionHeader } from "@/components/section-header";
 
 interface TimelineSectionProps {
@@ -9,15 +10,13 @@ interface TimelineSectionProps {
   onToggle: () => void;
 }
 
-function formatPublishedAt(iso: string): string {
-  if (!iso) return "时间未知";
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  const y = parsed.getFullYear();
-  const m = String(parsed.getMonth() + 1).padStart(2, "0");
-  const d = String(parsed.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
+const timelineRoleLabels: Record<TimelineNode["node_type"], string> = {
+  origin: "传播起点",
+  amplification: "传播扩散",
+  peak: "传播高峰",
+  turn: "传播转折",
+  clarification: "后续澄清",
+};
 
 export function TimelineSection({ timeline, isOpen, onToggle }: TimelineSectionProps) {
   if (timeline.length === 0) return null;
@@ -27,19 +26,24 @@ export function TimelineSection({ timeline, isOpen, onToggle }: TimelineSectionP
       <div id="timeline-section" className="section-card__body" hidden={!isOpen}>
         {isOpen && (
           <div className="timeline">
-            {timeline.map((node, i) => (
-              <div key={`${node.url}-${i}`} className={`timeline__node timeline__node--${node.node_type}`}>
-                <div className="timeline__node-title">
-                  {node.url ? (
-                    <a href={node.url} target="_blank" rel="noreferrer">{node.title}</a>
-                  ) : (
-                    node.title
-                  )}
+            {timeline.map((node, i) => {
+              const publishedDate = formatPublishedDate(node.published_at);
+              return (
+                <div key={`${node.url}-${i}`} className={`timeline__node timeline__node--${node.node_type}`}>
+                  <div className="timeline__node-title">
+                    {node.url ? (
+                      <a href={node.url} target="_blank" rel="noreferrer">{node.title}</a>
+                    ) : (
+                      node.title
+                    )}
+                  </div>
+                  <div className="timeline__node-meta">
+                    <span>{timelineRoleLabels[node.node_type]}</span> · {node.source_name} · {publishedDate ? <time dateTime={publishedDate}>{publishedDate}</time> : "时间未知"}
+                  </div>
+                  <div className="timeline__node-summary">{node.summary}</div>
                 </div>
-                <div className="timeline__node-meta">{node.source_name} · {formatPublishedAt(node.published_at)}</div>
-                <div className="timeline__node-summary">{node.summary}</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
