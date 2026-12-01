@@ -1,8 +1,9 @@
 "use client";
 
+import { flushSync } from "react-dom";
 import type { Evidence, EvidenceSnapshot, Report } from "@/types/report";
 import { getSourceTierMeta } from "@/lib/report-utils";
-import { buildEvidenceClaimAccents, type ClaimAccent } from "@/lib/claim-accent";
+import { getClaimAccent, type ClaimAccent } from "@/lib/claim-accent";
 import { getEvidenceSnapshotView } from "@/lib/evidence-snapshot";
 import { formatPublishedDate } from "@/lib/source-date";
 import { SectionHeader } from "@/components/section-header";
@@ -11,11 +12,19 @@ const acquisitionLabels: Record<EvidenceSnapshot["acquisition"], string> = {
   fetched: "本轮抓取", cached: "缓存内容", retrieved: "搜索返回", restored: "恢复的留存内容",
 };
 
-function SnapshotDetails({ item, snapshots }: { item: Evidence; snapshots?: EvidenceSnapshot[] }) {
-  const { snapshot, highlight, warning } = getEvidenceSnapshotView(item, snapshots);
+function snapshotKindLabel(kind: EvidenceSnapshot["kind"]) {
+  return kind === "page_text" ? "网页正文（提取文本）" : "搜索摘要（非网页正文）";
+}
+
+function SnapshotDetails({ item, snapshots, sourceOnly = false }: { item: Evidence; snapshots?: EvidenceSnapshot[]; sourceOnly?: boolean }) {
+  // A representative source can show its retained text, but cannot vouch for any claim's quote.
+  const { snapshot, highlight, warning } = getEvidenceSnapshotView(
+    sourceOnly ? { ...item, stance_quote: null, quote_status: "not_provided" } : item,
+    snapshots,
+  );
   if (!snapshot) return <p className="evidence-snapshot__notice">{warning}</p>;
   return <details className="evidence-snapshot">
-    <summary>查看留存文本 · {snapshot.kind === "page_text" ? "网页正文（提取文本）" : "搜索摘要（非网页正文）"}{warning && " · 引文未核对"}</summary>
+    <summary>查看留存文本 · {snapshotKindLabel(snapshot.kind)}{warning && " · 引文未核对"}</summary>
     <div className="evidence-snapshot__body">
       <dl className="evidence-snapshot__metadata">
         <div><dt>留档时间</dt><dd><time dateTime={snapshot.captured_at}>{snapshot.captured_at}</time></dd></div>
@@ -35,41 +44,88 @@ function SnapshotDetails({ item, snapshots }: { item: Evidence; snapshots?: Evid
   </details>;
 }
 
-// Scroll to the claim card matched by index and briefly highlight it so a user
-// coming from an evidence pill sees where they landed. Guarded because the ID
-// only exists once ClaimList has rendered.
-function jumpToClaim(oneBasedIndex: number) {
-  if (typeof document === "undefined") return;
-  const el = document.getElementById(`claim-${oneBasedIndex}`);
-  if (!el) return;
-  el.scrollIntoView({ behavior: "smooth", block: "center" });
-  el.classList.add("claim-item--flash");
-  window.setTimeout(() => el.classList.remove("claim-item--flash"), 1400);
+function jumpToClaim(ordinal: number) {
+  const collapsedHeader = document.querySelector<HTMLButtonElement>('button[aria-controls="claim-section"][aria-expanded="false"]');
+  // The collapsed ClaimList does not render the destination until it opens.
+  if (collapsedHeader) flushSync(() => collapsedHeader.click());
+  const target = document.getElementById(`claim-${ordinal}`);
+  if (!target) return;
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ behavior: reduceMotion ? "instant" : "smooth", block: "center" });
+  if (!reduceMotion) {
+    target.classList.add("claim-item--flash");
+    window.setTimeout(() => target.classList.remove("claim-item--flash"), 1400);
+  }
+}
+
+type ClaimCitations = Map<number, Evidence[]>;
+
+function groupClaimCitations(report?: Report | null) {
+  const sources = new Map<string, ClaimCitations>();
+  report?.claim_results.forEach((claim, i) => {
+    const ordinal = i + 1;
+    for (const item of claim.evidence) {
+      if (!item.url) continue;
+      const citations = sources.get(item.url) ?? new Map<number, Evidence[]>();
+      const references = citations.get(ordinal) ?? [];
+      references.push(item);
+      citations.set(ordinal, references);
+      sources.set(item.url, citations);
+    }
+  });
+  return sources;
+}
+
+const stanceLabels: Record<NonNullable<Evidence["stance"]>, string> = {
+  supports: "支持", refutes: "反驳", ambiguous: "不明确", irrelevant: "不相关",
+};
+
+function CitationExcerpt({ item, snapshots }: { item: Evidence; snapshots?: EvidenceSnapshot[] }) {
+  const { snapshot, highlight } = getEvidenceSnapshotView(item, snapshots);
+  const hasQuote = item.stance_quote || (item.quote_status && item.quote_status !== "not_provided");
+  return (
+    <div className="evidence-citation__reference">
+      <div className="evidence-citation__labels">
+        <strong>立场：{(item.stance && stanceLabels[item.stance]) || "未提供"}</strong>
+        <span>{highlight && snapshot ? `引文已核对 · ${snapshotKindLabel(snapshot.kind)}` : hasQuote ? "引文未核对" : "未提供引文"}</span>
+      </div>
+      {highlight && (
+        <blockquote className="evidence-citation__quote">
+          {excerptContext(highlight.before, "before")}
+          <mark className="evidence-snapshot__quote">{highlight.quote}</mark>
+          {excerptContext(highlight.after, "after")}
+        </blockquote>
+      )}
+    </div>
+  );
+}
+
+function excerptContext(text: string, side: "before" | "after") {
+  const chars = Array.from(text);
+  const limit = 24;
+  if (chars.length <= limit) return text;
+  return side === "before" ? `…${chars.slice(-limit).join("")}` : `${chars.slice(0, limit).join("")}…`;
 }
 
 export interface EvidenceCardProps {
   item: Evidence;
   snapshots?: EvidenceSnapshot[];
-  // Optional accents from claims this evidence backs. Rendered as a small stack
-  // of colored vertical bars on the card's left edge so a reader can trace the
-  // evidence back to the claim(s) it supports.
   claimAccents?: ClaimAccent[];
-  // When true, hides the "支撑核查点 #N" backlink chips. Set inside a claim's
-  // own evidence panel — the reader already knows which claim they're in, and
-  // the backlink would only offer a self-referential loop.
   hideClaimBacklink?: boolean;
+  // Only the overview passes this; an empty map means it has no claim attribution.
+  citations?: ClaimCitations;
 }
 
-export function EvidenceCard({ item, snapshots, claimAccents, hideClaimBacklink = false }: EvidenceCardProps) {
+export function EvidenceCard({ item, snapshots, claimAccents = [], hideClaimBacklink = false, citations }: EvidenceCardProps) {
   const tier = getSourceTierMeta(item.source_tier);
   const publishedDate = formatPublishedDate(item.published_at);
-  const accents = claimAccents ?? [];
-  const showBacklinks = !hideClaimBacklink && accents.length > 0;
   return (
     <div className="evidence-item">
-      {accents.length > 0 && (
+      {claimAccents.length > 0 && (
         <div className="evidence-item__accent-stack" aria-hidden="true">
-          {accents.map((a) => (
+          {claimAccents.map((a) => (
             <span key={a.index} className="evidence-item__accent" style={{ background: a.color }} />
           ))}
         </div>
@@ -91,33 +147,27 @@ export function EvidenceCard({ item, snapshots, claimAccents, hideClaimBacklink 
         <a href={item.url} target="_blank" rel="noreferrer">{item.title}</a>
       </div>
       <div className="evidence-item__snippet">{item.snippet}</div>
-      {item.relevance_reason && (
+      {!citations && item.relevance_reason && (
         <div className="evidence-item__relevance">
           <span className="evidence-item__relevance-label">相关性</span>
           {item.relevance_reason}
         </div>
       )}
-      <SnapshotDetails item={item} snapshots={snapshots} />
-      {showBacklinks && (
-        <div className="evidence-item__backlinks">
-          <span className="evidence-item__backlinks-label">支撑核查点</span>
-          {accents.map((a) => {
-            const claimOrdinal = a.index + 1;
-            return (
-              <button
-                key={a.index}
-                type="button"
-                className="evidence-item__backlink"
-                style={{ borderColor: a.color, color: a.color }}
-                onClick={() => jumpToClaim(claimOrdinal)}
-                title={`跳转到核查点 #${claimOrdinal}`}
-              >
-                #{claimOrdinal}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {citations && (citations.size > 0 ? (
+        <ul className="evidence-citations" aria-label="按核查点列出的引用">
+          {Array.from(citations, ([ordinal, references]) => (
+            <li key={ordinal} className="evidence-citation" style={{ borderInlineStartColor: getClaimAccent(ordinal - 1).color }}>
+              {hideClaimBacklink ? `引用于核查点 #${ordinal}` : (
+                <button type="button" className="evidence-citation__jump" onClick={() => jumpToClaim(ordinal)}>
+                  引用于核查点 #{ordinal}
+                </button>
+              )}
+              {references.map((reference, i) => <CitationExcerpt key={i} item={reference} snapshots={snapshots} />)}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="evidence-snapshot__notice">未提供核查点引用。</p>)}
+      <SnapshotDetails item={item} snapshots={snapshots} sourceOnly={Boolean(citations)} />
     </div>
   );
 }
@@ -126,28 +176,25 @@ export interface EvidenceListProps {
   evidence: Evidence[];
   isOpen: boolean;
   onToggle: () => void;
-  // When provided, the list precomputes claim-accent stripes so each card can
-  // point back at the claim(s) it supports. Kept optional so callers that only
-  // render "retrieval hits" (evidence not attached to any claim) can skip it.
   report?: Report | null;
 }
 
 export function EvidenceList({ evidence, isOpen, onToggle, report }: EvidenceListProps) {
   if (evidence.length === 0) return null;
-  const accentMap = report ? buildEvidenceClaimAccents(report) : null;
+  const citationsByUrl = isOpen ? groupClaimCitations(report) : null;
 
   return (
     <div className="section-card">
       <SectionHeader title="证据来源" count={evidence.length} id="evidence-section" isOpen={isOpen} onToggle={onToggle} />
       <div id="evidence-section" className="section-card__body" hidden={!isOpen}>
-        {isOpen && evidence.map((item, i) => (
-            <EvidenceCard
-              key={`${item.url}-${i}`}
-              item={item}
-              snapshots={report?.evidence_snapshots}
-              claimAccents={accentMap?.get(item.url)}
-            />
-          ))}
+        {citationsByUrl && evidence.map((item, i) => (
+          <EvidenceCard
+            key={`${item.url}-${i}`}
+            item={item}
+            snapshots={report?.evidence_snapshots}
+            citations={citationsByUrl.get(item.url) ?? new Map()}
+          />
+        ))}
       </div>
     </div>
   );

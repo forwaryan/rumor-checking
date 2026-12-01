@@ -7,6 +7,7 @@ import { EvidenceCard, EvidenceList, RetrievalHitsList } from "@/components/evid
 import { ClaimList } from "@/components/claim-list";
 import { RunVersions } from "@/components/recheck-panel";
 import { parseReport } from "@/lib/api-client";
+import { collectEvidence } from "@/lib/report-utils";
 
 const snapshot: EvidenceSnapshot = {
   snapshot_id: "a".repeat(64), url: "https://example.org/source", kind: "page_text",
@@ -147,6 +148,68 @@ describe("evidence snapshot rendering", () => {
     expect(markup).toContain(`<dt>留档时间</dt><dd><time dateTime="${snapshot.captured_at}">${snapshot.captured_at}</time></dd>`);
   });
 
+  const sharedSnapshot = { ...snapshot, text: "😀东区开放。西区关闭𠮷。" };
+  const supporting = { ...evidence, stance: "supports", stance_quote: "东区开放", quote_start: 1, quote_end: 5 };
+  const refuting = { ...evidence, stance: "refutes", stance_quote: "西区关闭𠮷", quote_start: 6, quote_end: 11 };
+
+  function renderOverview(payload: unknown) {
+    const report = parseReport(payload);
+    return renderToStaticMarkup(createElement(EvidenceList, {
+      evidence: collectEvidence(report), report, isOpen: true, onToggle: () => {},
+    }));
+  }
+
+  it.each([[2, false], [9, false], [9, true]] as const)("keeps independent claims #1 and #%i for one URL (mismatch: %s)", (ordinal, mismatch) => {
+    const markup = renderOverview({
+      sources: [supporting], evidence_snapshots: [sharedSnapshot],
+      claim_results: Array.from({ length: ordinal }, (_, index) => ({
+        claim: `事项 ${index + 1}`, verdict: "supported",
+        evidence: index === 0 ? [supporting] : index === ordinal - 1
+          ? [{ ...refuting, quote_start: mismatch ? 1 : refuting.quote_start }] : [],
+      })),
+    });
+    expect(markup.match(/href="https:\/\/example\.org\/source"/g)).toHaveLength(1);
+    expect(markup).not.toContain("支撑核查点");
+    const first = markup.indexOf("引用于核查点 #1");
+    const last = markup.indexOf(`引用于核查点 #${ordinal}`);
+    expect(first).toBeGreaterThan(-1);
+    expect(last).toBeGreaterThan(first);
+    expect(markup.slice(first, last)).toContain("立场：支持");
+    expect(markup.slice(first, last)).toContain('>东区开放</mark>');
+    expect(markup.slice(last)).toContain("立场：反驳");
+    expect(markup.match(/<mark /g)).toHaveLength(mismatch ? 1 : 2);
+    if (mismatch) {
+      expect(markup.slice(last)).toContain("引文未核对");
+      expect(markup.slice(last)).not.toContain("引文已核对");
+    } else {
+      expect(markup.slice(last)).toContain("引文已核对");
+      expect(markup.slice(last)).toContain('>西区关闭𠮷</mark>');
+    }
+  });
+
+  it("retains old sources with no claim attribution without borrowing their representative quotation", () => {
+    const markup = renderOverview({ sources: [supporting], evidence_snapshots: [sharedSnapshot] });
+    expect(markup).toContain("检索摘要");
+    expect(markup).toContain("未提供核查点引用");
+    expect(markup).not.toContain("引用于核查点");
+    expect(markup).not.toContain("立场：支持");
+    expect(markup).not.toContain("<mark");
+  });
+
+  it("shows missing stance and quote for legacy references without inheriting the source's values", () => {
+    const markup = renderOverview({
+      sources: [supporting], evidence_snapshots: [sharedSnapshot],
+      claim_results: [{ claim: "旧核查点", verdict: "supported", evidence: [{
+        ...evidence, stance_quote: undefined, snapshot_id: undefined, quote_status: undefined,
+      }] }],
+    });
+    expect(markup).toContain("引用于核查点 #1");
+    expect(markup).toContain("立场：未提供");
+    expect(markup).toContain("未提供引文");
+    expect(markup).not.toContain("立场：支持");
+    expect(markup).not.toContain("<mark");
+  });
+
   it.each(["", "日期无效", "2025-02-29T00:15:00+08:00"])("shows an unknown publication date for %j", (published_at) => {
     const markup = renderToStaticMarkup(createElement(EvidenceCard, {
       item: { ...evidence, published_at }, snapshots: [snapshot],
@@ -164,6 +227,8 @@ describe("evidence snapshot rendering", () => {
     expect(markup).toContain("没有被任何核查点当作判定证据");
     expect(markup).toContain('来源发布时间：<time dateTime="2020-02-29">2020-02-29</time>');
     expect(markup).not.toContain("留档时间");
+    expect(markup).not.toContain("引用于核查点");
+    expect(markup).not.toContain("<mark");
   });
 
   it.each(["supported", "conflicting"] as const)("passes publication dates and snapshots through %s claim evidence cards", (verdict) => {
