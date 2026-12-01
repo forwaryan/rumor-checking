@@ -23,11 +23,32 @@ python -m pytest backend/tests/test_agent_replay.py -q
 
 | 样本 | 路径 | 应保持的行为 |
 | --- | --- | --- |
-| `01_supported.json` | 公告支持 → Critic 保留 → 报告 | 明确公告支持恢复开放日期，引用真实检索生成的证据 ID |
+| `01_supported.json` | 公告支持 → Critic 保留 → 报告 | 声明引用恢复开放日期的逐字引文，报告快照和引文偏移一致 |
 | `02_missing_price.json` | 补查票价 → Critic 撤回过强判定 → refinement → 缺口定向搜索 | 开放时间、预约流程不能证明免费；补查仍无票价信息，保留 `insufficient` 和 `price` 缺口 |
 | `03_model_timeout.json` | 综合超时 → fallback → 页面/逐 claim 判定 → 再检索 | 超时不能产生确定结论；现有证据不足以支持“所有展览永久免费” |
 
 `expected.claims` 检查完整 claim 集和判定，`required_actions` 检查必经工具，`evidence_gaps` 检查结构化缺口。修改流程后若门禁失败，应核实新增调用是否必要、gold 是否符合证据；不能改生产证据要求迎合脚本。
+
+### 逐声明引用组
+
+为人工审核过的合成样本，可在 `expected` 中添加 `citation_groups`。键为 `expected.claims` 中的声明原文，值为一组或多组可接受的引用组合。
+
+```json
+{
+  "citation_groups": {
+    "青岚市博物馆自2026年9月2日起恢复开放。": [
+      [{"source_id": "museum_notice", "quote": "博物馆自2026年9月2日起恢复开放。"}]
+    ]
+  }
+}
+```
+
+- 每组必须包含至少一条引用。同一声明只要命中任一完整组即通过，允许有额外引用。每一条引用都在该声明下查找。
+- `source_id` 使用 `sources` 中原始录制的 `result_id`。`quote` 必须出现在该来源的录制摘要或去掉 HTML 标签的录制页面文本中。报告中的来源 URL 和逐字引文必须匹配，引用须指向同 URL 的报告快照，字符偏移截出的文本须与引文完全相同。
+- 缺少 `citation_groups` 的夹具仍按原有规则运行。判定标签和引用组分别检查，二者均通过才满足对应预期。
+- 若某声明没有完整命中一组，每条未命中项按 `原因:声明哈希:组序号:来源ID:引文哈希` 记录。组序号从 1 开始。原因包括 `citation_provider_not_returned`（录制 provider 未实际返回）、`citation_not_linked_to_claim`（来源已返回，指定声明未引用此 URL）、`citation_quote_or_anchor_mismatch`（指定声明引用了此 URL，引文或快照锚点不符）。
+
+完整替代组和判定标签独立验收的做法分别参考 [FEVER strict](https://github.com/sheffieldnlp/fever-scorer/blob/4801615100fbf6327f8e99b5dbaefe5dd890e869/src/fever/scorer.py#L22-L86) 与 [AVeriTeC](https://github.com/MichSchli/AVeriTeC/blob/7c62d1ec8df3fb560d6efe2b85fa191135636f81/eval.py#L98-L178)。
 
 ## 输出与隔离
 
