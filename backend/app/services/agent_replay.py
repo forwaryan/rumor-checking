@@ -20,7 +20,7 @@ import httpx
 
 from backend.app.agent_tools.base import HookRegistry
 from backend.app.core import config
-from backend.app.models.schemas import AnalyzeRequest
+from backend.app.models.schemas import AnalyzeRequest, EvidenceItem, EvidenceSnapshot, Report
 from backend.app.services import agent_reasoner, llm_verdict, model_health, page_fetcher, verdict_engine
 from backend.app.services.analyze_pipeline import AnalyzePipeline
 from backend.app.services.progress import get_retrieval_stage_key, reset_progress_callback, set_progress_callback
@@ -37,6 +37,39 @@ def fingerprint(value: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _validate_citation_groups(fixture: dict) -> None:
+    expected = fixture["expected"]
+    if "citation_groups" not in expected:
+        return
+    by_claim = expected["citation_groups"]
+    if not isinstance(by_claim, dict) or not by_claim or not by_claim.keys() <= expected["claims"].keys():
+        raise ValueError("Citation groups must name expected claims")
+
+    sources = {source["result_id"]: source for source in fixture["sources"]}
+    page_texts = {url: page_fetcher._strip_tags(page["html"]) for url, page in fixture.get("pages", {}).items()}
+    for groups in by_claim.values():
+        if not isinstance(groups, list) or not groups:
+            raise ValueError("Expected at least one alternative citation group")
+        for group in groups:
+            if not isinstance(group, list) or not group:
+                raise ValueError("Citation group must contain at least one citation")
+            seen = set()
+            for citation in group:
+                if not isinstance(citation, dict) or citation.keys() != {"source_id", "quote"}:
+                    raise ValueError("Citation must specify source_id and quote")
+                source_id, quote = citation["source_id"], citation["quote"]
+                if not isinstance(source_id, str) or source_id not in sources:
+                    raise ValueError("Citation must reference a recorded source ID")
+                if not isinstance(quote, str) or not quote.strip():
+                    raise ValueError("Citation quote must be nonempty text")
+                source = sources[source_id]
+                if quote not in source["snippet"] and quote not in page_texts.get(source["url"], ""):
+                    raise ValueError("Citation quote must occur verbatim in the recorded source text")
+                if (source_id, quote) in seen:
+                    raise ValueError("Duplicate citation within a group")
+                seen.add((source_id, quote))
+
+
 def load_fixture(path: Path) -> dict:
     fixture = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(fixture, dict) or fixture.get("synthetic") is not True:
@@ -51,6 +84,7 @@ def load_fixture(path: Path) -> dict:
     ids = [source["result_id"] for source in fixture["sources"]]
     if len(ids) != len(set(ids)):
         raise ValueError("Duplicate evidence IDs")
+    _validate_citation_groups(fixture)
     return fixture
 
 
@@ -202,6 +236,52 @@ def _restore_settings_aliases(isolated, original):
             module.get_settings = original
 
 
+def _matches_quote(evidence: EvidenceItem, quote: str, snapshots: dict[str, EvidenceSnapshot]) -> bool:
+    if evidence.stance_quote != quote or evidence.quote_status != "matched" or evidence.snapshot_id is None:
+        return False
+    snapshot = snapshots.get(evidence.snapshot_id)
+    start, end = evidence.quote_start, evidence.quote_end
+    return (
+        snapshot is not None and snapshot.url == evidence.url
+        and start is not None and end is not None and 0 <= start < end <= len(snapshot.text)
+        and snapshot.text[start:end] == quote
+    )
+
+
+def _citation_failures(fixture: dict, report: Report | None, returned_ids: set[str]) -> list[str]:
+    by_claim = fixture["expected"].get("citation_groups")
+    if not by_claim:
+        return []
+    source_urls = {source["result_id"]: source["url"] for source in fixture["sources"]}
+    evidence_by_claim = {claim.claim: claim.evidence for claim in report.claim_results} if report else {}
+    snapshots = {snapshot.snapshot_id: snapshot for snapshot in report.evidence_snapshots} if report else {}
+    failures = []
+    for claim, groups in by_claim.items():
+        claim_hash = fingerprint(claim)
+        claim_evidence = evidence_by_claim.get(claim, [])
+        claim_failures = []
+        for group_number, group in enumerate(groups, start=1):
+            group_failures = []
+            for citation in group:
+                source_id, quote = citation["source_id"], citation["quote"]
+                cited = [item for item in claim_evidence if item.url == source_urls[source_id]]
+                if source_id not in returned_ids:
+                    reason = "citation_provider_not_returned"
+                elif not cited:
+                    reason = "citation_not_linked_to_claim"
+                elif not any(_matches_quote(item, quote, snapshots) for item in cited):
+                    reason = "citation_quote_or_anchor_mismatch"
+                else:
+                    continue
+                group_failures.append(f"{reason}:{claim_hash}:{group_number}:{source_id}:{fingerprint(quote)}")
+            if not group_failures:
+                break
+            claim_failures.extend(group_failures)
+        else:
+            failures.extend(claim_failures)
+    return failures
+
+
 def replay_case(fixture: dict) -> dict:
     actions: list[dict] = []
     failures: list[str] = []
@@ -278,6 +358,8 @@ def replay_case(fixture: dict) -> dict:
     output_ids = sorted({source_map[evidence.url] for claim in report.claim_results for evidence in claim.evidence if evidence.url in source_map}) if report else []
     if report and any(evidence.url not in source_map for claim in report.claim_results for evidence in claim.evidence):
         failures.append("unrecorded_cited_source")
+    returned_ids = {source_id for call in boundaries.retrieval_calls if call["recorded"] for source_id in call["result_ids"]}
+    failures.extend(_citation_failures(fixture, report, returned_ids))
     return {
         "case_id": fixture["id"], "fixture_sha256": fingerprint(fixture), "passed": not failures,
         "failures": failures, "actions": actions, "model_call_count": len(boundaries.model_calls),
