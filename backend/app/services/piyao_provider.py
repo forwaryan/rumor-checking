@@ -13,7 +13,8 @@ import logging
 import re
 import time
 from datetime import UTC, datetime
-from urllib.parse import quote_plus
+from html import unescape
+from urllib.parse import quote_plus, urljoin, urlsplit
 
 from backend.app.core.config import Settings, get_settings
 from backend.app.services.progress import emit_api_call, get_retrieval_stage_key
@@ -22,18 +23,38 @@ from backend.app.services.retrieval_provider import _authority_score
 
 logger = logging.getLogger(__name__)
 
-_PIYAO_SEARCH_URL = (
-    "https://www.piyao.org.cn/s?wd={query}"
-)
+_PIYAO_ORIGIN = "https://www.piyao.org.cn"
+_PIYAO_SEARCH_URL = f"{_PIYAO_ORIGIN}/s?wd={{query}}"
+_PIYAO_HOSTS = {"piyao.org.cn", "www.piyao.org.cn"}
 
 _ITEM_RE = re.compile(
     r'<div[^>]*class="[^"]*result[^"]*"[^>]*>(.*?)</div>\s*(?=<div[^>]*class="[^"]*result|$)',
     re.DOTALL,
 )
-_TITLE_LINK_RE = re.compile(r'<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
+_TITLE_LINK_RE = re.compile(r'<a\b[^>]*?\shref="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
 _SNIPPET_RE = re.compile(r'<(?:p|span)[^>]*class="[^"]*(?:content|desc|summary)[^"]*"[^>]*>(.*?)</(?:p|span)>', re.DOTALL)
-_DATE_RE = re.compile(r'(\d{4})[-.年/](\d{1,2})[-.月/](\d{1,2})')
+_DATE_RE = re.compile(r'(?<!\d)(\d{4})[-.年/](\d{1,2})[-.月/](\d{1,2})(?!\d)')
 _TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _official_article_url(href: str) -> str | None:
+    href = unescape(href).strip()
+    # Browsers can reinterpret backslashes or discard control characters.
+    if not href or re.search(r"[\x00-\x20\x7f\\]", href):
+        return None
+    try:
+        if href.startswith("//"):
+            href = f"https:{href}"
+        parts = urlsplit(href)
+        if not parts.scheme:
+            href = urljoin(_PIYAO_ORIGIN, href)
+            parts = urlsplit(href)
+        _ = parts.port  # Reject malformed ports in the URL authority.
+        if parts.scheme in {"http", "https"} and parts.hostname in _PIYAO_HOSTS and parts.username is None:
+            return href
+    except ValueError:
+        pass
+    return None
 
 
 class PiyaoSearchProvider:
@@ -127,27 +148,24 @@ class PiyaoSearchProvider:
         if not items:
             items = re.findall(r'<li[^>]*>(.*?)</li>', html, re.DOTALL)
 
-        for i, item_html in enumerate(items[:max_results]):
+        for i, item_html in enumerate(items):
+            if len(results) >= max_results:
+                break
             link_match = _TITLE_LINK_RE.search(item_html)
             if not link_match:
                 continue
 
-            href = link_match.group(1).strip()
-            title_raw = link_match.group(2).strip()
-            title = _TAG_RE.sub("", title_raw).strip()
-            if not title:
+            href = _official_article_url(link_match.group(1))
+            title = _TAG_RE.sub("", link_match.group(2)).strip()
+            if not href or not title:
                 continue
-
-            if not href.startswith("http"):
-                if href.startswith("/"):
-                    href = f"https://www.piyao.org.cn{href}"
-                else:
-                    continue
 
             snippet_match = _SNIPPET_RE.search(item_html)
             snippet = _TAG_RE.sub("", snippet_match.group(1)).strip() if snippet_match else ""
 
-            date_match = _DATE_RE.search(item_html)
+            # Article URLs, headlines and snippets can mention unrelated dates.
+            metadata = _SNIPPET_RE.sub(" ", _TITLE_LINK_RE.sub(" ", item_html))
+            date_match = _DATE_RE.search(_TAG_RE.sub(" ", metadata))
             published_at = ""
             if date_match:
                 try:
@@ -159,6 +177,7 @@ class PiyaoSearchProvider:
             results.append(SearchResult(
                 result_id=f"piyao_{i}",
                 case_id="real_search",
+                query=query_text,
                 title=title,
                 url=href,
                 snippet=snippet[:300],
