@@ -42,6 +42,7 @@ from backend.app.services.supplemental_evidence import (
     merge_supplemental_evidence,
     supplemental_evidence_scope,
 )
+from backend.app.services.supplementary_search import supplementary_search_scope
 from backend.app.services.timeline_builder import TimelineBuilder
 from backend.app.services.url_fetch_cache import UrlFetchCache
 from backend.app.services.verdict_engine import VerdictEngine
@@ -175,8 +176,12 @@ class AnalyzePipeline:
         registry = get_model_health_registry()
         before = registry.snapshot()
         try:
-            with (evidence_cache_policy(request.request_context), evidence_capture() as capture,
-                  supplemental_evidence_scope()):
+            with (
+                evidence_cache_policy(request.request_context),
+                evidence_capture() as capture,
+                supplemental_evidence_scope(),
+                supplementary_search_scope(enabled=RetrievalService.allows_supplementary_reuse(request.request_context)),
+            ):
                 load_supplemental_evidence(request)
                 report = annotate_review_report(request, self._analyze_uncached(request))
                 return capture.bind_report(report)

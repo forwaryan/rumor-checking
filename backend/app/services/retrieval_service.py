@@ -42,6 +42,7 @@ from backend.app.services.retrieval_models import (
 from backend.app.services.retrieval_observer import bundle_counts, observe_retrieval
 from backend.app.services.retrieval_provider import GdeltNewsProvider, LlmWebSearchProvider, RetrievalProvider
 from backend.app.services.sogou_weixin_provider import SogouWeixinSearchProvider
+from backend.app.services.supplementary_search import SupplementarySearches, get_supplementary_searches
 from backend.app.services.toutiao_search_provider import ToutiaoSearchProvider
 from backend.app.services.xhs_search_provider import XhsSearchProvider
 
@@ -198,7 +199,8 @@ class RetrievalService:
                 bundle = self._empty_bundle(primary_query, provider_name="skipped", query_plan=query_plan or [])
             # Supplementary sources run after the primary retrieval (including
             # cache path) so they supplement regardless of cache state.
-            bundle = self._append_supplementary_sources(bundle, search_sources=search_sources)
+            searches = get_supplementary_searches() if self.allows_supplementary_reuse(request_context) else None
+            bundle = self._append_supplementary_sources(bundle, search_sources=search_sources, searches=searches)
             # Targeted official-source boost runs last so it can inspect
             # everything the other providers already collected before deciding
             # whether to spend a query slot. It reuses the primary provider so
@@ -658,11 +660,19 @@ class RetrievalService:
         )
         return combined
 
+    @classmethod
+    def allows_supplementary_reuse(cls, request_context: dict[str, Any]) -> bool:
+        return not requires_fresh_evidence(request_context) and not any(
+            cls._as_bool(request_context.get(flag))
+            for flag in ("skip_retrieval_cache", "bypass_retrieval_cache", "retrieval_cache_only")
+        )
+
     def _append_supplementary_sources(
         self,
         bundle: RetrievalBundle,
         *,
         search_sources: list[str] | None,
+        searches: SupplementarySearches | None = None,
     ) -> RetrievalBundle:
         sources = [
             ("xiaohongshu", self.xhs_provider, "xhs", None),
@@ -685,7 +695,7 @@ class RetrievalService:
         def fetch(source) -> list[SearchResult]:
             provider, prefix, category = source
             return self._fetch_supplementary_results(
-                short_query, provider=provider, log_prefix=prefix, override_source_category=category,
+                short_query, provider=provider, log_prefix=prefix, override_source_category=category, searches=searches,
             )
 
         # Only the searches are independent. Keep the original source order for
@@ -737,6 +747,7 @@ class RetrievalService:
         provider,
         log_prefix: str,
         override_source_category: str | None = None,
+        searches: SupplementarySearches | None,
     ) -> list[SearchResult]:
         """Fetch and enrich one source without reading or mutating other results.
 
@@ -745,18 +756,28 @@ class RetrievalService:
         ``override_source_category`` pins a fixed source_category (e.g. Piyao's
         ``official_debunking``); otherwise the category is inferred per hit.
         """
+        limit = 5
         try:
-            with observe_retrieval("supplement", provider=log_prefix, query_chars=len(short_query)) as observation:
-                hits = provider.search(short_query, max_results=5)
+            with observe_retrieval("supplement", provider=log_prefix, query_chars=len(short_query),
+                                   cache_status="not_used") as observation:
+                def search() -> tuple[tuple[SearchResult, ...], str | None]:
+                    if searches is not None:
+                        observation["cache_status"] = "miss"
+                    hits = tuple(provider.search(short_query, max_results=limit))
+                    retrieved_at = ensure_datetime_string(datetime.now(UTC).isoformat()) if hits else None
+                    return hits, retrieved_at
+
+                if searches is None:
+                    hits, retrieved_at = search()
+                else:
+                    (hits, retrieved_at), reused = searches.fetch(provider, short_query, limit, search)
+                    if reused:
+                        observation["cache_status"] = "hit"
                 observation["raw_result_count"] = len(hits)
                 observation["status"] = "ok" if hits else "empty"
         except Exception as exc:
             logger.warning("%s_append_failed error=%s", log_prefix, exc)
             return []
-        if not hits:
-            return []
-
-        retrieved_at = ensure_datetime_string(datetime.now(UTC).isoformat())
         return [
             replace(
                 item,
@@ -1868,7 +1889,8 @@ class RetrievalService:
                 return detail
         return exc.__class__.__name__
 
-    def _as_bool(self, value: Any) -> bool:
+    @staticmethod
+    def _as_bool(value: Any) -> bool:
         if isinstance(value, bool):
             return value
         if isinstance(value, str):

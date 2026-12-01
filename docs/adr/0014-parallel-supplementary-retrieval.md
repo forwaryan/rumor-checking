@@ -23,6 +23,15 @@ Each worker receives its own copied Context so progress events, retrieval stage,
 trace parent and run control follow the calling request. The primary bundle is
 only replaced while merging completed searches in the calling thread.
 
+An ordinary analysis execution retains up to 128 supplementary search entries
+keyed by provider instance, its settings instance, the exact short query and the
+requested result limit. Matching callers can wait for a pending search and reuse
+its nonempty raw hits and retrieval time. Selection still happens for each bundle.
+Empty and failed attempts release their entries for retry. Each execution starts
+with a new table, including an execution resumed from a checkpoint. Fresh reviews
+and requests that skip, bypass or only read the retrieval cache use direct searches.
+The supplement span records a cache hit for reuse and a miss for a real call in scope.
+
 ## Consequences
 
 - Supplementary network latency can overlap without changing source precedence.
