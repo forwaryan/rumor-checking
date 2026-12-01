@@ -28,16 +28,17 @@ def search_html(monkeypatch, html, *, max_results=5):
 
 def test_search_returns_official_article_metadata(monkeypatch):
     html = """
-    <html><body><main><div class="hits">
+    <html><body><main><div class="result-list">
       <div class="result">
-        <div class="headline">
+        <div class="result-title">
           <a href="/2023/12/01/notice%252Fitem.htm?tag=a%2Bb&amp;label=x&amp;amp;y#article">
             2023年12月1日<em>地铁</em>停运旧闻澄清
           </a>
         </div>
         <p class="summary">核查发现，<em>相关通知</em>已过期。</p>
-        <span class="section">2023年12月2日事件专题</span>
-        <time class="muted publish-date">2024年2月29日</time>
+        <span class="section"><span class="date">2023年12月2日</span>事件专题</span>
+        <span class="date">2024年2月28日</span>
+        <time class="muted publish-date" datetime="2024-02-29">发布日期</time>
       </div>
       <div class="search-result">
         <a href="http://piyao.org.cn/notice/Other.htm">地铁运营说明</a>
@@ -73,12 +74,15 @@ def test_search_keeps_missing_and_invalid_publication_dates_unknown(monkeypatch)
     html = """
     <ul>
       <li>
-        <a href="notice/2024/01/31/missing.htm">地铁停运传闻</a>
-        <p class="content">传闻声称线路将于2024年2月1日停运。</p>
+        <a href="notice/2024/01/31/missing.htm">地铁<span class="date">2024年2月1日</span>停运传闻</a>
+        <p class="resultcontent">传闻称线路在<span class="date">2024年2月2日</span>停运。</p>
+        <span class="topic date">2023年1月3日专题</span>
+        <!-- <time class="publish-date">2024年2月3日</time> -->
       </li>
       <li>
         <a href="//www.piyao.org.cn/notice/invalid.htm">地铁辟谣</a>
-        <span class="date">2023-02-29</span>
+        <span class="date">2023-02-28</span>
+        <time class="publish-date">2023-02-29</time>
       </li>
     </ul>
     """
@@ -88,6 +92,7 @@ def test_search_keeps_missing_and_invalid_publication_dates_unknown(monkeypatch)
         "https://www.piyao.org.cn/notice/2024/01/31/missing.htm",
         "https://www.piyao.org.cn/notice/invalid.htm",
     ]
+    assert results[0].snippet == "传闻称线路在2024年2月2日停运。"
     assert all(result.published_at == "" and result.published_dt is None for result in results)
 
 
@@ -98,6 +103,7 @@ def test_default_port_does_not_add_independent_evidence(monkeypatch, scheme, por
     mock_search_response(monkeypatch, f"""
     <ul>
       <li><a href="{scheme}://{host}/notice/original.htm">地铁停运说明</a></li>
+      <li><a href="{scheme}://{host}:8443/notice/nonstandard.htm">地铁停运传闻</a></li>
       <li><a href="{scheme}://{host}:{port}/notice/next%252Fitem.htm?a=%2B&amp;b=2#note">地铁停运更新</a></li>
     </ul>
     """, query=query)
