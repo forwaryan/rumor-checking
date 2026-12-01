@@ -4,6 +4,7 @@ import type { Evidence, EvidenceSnapshot, Report } from "@/types/report";
 import { getSourceTierMeta } from "@/lib/report-utils";
 import { buildEvidenceClaimAccents, type ClaimAccent } from "@/lib/claim-accent";
 import { getEvidenceSnapshotView } from "@/lib/evidence-snapshot";
+import { formatPublishedDate } from "@/lib/source-date";
 import { SectionHeader } from "@/components/section-header";
 
 const acquisitionLabels: Record<EvidenceSnapshot["acquisition"], string> = {
@@ -61,6 +62,7 @@ export interface EvidenceCardProps {
 
 export function EvidenceCard({ item, snapshots, claimAccents, hideClaimBacklink = false }: EvidenceCardProps) {
   const tier = getSourceTierMeta(item.source_tier);
+  const publishedDate = formatPublishedDate(item.published_at);
   const accents = claimAccents ?? [];
   const showBacklinks = !hideClaimBacklink && accents.length > 0;
   return (
@@ -83,6 +85,7 @@ export function EvidenceCard({ item, snapshots, claimAccents, hideClaimBacklink 
             <span className="tier-pill__popover-source">当前来源：{item.source_name}</span>
           </span>
         </span>
+        <span>来源发布时间：{publishedDate ? <time dateTime={publishedDate}>{publishedDate}</time> : "未知"}</span>
       </div>
       <div className="evidence-item__title">
         <a href={item.url} target="_blank" rel="noreferrer">{item.title}</a>
