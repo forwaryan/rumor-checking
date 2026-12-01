@@ -187,6 +187,47 @@ describe("evidence snapshot rendering", () => {
     }
   });
 
+  it("shows a duplicate only once within its claim, but keeps the same citation on another claim", () => {
+    const markup = renderOverview({
+      sources: [supporting], evidence_snapshots: [sharedSnapshot],
+      claim_results: [
+        { claim: "第一条", evidence: [supporting, { ...supporting }] },
+        { claim: "第二条", evidence: [supporting] },
+      ],
+    });
+    expect(markup.match(/href="https:\/\/example\.org\/source"/g)).toHaveLength(1);
+    expect(markup).toContain("引用于核查点 #1");
+    expect(markup).toContain("引用于核查点 #2");
+    expect(markup.match(/立场：支持/g)).toHaveLength(2);
+    expect(markup.match(/引文已核对/g)).toHaveLength(2);
+    expect(markup.match(/>东区开放<\/mark>/g)).toHaveLength(2);
+  });
+
+  it("keeps references with a different snapshot, anchor, quotation, stance or check status", () => {
+    const repeated = { ...sharedSnapshot, text: `${sharedSnapshot.text}东区开放` };
+    const alternate = { ...repeated, snapshot_id: "c".repeat(64), text: `${repeated.text}。` };
+    const markup = renderOverview({
+      sources: [supporting], evidence_snapshots: [repeated, alternate],
+      claim_results: [{ claim: "同一核查点的不同引用", evidence: [
+        supporting,
+        { ...supporting, snapshot_id: alternate.snapshot_id },
+        { ...supporting, quote_start: 12, quote_end: 16 },
+        { ...refuting, stance: supporting.stance },
+        { ...supporting, stance: "refutes" },
+        { ...supporting, quote_status: "unmatched" },
+        { ...supporting, quote_status: "unmatched", stance_quote: "另一段未核对引文" },
+        { ...supporting, quote_status: "unavailable" },
+      ] }],
+    });
+    expect(markup.match(/引用于核查点 #1/g)).toHaveLength(1);
+    expect(markup.match(/引文已核对/g)).toHaveLength(5);
+    expect(markup.match(/引文未核对/g)).toHaveLength(3);
+    expect(markup).not.toContain("另一段未核对引文");
+    expect(markup.match(/>东区开放<\/mark>/g)).toHaveLength(4);
+    expect(markup).toContain('>西区关闭𠮷</mark>');
+    expect(markup).toContain("立场：反驳");
+  });
+
   it("retains old sources with no claim attribution without borrowing their representative quotation", () => {
     const markup = renderOverview({ sources: [supporting], evidence_snapshots: [sharedSnapshot] });
     expect(markup).toContain("检索摘要");

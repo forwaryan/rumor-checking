@@ -70,6 +70,15 @@ function groupClaimCitations(report?: Report | null) {
       if (!item.url) continue;
       const citations = sources.get(item.url) ?? new Map<number, Evidence[]>();
       const references = citations.get(ordinal) ?? [];
+      // URL and claim are fixed by the bucket. Keep distinct source anchors and stances.
+      if (references.some((reference) => (
+        reference.snapshot_id === item.snapshot_id &&
+        reference.stance === item.stance &&
+        reference.stance_quote === item.stance_quote &&
+        reference.quote_status === item.quote_status &&
+        reference.quote_start === item.quote_start &&
+        reference.quote_end === item.quote_end
+      ))) continue;
       references.push(item);
       citations.set(ordinal, references);
       sources.set(item.url, citations);
