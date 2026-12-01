@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import replace
 
-from backend.app.models.schemas import ClaimItem, ClaimResult, NormalizedEvent
+from backend.app.models.schemas import ClaimItem, ClaimResult, EvidenceItem, NormalizedEvent
 from backend.app.services.evidence_goals import evidence_gaps_for_claim
 from backend.app.services.progress import (
     emit_log,
@@ -26,7 +26,7 @@ from backend.app.services.progress import (
     set_retrieval_stage_key,
 )
 from backend.app.services.retrieval_deduper import merge_search_results
-from backend.app.services.retrieval_models import RetrievalBundle, SearchResult
+from backend.app.services.retrieval_models import RetrievalBundle, SearchResult, compact_retrieval_text
 from backend.app.services.run_control import check_run_control
 
 logger = logging.getLogger(__name__)
@@ -36,10 +36,19 @@ def needs_focused_retrieval(claim: ClaimResult) -> bool:
     return claim.claim_type == "fact" and (claim.verdict == "insufficient" or bool(claim.evidence_gaps))
 
 
+def _evidence_for_rejudge(bundle: RetrievalBundle) -> tuple[str, list[tuple[str, str, EvidenceItem]]]:
+    # Page fetching and gap checks rely on canonical order, result IDs, and case IDs.
+    return bundle.evidence_grade, [
+        (item.result_id, item.case_id, item.to_evidence(relevance_reason=""))
+        for item in bundle.canonical_results
+    ]
+
+
 def refine_evidence_gaps(*, request, event, verdict, bundle, retriever, verdict_engine,
                          max_iterations=3, should_stop=None, completion_fn=None):
     iterations = 0
     searched_claims: set[str] = set()
+    attempted_queries: set[str] = set()
     for iteration in range(max_iterations):
         affected = [index for index, claim in enumerate(verdict.claim_results) if needs_focused_retrieval(claim)]
         if not affected or bundle is None or (should_stop is not None and should_stop()):
@@ -47,17 +56,22 @@ def refine_evidence_gaps(*, request, event, verdict, bundle, retriever, verdict_
         check_run_control()
         claims = [ClaimItem(claim=verdict.claim_results[index].claim,
                             claim_type=verdict.claim_results[index].claim_type) for index in affected]
+        previous_attempts = len(attempted_queries)
         enriched = enrich_retrieval_for_claims(
             claims, bundle, retriever, event, iteration=iteration, claim_results=verdict.claim_results,
             request_context=request.request_context if request is not None else None,
-            searched_claims=searched_claims,
+            searched_claims=searched_claims, attempted_queries=attempted_queries,
         )
+        if enriched is bundle and len(attempted_queries) == previous_attempts:
+            break
         iterations += 1
         if enriched is bundle:
-            if any(verdict.claim_results[index].claim not in searched_claims for index in affected):
-                continue
-            break
+            continue
+        # Duplicate hits can add provenance without changing the evidence used to judge.
+        evidence_changed = _evidence_for_rejudge(bundle) != _evidence_for_rejudge(enriched)
         bundle = enriched
+        if not evidence_changed:
+            continue
         judged = verdict_engine.evaluate_with_source(request=request, event=event, claims=claims,
                                                      retrieval_bundle=bundle, completion_fn=completion_fn)
         results = list(verdict.claim_results)
@@ -194,6 +208,7 @@ def enrich_retrieval_for_claims(
     claim_results: list[ClaimResult] | None = None,
     request_context: dict | None = None,
     searched_claims: set[str] | None = None,
+    attempted_queries: set[str] | None = None,
 ) -> RetrievalBundle:
     """Run per-claim focused retrieval and merge results into the bundle.
 
@@ -210,6 +225,9 @@ def enrich_retrieval_for_claims(
     iteration:
         The current iteration index (0-based). Later iterations use different
         query angles to avoid repeating the same searches.
+    attempted_queries:
+        Optional history of normalized queries for this refinement pass. When
+        supplied, only unused queries are scheduled and added to the history.
 
     Returns
     -------
@@ -238,8 +256,33 @@ def enrich_retrieval_for_claims(
         )
         return retrieval_bundle
 
-    # Cap the number of per-claim queries.
-    candidates = candidates[:MAX_PER_CLAIM_QUERIES]
+    selected_claims: list[ClaimItem] = []
+    candidate_queries: list[str] = []
+    for claim in candidates:
+        outcome = outcomes_by_claim.get(claim.claim)
+        gaps = outcome.evidence_gaps if outcome else evidence_gaps_for_claim(claim.claim, list(retrieval_bundle.canonical_results))
+        suggestions = [query for gap in gaps for query in gap.suggested_queries]
+        if attempted_queries is None:
+            query = (suggestions[min(iteration, len(suggestions) - 1)] if suggestions
+                     else _build_focused_query(claim.claim, iteration=iteration))
+        else:
+            first_angle = min(iteration, len(_QUERY_ANGLES) - 1)
+            options = suggestions or (
+                _build_focused_query(claim.claim, iteration=angle)
+                for angle in range(first_angle, len(_QUERY_ANGLES))
+            )
+            query = next((option for option in options
+                          if (key := compact_retrieval_text(option)) and key not in attempted_queries), None)
+            if query is None:
+                continue
+        selected_claims.append(claim)
+        candidate_queries.append(query)
+        if len(selected_claims) == MAX_PER_CLAIM_QUERIES:
+            break
+    if not selected_claims:
+        return retrieval_bundle
+
+    candidates = selected_claims
     if searched_claims is not None:
         searched_claims.update(claim.claim for claim in candidates)
 
@@ -262,20 +305,16 @@ def enrich_retrieval_for_claims(
     # Compute the query for every candidate up front, keep the first candidate
     # that owns each unique query as the executor, and reuse its results for
     # subsequent duplicates so the merge below still sees per-candidate output.
-    candidate_queries = []
-    for claim in candidates:
-        outcome = outcomes_by_claim.get(claim.claim)
-        gaps = outcome.evidence_gaps if outcome else evidence_gaps_for_claim(claim.claim, list(retrieval_bundle.canonical_results))
-        suggestions = [query for gap in gaps for query in gap.suggested_queries]
-        candidate_queries.append(suggestions[min(iteration, len(suggestions) - 1)] if suggestions
-                                 else _build_focused_query(claim.claim, iteration=iteration))
     query_owner: dict[str, int] = {}
     duplicate_of: dict[int, int] = {}
-    for i, q in enumerate(candidate_queries):
-        if q in query_owner:
-            duplicate_of[i] = query_owner[q]
+    for i, query in enumerate(candidate_queries):
+        key = compact_retrieval_text(query) if attempted_queries is not None else query
+        if key in query_owner:
+            duplicate_of[i] = query_owner[key]
         else:
-            query_owner[q] = i
+            query_owner[key] = i
+    if attempted_queries is not None:
+        attempted_queries.update(query_owner)
     if duplicate_of:
         emit_log(
             stage_key="per_claim_retrieval",

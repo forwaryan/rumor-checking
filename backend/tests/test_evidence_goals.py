@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.app.core.config import get_settings
-from backend.app.models.schemas import AnalyzeRequest, ClaimItem, ClaimResult, NormalizedEvent
+from backend.app.models.schemas import AnalyzeRequest, ClaimItem, ClaimResult, EvidenceGap, NormalizedEvent
 from backend.app.services.agent_reasoner import LlmAgentReasoner
 from backend.app.services.analyze_pipeline import AnalyzePipeline
 from backend.app.services.evidence_goals import apply_evidence_goals
@@ -543,7 +543,7 @@ def test_llm_budget_is_reserved_before_transport(monkeypatch):
 
 
 @pytest.mark.parametrize("starting_verdict", ["supported", "refuted", "conflicting"])
-def test_decisive_verdict_with_gap_triggers_targeted_retrieval_and_subset_rejudge(starting_verdict):
+def test_empty_gap_query_tries_next_suggestion_before_subset_rejudge(starting_verdict):
     claim = "市立博物馆周三免费参观"
     other = "其他声明"
     evidence = _result("本馆周三9点开放。")
@@ -558,28 +558,162 @@ def test_decisive_verdict_with_gap_triggers_targeted_retrieval_and_subset_rejudg
     queries = []
     judged = []
 
+    first, second = missing.evidence_gaps[0].suggested_queries
+    refined_source = replace(evidence, result_id="e2", url="https://other.example.org", snippet="本馆周三免费开放。")
+
     def retrieve(event, request_context):
-        queries.append(request_context["force_retrieval_query"])
-        return RetrievalBundle(query=claim, canonical_results=(
-            replace(evidence, result_id="e2", url="https://other.example.org", snippet="本馆周三免费开放。"),
-        ))
+        query = request_context["force_retrieval_query"]
+        queries.append(query)
+        return RetrievalBundle(query=query, canonical_results=(refined_source,) if query == second else ())
 
     def evaluate_with_source(**kwargs):
         judged.extend(kwargs["claims"])
         assert [item.claim for item in kwargs["claims"]] == [claim]
-        return replace(verdict, claim_results=[_claim(claim, evidence, starting_verdict)])
+        assert queries == [first, second]
+        refined_bundle = kwargs["retrieval_bundle"]
+        assert {item.result_id for item in refined_bundle.canonical_results} == {"e1", "b1-e2"}
+        checked = apply_evidence_goals([_claim(claim, refined_source, starting_verdict)], refined_bundle)
+        return replace(verdict, claim_results=checked)
 
     enriched, final, iterations = refine_evidence_gaps(
         request=request, event=None, verdict=verdict, bundle=bundle,
         retriever=SimpleNamespace(retrieve_for_event=retrieve),
         verdict_engine=SimpleNamespace(evaluate_with_source=evaluate_with_source),
     )
-    assert iterations == len(queries) == 1
-    assert "票价" in queries[0]
+    assert iterations == 2
+    assert queries == [first, second]
     assert [item.claim for item in judged] == [claim]
     assert final.claim_results[0].verdict == starting_verdict
+    assert not final.claim_results[0].evidence_gaps
+    assert final.claim_results[0].evidence[0].url == refined_source.url
     assert final.claim_results[1] == preserved
-    assert len(enriched.canonical_results) == 2
+    assert {item.result_id for item in enriched.canonical_results} == {"e1", "b1-e2"}
+
+
+@pytest.mark.parametrize("suggestions,max_iterations,stop_after_first,expected_queries", [
+    (["票价", "门票公告"], 3, False, ["票价", "门票公告"]),
+    (["票价 公告", " 票价  公告 ", "门票公告"], 3, False, ["票价 公告", "门票公告"]),
+    (["票价"], 3, False, ["票价"]),
+    (["票价", "门票公告"], 1, False, ["票价"]),
+    (["票价", "门票公告"], 3, True, ["票价"]),
+])
+def test_empty_gap_refinement_searches_only_available_queries(suggestions, max_iterations, stop_after_first,
+                                                            expected_queries):
+    claim = "市立博物馆周三免费参观"
+    evidence = _result("本馆周三9点开放。")
+    bundle = RetrievalBundle(query=claim, canonical_results=(evidence,))
+    missing = _claim(claim, evidence).model_copy(update={"evidence_gaps": [
+        EvidenceGap(dimension="price", description="缺少票价", suggested_queries=suggestions),
+    ]})
+    verdict = VerdictEvaluation(claim_results=[missing], evidence=[], evidence_grade="B", evidence_source="retrieval_live")
+    queries = []
+
+    def retrieve(event, request_context):
+        query = request_context["force_retrieval_query"]
+        queries.append(query)
+        return RetrievalBundle(query=query)
+
+    enriched, final, iterations = refine_evidence_gaps(
+        request=None, event=None, verdict=verdict, bundle=bundle,
+        retriever=SimpleNamespace(retrieve_for_event=retrieve),
+        verdict_engine=SimpleNamespace(evaluate_with_source=lambda **kwargs: pytest.fail("no new evidence")),
+        max_iterations=max_iterations, should_stop=lambda: stop_after_first and bool(queries),
+    )
+    assert queries == expected_queries
+    assert iterations == len(expected_queries)
+    assert enriched is bundle
+    assert final is verdict
+
+
+def test_repeat_canonical_evidence_does_not_trigger_subset_rejudge():
+    claim = "市立博物馆周三免费参观"
+    evidence = _result("本馆周三9点开放。")
+    bundle = RetrievalBundle(query=claim, canonical_results=(evidence,))
+    verdict = VerdictEvaluation(claim_results=apply_evidence_goals([_claim(claim, evidence)], bundle),
+                                evidence=[], evidence_grade="B", evidence_source="retrieval_live")
+    queries = []
+
+    def retrieve(event, request_context):
+        query = request_context["force_retrieval_query"]
+        queries.append(query)
+        return RetrievalBundle(query=query, canonical_results=(replace(evidence, result_id="duplicate", query=query),))
+
+    enriched, final, iterations = refine_evidence_gaps(
+        request=None, event=None, verdict=verdict, bundle=bundle,
+        retriever=SimpleNamespace(retrieve_for_event=retrieve),
+        verdict_engine=SimpleNamespace(evaluate_with_source=lambda **kwargs: pytest.fail("no new evidence")),
+    )
+    assert queries == verdict.claim_results[0].evidence_gaps[0].suggested_queries
+    assert iterations == 2
+    assert [item.result_id for item in enriched.canonical_results] == ["e1"]
+    assert final is verdict
+
+
+@pytest.mark.parametrize("bridge_existing,expected_ids", [(True, ["e1"]), (False, ["e1", "e2"])])
+def test_canonical_merge_rejudges_when_evidence_is_removed_or_reordered(bridge_existing, expected_ids):
+    claim = "市立博物馆周三免费参观"
+    evidence = replace(_result("场馆营业安排以当天公布为准，参观者应按预约时段入馆，并遵守展厅维护期间的通行规则。"),
+                       published_at="2026-03-10T10:00:00+08:00")
+    other = replace(_result("团体参观须提前预约。", "团队预约"), result_id="e2",
+                    url="https://museum.example.org/booking", published_at="2026-03-11T10:00:00+08:00")
+    bundle = RetrievalBundle(query=claim, canonical_results=(other, evidence))
+    verdict = VerdictEvaluation(claim_results=apply_evidence_goals([_claim(claim, evidence)], bundle),
+                                evidence=[], evidence_grade="B", evidence_source="retrieval_live")
+    hit = replace(evidence, result_id="hit", url=other.url if bridge_existing else evidence.url, source_tier="C")
+    incoming = RetrievalBundle(query=claim, canonical_results=(hit,))
+    judged = []
+
+    def evaluate_with_source(**kwargs):
+        judged.append(kwargs["retrieval_bundle"])
+        return verdict
+
+    enriched, _, iterations = refine_evidence_gaps(
+        request=None, event=None, verdict=verdict, bundle=bundle,
+        retriever=SimpleNamespace(retrieve_for_event=lambda *args, **kwargs: incoming),
+        verdict_engine=SimpleNamespace(evaluate_with_source=evaluate_with_source),
+        max_iterations=1,
+    )
+    assert iterations == 1
+    assert bundle.evidence_grade == enriched.evidence_grade == "B"
+    assert [item.result_id for item in enriched.canonical_results] == expected_ids
+    original_evidence = {item.result_id: item.to_evidence(relevance_reason="") for item in bundle.canonical_results}
+    assert all(item.to_evidence(relevance_reason="") == original_evidence[item.result_id]
+               for item in enriched.canonical_results)
+    assert judged == [enriched]
+
+
+def test_canonical_grade_change_rejudges_with_same_evidence_items():
+    claim = "市立博物馆周三免费参观"
+    evidence = replace(_result("本馆周三9点开放。"), published_at="2026-03-10T10:00:00+08:00")
+    other = replace(_result("团体参观须提前预约。", "团队预约"), result_id="e2",
+                    url="https://museum.example.org/booking", published_at="2026-03-11T10:00:00+08:00")
+    bundle = RetrievalBundle(query=claim, canonical_results=(evidence, other))
+    verdict = VerdictEvaluation(claim_results=apply_evidence_goals([_claim(claim, evidence)], bundle),
+                                evidence=[], evidence_grade="B", evidence_source="retrieval_live")
+    corrected = replace(other, result_id="corrected", independence_key="independent-publisher")
+    # The duplicate reference selects the corrected record as canonical at the same URL.
+    duplicate = replace(corrected, result_id="duplicate", duplicate_of="corrected", source_tier="C")
+    incoming = RetrievalBundle(query=claim, canonical_results=(corrected, duplicate))
+    judged = []
+
+    def evaluate_with_source(**kwargs):
+        judged.append(kwargs["retrieval_bundle"].evidence_grade)
+        return verdict
+
+    enriched, final, iterations = refine_evidence_gaps(
+        request=None, event=None, verdict=verdict, bundle=bundle,
+        retriever=SimpleNamespace(retrieve_for_event=lambda *args, **kwargs: incoming),
+        verdict_engine=SimpleNamespace(evaluate_with_source=evaluate_with_source),
+        max_iterations=1,
+    )
+    assert iterations == 1
+    assert [(item.result_id, item.to_evidence(relevance_reason="")) for item in enriched.canonical_results] == [
+        (item.result_id, item.to_evidence(relevance_reason="")) for item in bundle.canonical_results
+    ]
+    assert bundle.evidence_grade == "B"
+    assert enriched.evidence_grade == "A"
+    assert judged == ["A"]
+    assert final.evidence_grade == "A"
 
 
 def test_empty_first_batch_does_not_starve_unsearched_claims():
