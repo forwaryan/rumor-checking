@@ -97,6 +97,8 @@ describe("analysis run API", () => {
   it("reads split UTF-8, heartbeat and trailing envelopes with a GET cursor", async () => {
     const text = [
       JSON.stringify({ type: "heartbeat" }),
+      JSON.stringify({ type: "heartbeat", run_id: "b".repeat(32) }),
+      JSON.stringify({ type: "heartbeat", run_id: runId }),
       JSON.stringify({ event_id: 3, event: { type: "stage", title: "核查中", status: "running" } }),
       JSON.stringify({ event_id: 4, event: { type: "complete", success: true } }),
     ].join("\n");
@@ -110,7 +112,10 @@ describe("analysis run API", () => {
     const fetchMock = vi.fn().mockResolvedValue(response);
     vi.stubGlobal("fetch", fetchMock);
     const onEvent = vi.fn();
-    await streamAnalysisRunEvents(runId, 2, onEvent, new AbortController().signal);
+    const onHeartbeat = vi.fn();
+    await streamAnalysisRunEvents(runId, 2, onEvent, new AbortController().signal, onHeartbeat);
+    expect(onHeartbeat).toHaveBeenCalledTimes(1);
+    expect(onEvent).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][0]).toBe(`/api/v1/analysis-runs/${runId}/events?after=2`);
     expect(fetchMock.mock.calls[0][1].method).toBeUndefined();
     expect(onEvent).toHaveBeenNthCalledWith(1, 3, expect.objectContaining({ title: "核查中" }));

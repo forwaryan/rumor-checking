@@ -30,7 +30,7 @@ function dependencies() {
 }
 
 function observer() {
-  return { onRun: vi.fn(), onEvent: vi.fn() };
+  return { onRun: vi.fn(), onEvent: vi.fn(), onConnection: vi.fn() };
 }
 
 describe("analysis run session", () => {
@@ -82,6 +82,55 @@ describe("analysis run session", () => {
     expect(seen.onEvent).toHaveBeenCalledTimes(2);
     expect(api.create).toHaveBeenCalledTimes(1);
     expect(api.resume).not.toHaveBeenCalled();
+  });
+
+  it("notifies immediately on loss and uses the status watermark without promoting replay or heartbeats to events", async () => {
+    const api = dependencies();
+    const seen = observer();
+    const stage = { type: "stage", stage_key: "verdict_engine", status: "running", title: "合成阶段", emitted_at: "" };
+    let resolveStatus!: (value: AnalysisRun) => void;
+    api.get.mockResolvedValueOnce(run())
+      .mockImplementationOnce(() => new Promise<AnalysisRun>((resolve) => { resolveStatus = resolve; }))
+      .mockResolvedValueOnce(run("interrupted"));
+    api.stream.mockImplementationOnce(async (_id, _after, emit, _signal, heartbeat) => {
+      heartbeat(); heartbeat();
+      emit(1, stage);
+      throw new TypeError("synthetic read error");
+    }).mockImplementationOnce(async (_id, _after, emit, _signal, heartbeat) => {
+      emit(1, stage);
+      emit(2, stage);
+      heartbeat(); heartbeat();
+      emit(3, stage);
+    });
+    const watching = createRunSession({ runId }, api).watch(seen, new AbortController().signal);
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    expect(seen.onConnection.mock.calls.flat()).toEqual(["connecting", "connected", "reconnecting"]);
+    expect(seen.onRun).toHaveBeenCalledTimes(1);
+    expect(api.wait).not.toHaveBeenCalled();
+    resolveStatus({ ...run(), last_event_id: 2 });
+    expect((await watching).status).toBe("interrupted");
+    expect(seen.onConnection.mock.calls.flat()).toEqual(["connecting", "connected", "reconnecting", "replaying", "connected", "confirming"]);
+    expect(seen.onEvent.mock.calls).toEqual([[stage, false], [stage, true], [stage, false]]);
+    expect(api.stream.mock.calls.map((call) => call[1])).toEqual([0, 1]);
+    expect(api.wait).toHaveBeenCalledExactlyOnceWith(400, expect.any(AbortSignal));
+  });
+
+  it("keeps replay historical after a failed status read until a heartbeat catches up", async () => {
+    const api = dependencies();
+    const seen = observer();
+    api.get.mockResolvedValueOnce({ ...run(), last_event_id: 1 })
+      .mockRejectedValueOnce(new TypeError("status unavailable"))
+      .mockResolvedValueOnce(run("completed"));
+    api.stream.mockImplementationOnce(async (_id, _after, emit) => {
+      emit(1, completed);
+      throw new TypeError("synthetic read error");
+    }).mockImplementationOnce(async (_id, _after, emit, _signal, heartbeat) => {
+      emit(2, completed);
+      heartbeat();
+      emit(3, completed);
+    });
+    await createRunSession({ runId }, api).watch(seen, new AbortController().signal);
+    expect(seen.onEvent.mock.calls).toEqual([[completed, true], [completed, true], [completed, false]]);
   });
 
   it("keeps the cursor before a sequence gap and rereads the missing report", async () => {
@@ -169,9 +218,11 @@ describe("analysis run session", () => {
     api.get.mockResolvedValue(run());
     api.stream.mockRejectedValue(new TypeError("offline"));
     const session = createRunSession({ runId }, api);
-    await expect(session.watch(observer(), new AbortController().signal)).rejects.toThrow("任务编号已保留");
+    const seen = observer();
+    await expect(session.watch(seen, new AbortController().signal)).rejects.toThrow("任务编号已保留");
     expect(api.stream).toHaveBeenCalledTimes(4);
-    expect(api.wait).toHaveBeenCalledTimes(3);
+    expect(api.wait.mock.calls.map(([delay]) => delay)).toEqual([400, 800, 1600]);
+    expect(seen.onConnection.mock.calls.flat()).toEqual(["connecting", "reconnecting", "unavailable"]);
     api.get.mockResolvedValue(run("completed"));
     expect((await session.watch(observer(), new AbortController().signal)).status).toBe("completed");
     expect(api.create).not.toHaveBeenCalled();
@@ -180,9 +231,11 @@ describe("analysis run session", () => {
   it("isolates callbacks after an old subscription is aborted", async () => {
     const api = dependencies();
     let emitOld!: (eventId: number, event: AnalysisLiveEvent) => void;
+    let heartbeatOld!: () => void;
     let finishOld!: () => void;
-    api.stream.mockImplementationOnce((_id, _after, emit) => new Promise<void>((resolve) => {
+    api.stream.mockImplementationOnce((_id, _after, emit, _signal, heartbeat) => new Promise<void>((resolve) => {
       emitOld = emit;
+      heartbeatOld = heartbeat;
       finishOld = resolve;
     }));
     const session = createRunSession({ request }, api);
@@ -195,8 +248,10 @@ describe("analysis run session", () => {
     const current = observer();
     await session.watch(current, new AbortController().signal);
     expect(() => emitOld(1, completed)).toThrow();
+    expect(() => heartbeatOld()).toThrow();
     finishOld();
     await aborted;
+    expect(stale.onConnection.mock.calls.flat()).toEqual(["connecting"]);
     expect(stale.onEvent).not.toHaveBeenCalled();
     expect(current.onRun).toHaveBeenCalledWith(expect.objectContaining({ status: "completed" }));
   });

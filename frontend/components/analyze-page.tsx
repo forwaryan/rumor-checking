@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { getHealth, getModels, getSearchSources, getAnalysisRunHistory, getAnalysisRunChanges, recheckAnalysisRun } from "@/lib/api-client";
 import type { SearchSource, RecheckRequest } from "@/lib/api-client";
 import { buildAnalysisRequest, createRunSession, runLocation, selectRunTarget } from "@/lib/run-session";
-import type { RunSession } from "@/lib/run-session";
+import type { RunConnection, RunSession } from "@/lib/run-session";
 import { getLocalDemoCaseSummaries } from "@/lib/demo-cases";
 import { getStatusFromMode, validateInput, collectEvidence } from "@/lib/report-utils";
 import { deriveTraceSteps, applyBackendTiming } from "@/lib/trace-steps";
@@ -23,6 +23,15 @@ import { RecheckPanel, RunVersions } from "@/components/recheck-panel";
 
 type BackendState = "checking" | "online" | "offline" | "degraded";
 
+const progressMessages = {
+  connecting: "正在连接核查进度。",
+  connected: "进度连接正常。",
+  reconnecting: "正在重新连接进度。",
+  replaying: "正在补读历史进度。",
+  confirming: "正在确认核查状态。",
+  unavailable: "进度连接暂时中断，核查状态暂待确认。",
+} satisfies Record<RunConnection, string>;
+
 function buildReportProvenance(report: Report): ReportProvenanceState {
   return report.provenance ? { sourceKind: report.provenance.source_type, reportProvenance: report.provenance } : { sourceKind: "unknown", fallbackReason: "missing_provenance" };
 }
@@ -37,6 +46,8 @@ export function AnalyzePage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [backendState, setBackendState] = useState<BackendState>("checking");
   const [isStreaming, setIsStreaming] = useState(false);
+  const [connection, setConnection] = useState<RunConnection | null>(null);
+  const [lastStage, setLastStage] = useState<{ title: string; historical: boolean } | null>(null);
   const [liveEvents, setLiveEvents] = useState<AnalysisLiveEvent[]>([]);
   const [lastQuery, setLastQuery] = useState("");
   const [activeMode, setActiveMode] = useState<"fast" | "deep">("deep");
@@ -126,8 +137,9 @@ export function AnalyzePage() {
     return cleanup;
   }, []);
 
-  function handleStreamEvent(event: AnalysisLiveEvent) {
+  function handleStreamEvent(event: AnalysisLiveEvent, historical: boolean) {
     setLiveEvents((current) => [...current, event]);
+    if (event.type === "stage") setLastStage({ title: event.title, historical });
     if (event.type === "report") { setReport(event.report); setReportProvenance(buildReportProvenance(event.report)); }
   }
 
@@ -148,7 +160,14 @@ export function AnalyzePage() {
           if (run.report) { setReport(run.report); setReportProvenance(buildReportProvenance(run.report)); }
           window.history.replaceState(null, "", runLocation(window.location.pathname, run.run_id));
         },
-        onEvent: (event) => { if (isCurrent()) handleStreamEvent(event); },
+        onEvent: (event, historical) => { if (isCurrent()) handleStreamEvent(event, historical); },
+        onConnection: (next) => {
+          if (!isCurrent()) return;
+          setConnection(next);
+          if (next !== "connected") {
+            setLastStage((stage) => stage && !stage.historical ? { ...stage, historical: true } : stage);
+          }
+        },
       }, controller.signal, resume);
       if (!isCurrent()) return;
       if (nextRun.status === "completed" && nextRun.report) {
@@ -164,6 +183,7 @@ export function AnalyzePage() {
       }
     } catch (error) {
       if (!isCurrent()) return;
+      setConnection("unavailable");
       setStatus("error");
       setErrorMessage(error instanceof Error && error.name === "ApiClientError" ? error.message : "暂时无法连接核查服务，请稍后重新连接。");
     } finally {
@@ -172,7 +192,7 @@ export function AnalyzePage() {
   }
 
   function selectVersion(nextRunId: string) {
-    setReport(null); setReportProvenance(null); setLiveEvents([]); setRunState(null);
+    setReport(null); setReportProvenance(null); setLiveEvents([]); setLastStage(null); setRunState(null);
     setDemoInput(null);
     setRunId(nextRunId); setStopping(false); stoppingRef.current = false;
     sessionRef.current = createRunSession({ runId: nextRunId });
@@ -222,7 +242,7 @@ export function AnalyzePage() {
     setDemoInput((current) => current === trimmed ? current : null);
     setLastQuery(trimmed); setActiveMode(mode); setIsStreaming(true);
     setStatus("submitting"); setErrorMessage(null); setReport(null);
-    setReportProvenance(null); setLiveEvents([]); setClaimsOpen(true);
+    setReportProvenance(null); setLiveEvents([]); setLastStage(null); setClaimsOpen(true);
     setEvidenceOpen(false); setTimelineOpen(false); setTraceOpen(mode === "deep");
     setRunId(null); setRunState(null); setAgentSpanTreeOpen(false);
     setStopping(false); stoppingRef.current = false;
@@ -234,7 +254,7 @@ export function AnalyzePage() {
   function handleReset() {
     subscriptionRef.current?.abort(); subscriptionRef.current = null;
     sessionRef.current = null; busyRef.current = false;
-    setIsStreaming(false); setRunId(null); setRunState(null);
+    setIsStreaming(false); setConnection(null); setLastStage(null); setRunId(null); setRunState(null);
     setStopping(false); stoppingRef.current = false;
     setInputValue(""); setDemoInput(null); setStatus("idle"); setReport(null); setReportProvenance(null);
     setErrorMessage(null); setLiveEvents([]); setLastQuery("");
@@ -269,29 +289,32 @@ export function AnalyzePage() {
 
   const showResult = report !== null || status === "submitting" || status === "error" || runState?.status === "cancelled";
 
-  if (!showResult) {
-    return (
-      <SearchInput inputValue={inputValue} onInputChange={(value) => { setInputValue(value); setDemoInput(null); }}
-        onSubmit={() => void handleSubmit(activeMode)} mode={activeMode} onModeChange={setActiveMode}
-        models={models} selectedModel={selectedModel} defaultModel={serverDefaultModel} onModelChange={setSelectedModel} isStreaming={isStreaming}
-        demoCases={idleDemoCases} isDemoInput={demoInput !== null && inputValue === demoInput}
-        onSelectExample={(d) => { setInputValue(d.sample_input); setDemoInput(d.sample_input); }}
-        backendState={backendState}
-        searchSources={searchSources} activeSources={activeSources} onToggleSource={handleToggleSource} />
-    );
-  }
+  const activeRun = runState?.status === "queued" || runState?.status === "running";
+  const terminal = runState?.status === "completed" ? "核查已完成"
+    : runState?.status === "cancelled" ? "核查已停止"
+    : runState?.status === "failed" ? "核查失败"
+    : runState?.status === "interrupted" ? "核查已中断" : null;
+  const currentStage = activeRun && connection === "connected" && lastStage && !lastStage.historical;
+  const stageText = lastStage && `${currentStage ? "当前阶段" : "上次收到的阶段"}：${lastStage.title}`;
+  const progressText = runState?.status === "completed" ? "核查已完成，正在读取报告。" : progressMessages[connection ?? "connecting"];
+  const errorTitle = terminal ?? (runId ? "进度连接暂时中断" : "无法开始核查");
+  const announcement = terminal
+    ? runState?.status === "completed" && !report
+      ? status === "error" ? "核查已完成，暂时无法读取报告。" : progressText
+      : `${terminal}。`
+    : status === "error" ? runId ? progressMessages.unavailable : `${errorTitle}。`
+    : isStreaming ? `${progressText}${stopping || runState?.cancel_requested ? "已请求停止核查。" : ""}${currentStage ? stageText : ""}` : "";
 
   const evidence = report ? collectEvidence(report) : [];
   const citedUrls = new Set(evidence.map((item) => item.url));
   const retrievalOnlyHits = (report?.retrieval_hits ?? []).filter((item) => !citedUrls.has(item.url));
-  const lastLiveEvent = liveEvents[liveEvents.length - 1];
   // Live-derived timing is fine while the stream is in flight; once the
   // report arrives the backend's authoritative timing (started_at/duration_ms/
   // offset_ms baked into pipeline_trace steps) overwrites it so bar positions
   // match server-side reality instead of stream deltas.
   const traceSteps = applyBackendTiming(deriveTraceSteps(liveEvents), report?.pipeline_trace);
 
-  return (
+  const result = showResult && (
     <main className="app app--result">
       <div className="result-page">
         <header className="result-header">
@@ -305,30 +328,29 @@ export function AnalyzePage() {
           <span className="result-header__query" title={lastQuery || runState?.input_preview}>{demoInput && lastQuery.trim() === demoInput.trim() ? "演示输入示例 · " : ""}{lastQuery || runState?.input_preview}</span>
         </header>
 
-        {runState && <RunVersions run={runState} history={runHistory} comparison={comparison} error={versionError} onSelect={selectVersion} />}
-        {runId && (runState?.status === "queued" || runState?.status === "running") && <div className="review-panel" role="status">
-          <p>{stopping || runState.cancel_requested ? "已请求停止，正在保存已有信息。" : "核查仍在后台运行，离开页面后可通过此任务链接继续查看。"}</p>
-          <button type="button" disabled={stopping || runState.cancel_requested} onClick={() => void handleStop()}>停止核查</button>
-          {errorMessage && status !== "error" && <p role="alert">{errorMessage}</p>}
-        </div>}
-        {runState?.status === "cancelled" && <div className="review-panel" role="status"><strong>核查已停止</strong><p>已有信息已保留。停止只表示任务结束，不代表传闻为真或为假。</p></div>}
-
-        {status === "submitting" && !report && (
-          <div className="loading-card" role="status" aria-live="polite">
-            <div className="loading-card__spinner" aria-hidden="true" />
-            <div className="loading-card__text">{activeMode === "deep" ? "AI 深度核查中，可能需要几分钟..." : "正在联网核查..."}</div>
-            {lastLiveEvent && (
-              <div className="loading-card__step">
-                {lastLiveEvent.type === "api_call" ? lastLiveEvent.title : lastLiveEvent.type === "stage" ? lastLiveEvent.title : lastLiveEvent.type === "retrieval" ? `检索: ${lastLiveEvent.query}` : "处理中"}
-              </div>
-            )}
+        {status === "submitting" && (!terminal || (runState?.status === "completed" && !report)) && (
+          <div className="loading-card">
+            {connection !== "connected" && <div className="loading-card__spinner" aria-hidden="true" />}
+            <div className="loading-card__text">{progressText}</div>
+            {stageText && <div className="loading-card__step">{stageText}</div>}
           </div>
         )}
 
+        {runState && <RunVersions run={runState} history={runHistory} comparison={comparison} error={versionError} onSelect={selectVersion} />}
+        {runId && activeRun && <div className="review-panel">
+          <p>{stopping || runState.cancel_requested ? "已请求停止，正在保存已有信息。"
+            : status === "error" || connection !== "connected" ? "版本区显示上次读取的任务状态。"
+            : "离开页面后仍可通过此任务链接查看。"}</p>
+          <button type="button" disabled={stopping || runState.cancel_requested} onClick={() => void handleStop()}>停止核查</button>
+          {errorMessage && status !== "error" && <p role="alert">{errorMessage}</p>}
+        </div>}
+        {runState?.status === "cancelled" && <div className="review-panel"><strong>核查已停止</strong><p>已有信息已保留。停止只表示任务结束，不代表传闻为真或为假。</p></div>}
+
         {status === "error" && (
           <div className="error-card">
-            <div className="error-card__title">{runState?.status === "interrupted" ? "核查已中断" : runState?.status === "failed" ? "核查失败" : runId ? "连接暂时中断" : "无法开始核查"}</div>
-            <div className="error-card__message">{errorMessage || "请稍后重试"}</div>
+            <div className="error-card__title">{errorTitle}</div>
+            <div className="error-card__message">{runId && !terminal && "核查状态暂待确认。"}{errorMessage || "请稍后重试"}</div>
+            {connection === "unavailable" && stageText && <div className="loading-card__step">{stageText}</div>}
             {runState?.status === "interrupted" && runState.resumable && (
               <button className="error-card__retry" onClick={() => { if (!busyRef.current && sessionRef.current) void watchRun(sessionRef.current, true); }}>继续核查</button>
             )}
@@ -369,8 +391,21 @@ export function AnalyzePage() {
         {report && <TimelineSection timeline={report.timeline} isOpen={timelineOpen} onToggle={() => setTimelineOpen(!timelineOpen)} />}
         {runMetrics && <RunMetricsPanel metrics={runMetrics} isOpen={metricsOpen} onToggle={() => setMetricsOpen(!metricsOpen)} />}
         {runId && !isStreaming && (report || (runState && ["completed", "failed", "cancelled", "interrupted"].includes(runState.status))) && <AgentSpanTree key={`${runId}:${runState?.status ?? "report"}`} runId={runId} isOpen={agentSpanTreeOpen} onToggle={() => setAgentSpanTreeOpen(!agentSpanTreeOpen)} />}
-        <TraceTimeline traceSteps={traceSteps} isStreaming={isStreaming} traceOpen={traceOpen} onToggleTrace={() => setTraceOpen(!traceOpen)} />
+        <TraceTimeline traceSteps={traceSteps} isStreaming={Boolean(currentStage)} traceOpen={traceOpen} onToggleTrace={() => setTraceOpen(!traceOpen)} />
       </div>
     </main>
+  );
+
+  return (
+    <>
+      <div role="status" aria-live="polite" aria-atomic="true" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)", whiteSpace: "nowrap" }}>{announcement}</div>
+      {result || <SearchInput inputValue={inputValue} onInputChange={(value) => { setInputValue(value); setDemoInput(null); }}
+        onSubmit={() => void handleSubmit(activeMode)} mode={activeMode} onModeChange={setActiveMode}
+        models={models} selectedModel={selectedModel} defaultModel={serverDefaultModel} onModelChange={setSelectedModel} isStreaming={isStreaming}
+        demoCases={idleDemoCases} isDemoInput={demoInput !== null && inputValue === demoInput}
+        onSelectExample={(d) => { setInputValue(d.sample_input); setDemoInput(d.sample_input); }}
+        backendState={backendState}
+        searchSources={searchSources} activeSources={activeSources} onToggleSource={handleToggleSource} />}
+    </>
   );
 }
