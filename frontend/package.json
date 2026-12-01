@@ -22,10 +22,14 @@
     "react-dom": "~19.2.9"
   },
   "devDependencies": {
-    "@types/node": "latest",
+    "@types/node": "20.9.5",
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "typescript": "latest",
-    "vitest": "^1.6.0"
+    "vite": "6.4.5",
+    "vitest": "4.1.12"
+  },
+  "overrides": {
+    "vite": "$vite"
   }
 }

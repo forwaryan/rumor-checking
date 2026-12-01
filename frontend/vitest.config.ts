@@ -1,7 +1,7 @@
 ﻿import path from "node:path";
-import { defineConfig } from "vitest/config";
+import type { ViteUserConfig } from "vitest/config";
 
-export default defineConfig({
+export default {
   resolve: {
     alias: {
       "@": path.resolve(__dirname),
@@ -11,4 +11,4 @@ export default defineConfig({
     environment: "node",
     include: ["lib/**/*.test.ts"],
   },
-});
+} satisfies ViteUserConfig;
