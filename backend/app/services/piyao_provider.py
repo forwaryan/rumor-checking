@@ -14,7 +14,8 @@ import re
 import time
 from datetime import UTC, datetime
 from html import unescape
-from urllib.parse import quote_plus, urljoin, urlsplit
+from html.parser import HTMLParser
+from urllib.parse import quote_plus, urljoin, urlsplit, urlunsplit
 
 from backend.app.core.config import Settings, get_settings
 from backend.app.services.progress import emit_api_call, get_retrieval_stage_key
@@ -27,14 +28,55 @@ _PIYAO_ORIGIN = "https://www.piyao.org.cn"
 _PIYAO_SEARCH_URL = f"{_PIYAO_ORIGIN}/s?wd={{query}}"
 _PIYAO_HOSTS = {"piyao.org.cn", "www.piyao.org.cn"}
 
-_ITEM_RE = re.compile(
-    r'<div[^>]*class="[^"]*result[^"]*"[^>]*>(.*?)</div>\s*(?=<div[^>]*class="[^"]*result|$)',
-    re.DOTALL,
-)
 _TITLE_LINK_RE = re.compile(r'<a\b[^>]*?\shref="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
 _SNIPPET_RE = re.compile(r'<(?:p|span)[^>]*class="[^"]*(?:content|desc|summary)[^"]*"[^>]*>(.*?)</(?:p|span)>', re.DOTALL)
+_PUBLICATION_FIELD_RE = re.compile(
+    r"""<(?P<tag>time|span|p)\b[^>]*\sclass=(?P<quote>["'])(?:[^"']*\s)?(?:date|publish-date)"""
+    r"""(?:\s[^"']*)?(?P=quote)[^>]*>(?P<text>.*?)</(?P=tag)>""",
+    re.DOTALL,
+)
 _DATE_RE = re.compile(r'(?<!\d)(\d{4})[-.年/](\d{1,2})[-.月/](\d{1,2})(?!\d)')
 _TAG_RE = re.compile(r"<[^>]+>")
+
+
+class _ResultCardParser(HTMLParser):
+    """Keep each result's original markup within its own container."""
+
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        self._html = html
+        self._line_offsets = [0, *(match.end() for match in re.finditer("\n", html))]
+        self._starts: dict[str, list[int | None]] = {"div": [], "li": []}
+        self._cards: dict[str, list[tuple[int, str]]] = {"div": [], "li": []}
+        self.feed(html)
+        self.close()
+
+    def _offset(self) -> int:
+        line, column = self.getpos()
+        return self._line_offsets[line - 1] + column
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._starts:
+            is_card = tag == "li" or "result" in (dict(attrs).get("class") or "")
+            start = self._offset() + len(self.get_starttag_text()) if is_card else None
+            self._starts[tag].append(start)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self._starts.get(tag):
+            return
+        start = self._starts[tag].pop()
+        if start is None:
+            return
+        cards = self._cards[tag]
+        # A result-like wrapper can contain actual cards of the same kind.
+        if cards and cards[-1][0] > start:
+            return
+        item = self._html[start:self._offset()]
+        if _TITLE_LINK_RE.search(item):
+            cards.append((start, item))
+
+    def items(self) -> list[str]:
+        return [item for _, item in self._cards["div"] or self._cards["li"]]
 
 
 def _official_article_url(href: str) -> str | None:
@@ -49,8 +91,11 @@ def _official_article_url(href: str) -> str | None:
         if not parts.scheme:
             href = urljoin(_PIYAO_ORIGIN, href)
             parts = urlsplit(href)
-        _ = parts.port  # Reject malformed ports in the URL authority.
+        port = parts.port  # Reject malformed ports in the URL authority.
         if parts.scheme in {"http", "https"} and parts.hostname in _PIYAO_HOSTS and parts.username is None:
+            # The evidence grouping uses netloc. Collapse only the default port.
+            if port == (443 if parts.scheme == "https" else 80):
+                return urlunsplit((parts.scheme, parts.hostname, parts.path, parts.query, parts.fragment))
             return href
     except ValueError:
         pass
@@ -144,11 +189,7 @@ class PiyaoSearchProvider:
     def _parse_results(self, html: str, query_text: str, max_results: int) -> list[SearchResult]:
         results: list[SearchResult] = []
 
-        items = _ITEM_RE.findall(html)
-        if not items:
-            items = re.findall(r'<li[^>]*>(.*?)</li>', html, re.DOTALL)
-
-        for i, item_html in enumerate(items):
+        for i, item_html in enumerate(_ResultCardParser(html).items()):
             if len(results) >= max_results:
                 break
             link_match = _TITLE_LINK_RE.search(item_html)
@@ -163,9 +204,8 @@ class PiyaoSearchProvider:
             snippet_match = _SNIPPET_RE.search(item_html)
             snippet = _TAG_RE.sub("", snippet_match.group(1)).strip() if snippet_match else ""
 
-            # Article URLs, headlines and snippets can mention unrelated dates.
-            metadata = _SNIPPET_RE.sub(" ", _TITLE_LINK_RE.sub(" ", item_html))
-            date_match = _DATE_RE.search(_TAG_RE.sub(" ", metadata))
+            field = _PUBLICATION_FIELD_RE.search(item_html)
+            date_match = _DATE_RE.search(_TAG_RE.sub("", field.group("text"))) if field else None
             published_at = ""
             if date_match:
                 try:
