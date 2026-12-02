@@ -1,17 +1,22 @@
 "use client";
 
-import type { ClaimResult, Evidence, EvidenceSnapshot } from "@/types/report";
+import type { ClaimResult, Evidence, EvidenceSnapshot, Verdict } from "@/types/report";
 import { getVerdictLabel, formatConfidence, formatProbability, getBasisLabel } from "@/lib/report-utils";
 import { getClaimAccent, type ClaimAccent } from "@/lib/claim-accent";
 import { splitEvidenceByStance } from "@/lib/evidence-stance";
 import { EvidenceCard } from "@/components/evidence-list";
 import { SectionHeader } from "@/components/section-header";
 
+const verdictFilters = ["supported", "refuted", "conflicting", "insufficient"] as const satisfies readonly Verdict[];
+export type ClaimFilter = "all" | Verdict;
+
 export interface ClaimListProps {
   claims: ClaimResult[];
   snapshots?: EvidenceSnapshot[];
   isOpen: boolean;
   onToggle: () => void;
+  filter: ClaimFilter;
+  onFilterChange: (filter: ClaimFilter) => void;
 }
 
 // Only for `conflicting` claims: render evidence as two side-by-side columns —
@@ -41,16 +46,30 @@ function ConflictEvidenceGrid({ evidence, snapshots, accent }: { evidence: Evide
   );
 }
 
-export function ClaimList({ claims, snapshots, isOpen, onToggle }: ClaimListProps) {
+export function ClaimList({ claims, snapshots, isOpen, onToggle, filter, onFilterChange }: ClaimListProps) {
   if (claims.length === 0) return null;
+  const visibleClaims = claims.map((claim, i) => ({ claim, i }))
+    .filter(({ claim }) => filter === "all" || claim.verdict === filter);
 
   return (
     <div className="section-card">
       <SectionHeader title="逐条核查" count={claims.length} id="claim-section" isOpen={isOpen} onToggle={onToggle} />
       <div id="claim-section" className="section-card__body" hidden={!isOpen}>
-        {isOpen && (
+        {isOpen && (<>
+          <div className="claim-filter" role="group" aria-labelledby="claim-filter-label">
+            <span id="claim-filter-label">按核查结论筛选</span>
+            <button type="button" aria-label="全部，重置筛选" aria-pressed={filter === "all"} onClick={() => onFilterChange("all")}>全部</button>
+            {verdictFilters.map((verdict) => (
+              <button key={verdict} type="button" aria-pressed={filter === verdict} onClick={() => onFilterChange(verdict)}>
+                {getVerdictLabel(verdict)}
+              </button>
+            ))}
+          </div>
+          <p className="claim-filter__status" role="status">
+            {visibleClaims.length === 0 ? "没有符合此结论的核查点。" : `显示 ${visibleClaims.length} / ${claims.length} 个核查点`}
+          </p>
           <div className="claim-list">
-            {claims.map((claim, i) => {
+            {visibleClaims.map(({ claim, i }) => {
               const prob = formatProbability(claim.truth_probability);
               const basisLabel = getBasisLabel(claim.probability_basis);
               const accent = getClaimAccent(i);
@@ -127,7 +146,7 @@ export function ClaimList({ claims, snapshots, isOpen, onToggle }: ClaimListProp
               );
             })}
           </div>
-        )}
+        </>)}
       </div>
     </div>
   );
