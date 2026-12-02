@@ -111,7 +111,7 @@ def test_verdict_cache_stays_disabled_by_configuration():
 def test_pipeline_review_policy_reaches_page_fetch_and_is_reset(monkeypatch):
     from backend.app.services.cache_policy import requires_fresh_evidence
 
-    pipeline = AnalyzePipeline.__new__(AnalyzePipeline)
+    pipeline = AnalyzePipeline()
     observed = []
 
     def analyze(request):
@@ -144,13 +144,12 @@ def test_page_fetch_cache_disable_or_review_forces_network(monkeypatch, refresh)
     from backend.app.services.cache_policy import evidence_cache_policy
 
     cache = SimpleNamespace(read=Mock(return_value=MockFetchResult(status="ok", body="old")), write=Mock())
-    monkeypatch.setattr(page_fetcher, "_cache", cache)
     monkeypatch.setattr(page_fetcher, "is_safe_url", lambda url: True)
     settings = SimpleNamespace(url_fetch_cache_enabled=refresh, url_fetch_timeout_seconds=1, url_fetch_max_retries=0)
     monkeypatch.setattr("backend.app.core.config.get_settings", lambda: settings)
     transport = Mock(return_value=SimpleNamespace(status_code=200, text="<p>new</p>", url="https://example.org/source"))
     monkeypatch.setattr(page_fetcher, "reliable_get", transport)
-    with evidence_cache_policy({"review_claim_texts": ["声明"]} if refresh else {}):
+    with page_fetcher.page_fetch_scope(cache), evidence_cache_policy({"review_claim_texts": ["声明"]} if refresh else {}):
         assert page_fetcher._fetch_single_page("https://example.org/source") == "new"
     assert not cache.read.called
     assert transport.call_count == 1

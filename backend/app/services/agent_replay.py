@@ -324,7 +324,6 @@ def replay_case(fixture: dict) -> dict:
                 stack.enter_context(patch.object(module, "get_settings", isolated_settings))
         stack.callback(_restore_settings_aliases, isolated_settings, original_settings)
         stack.enter_context(patch.object(model_health, "_registry", None))
-        stack.enter_context(patch.object(page_fetcher, "_cache", None))
         for target in ((socket.socket, "connect"), (socket.socket, "connect_ex"), (socket, "create_connection"),
                        (httpx.AsyncClient, "send"), (subprocess, "Popen")):
             stack.enter_context(patch.object(*target, side_effect=boundaries.block_network))

@@ -38,14 +38,13 @@ _CHINESE_SEG_RE = re.compile(r"[一-鿿]{20,}")
 # two formats in disjoint keyspaces.
 _CACHE_NAMESPACE = "raw_html"
 
-_cache: UrlFetchCache | None = None
 _MAX_RESULTS = 5
 _PageRequest = tuple[str, float, int, bool]
 
 
 @dataclass
 class _PageReads:
-    cache: UrlFetchCache | None
+    cache: UrlFetchCache
     snippets: dict[_PageRequest, str] = field(default_factory=dict)
     lock: Lock = field(default_factory=Lock)
 
@@ -54,18 +53,13 @@ _page_reads: ContextVar[_PageReads | None] = ContextVar("page_reads", default=No
 
 
 @contextmanager
-def page_fetch_scope() -> Iterator[None]:
-    token = _page_reads.set(_PageReads(cache=_cache))
+def page_fetch_scope(cache: UrlFetchCache) -> Iterator[None]:
+    """Bind the pipeline's disk cache and the current execution's page reads."""
+    token = _page_reads.set(_PageReads(cache=cache))
     try:
         yield
     finally:
         _page_reads.reset(token)
-
-
-def set_page_fetch_cache(cache: UrlFetchCache | None) -> None:
-    """Inject the existing on-disk cache for page fetches."""
-    global _cache
-    _cache = cache
 
 
 def _strip_tags(html: str) -> str:
@@ -131,11 +125,11 @@ def _fetch_single_page(url: str) -> str | None:
         return None
     from backend.app.core.config import get_settings
     settings = get_settings()
-    cache = _cache if settings.url_fetch_cache_enabled else None
     fresh = requires_fresh_evidence()
-    reads = _page_reads.get()
+    reads = _page_reads.get() if settings.url_fetch_cache_enabled else None
+    cache = reads.cache if reads is not None else None
     key = None
-    if cache is not None and reads is not None and reads.cache is cache:
+    if reads is not None:
         # This reader always uses the same public GET, header, redirect and byte limits.
         key = (url, settings.url_fetch_timeout_seconds, settings.url_fetch_max_retries, fresh)
         with reads.lock:

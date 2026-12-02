@@ -16,7 +16,7 @@ from backend.app.services.evidence_snapshots import evidence_capture
 from backend.app.services.input_normalizer import InputNormalizer
 from backend.app.services.model_call_observer import model_observation_run
 from backend.app.services.model_health import diff_snapshot, get_model_health_registry
-from backend.app.services.page_fetcher import page_fetch_scope, set_page_fetch_cache
+from backend.app.services.page_fetcher import page_fetch_scope
 from backend.app.services.per_claim_retriever import (
     enrich_retrieval_for_claims,
     needs_focused_retrieval,
@@ -111,8 +111,6 @@ class AnalyzePipeline:
             cache_root=self.settings.url_fetch_cache_dir,
             ttl_seconds=self.settings.url_fetch_cache_ttl_seconds,
         )
-        # Share the URL fetch cache with page_fetcher to avoid duplicate HTTP calls
-        set_page_fetch_cache(self.url_fetch_cache)
         self.agent_reasoner = LlmAgentReasoner()
         self.provider_enricher = ProviderEnricher()
         self.retriever = RetrievalService(agent_reasoner=self.agent_reasoner)
@@ -179,7 +177,7 @@ class AnalyzePipeline:
             with (
                 evidence_cache_policy(request.request_context),
                 evidence_capture() as capture,
-                page_fetch_scope(),
+                page_fetch_scope(self.url_fetch_cache),
                 supplemental_evidence_scope(),
                 supplementary_search_scope(enabled=RetrievalService.allows_supplementary_reuse(request.request_context)),
             ):
