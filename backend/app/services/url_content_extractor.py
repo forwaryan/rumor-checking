@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+from datetime import datetime
 from html import unescape
 from typing import Any
 
@@ -27,7 +28,7 @@ H1_RE = re.compile(r"<h1\b[^>]*>(.*?)</h1>", flags=re.IGNORECASE | re.DOTALL)
 ARTICLE_RE = re.compile(r"<article\b[^>]*>(.*?)</article>", flags=re.IGNORECASE | re.DOTALL)
 MAIN_RE = re.compile(r"<main\b[^>]*>(.*?)</main>", flags=re.IGNORECASE | re.DOTALL)
 BODY_BLOCK_RE = re.compile(r"<(?:p|h2|h3|li)\b[^>]*>(.*?)</(?:p|h2|h3|li)>", flags=re.IGNORECASE | re.DOTALL)
-TIME_RE = re.compile(r"<time\b[^>]*?(?:datetime=[\"']([^\"']+)[\"']|>(.*?)</time>)", flags=re.IGNORECASE | re.DOTALL)
+TIME_RE = re.compile(r"<time\b([^>]*)>(.*?)</time>", flags=re.IGNORECASE | re.DOTALL)
 ATTR_RE = re.compile(r"([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s\"'>/]+)")
 COMMENT_RE = re.compile(r"<!--.*?-->", flags=re.DOTALL)
 UNWANTED_BLOCK_RE = re.compile(
@@ -40,8 +41,10 @@ UNWANTED_TEXT_RE = re.compile(
     r"(相关阅读|相关推荐|上一篇|下一篇|分享到|扫码|广告|版权声明|责任编辑|点击展开|返回顶部)",
     flags=re.IGNORECASE,
 )
+PUBLICATION_META_KEYS = ("article:published_time", "publishdate", "pubdate", "datepublished")
 DATE_RE = re.compile(
-    r"(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日)?(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*(Z|[+-]\d{2}:?\d{2}))?"
+    r"(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日)?"
+    r"(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(\.\d+)?)?(?:\s*(Z|[+-]\d{2}:?[0-5]\d))?)?"
 )
 
 
@@ -212,17 +215,11 @@ class UrlContentExtractor:
             *(self._extract_name_field(node.get("author")) for node in json_ld_nodes if isinstance(node, dict)),
             fallback_source_name,
         )
+        # Publication is a distinct role from creation, modification, and unlabeled dates.
         published_at = self._pick_first(
-            self._normalize_date_candidate(meta.get("article:published_time")),
-            self._normalize_date_candidate(meta.get("article:modified_time")),
-            self._normalize_date_candidate(meta.get("publishdate")),
-            self._normalize_date_candidate(meta.get("pubdate")),
-            self._normalize_date_candidate(meta.get("date")),
-            self._normalize_date_candidate(meta.get("datepublished")),
-            *(self._normalize_date_candidate(node.get("datePublished")) for node in json_ld_nodes if isinstance(node, dict)),
-            *(self._normalize_date_candidate(node.get("dateCreated")) for node in json_ld_nodes if isinstance(node, dict)),
-            *(self._normalize_date_candidate(node.get("dateModified")) for node in json_ld_nodes if isinstance(node, dict)),
-            self._normalize_date_candidate(self._extract_time_value(html)),
+            *(meta.get(key) for key in PUBLICATION_META_KEYS),
+            *(self._normalize_date_candidate(node.get("datePublished")) for node in json_ld_nodes),
+            self._extract_published_time(html),
         )
         description = self._pick_first(
             meta.get("description"),
@@ -265,7 +262,10 @@ class UrlContentExtractor:
             for key in (attrs.get("property"), attrs.get("name"), attrs.get("itemprop")):
                 normalized_key = self._clean_optional_string(key)
                 if normalized_key:
-                    values[normalized_key.lower()] = content
+                    normalized_key = normalized_key.lower()
+                    value = self._normalize_date_candidate(content) if normalized_key in PUBLICATION_META_KEYS else content
+                    if value:
+                        values[normalized_key] = value
         return values
 
     def _extract_json_ld_nodes(self, html: str) -> list[dict[str, Any]]:
@@ -390,12 +390,14 @@ class UrlContentExtractor:
             return None
         return self._clean_html_text(match.group(1))
 
-    def _extract_time_value(self, html: str) -> str | None:
-        for candidate in TIME_RE.findall(html):
-            for raw_value in candidate:
-                cleaned = self._clean_html_text(raw_value)
-                if cleaned:
-                    return cleaned
+    def _extract_published_time(self, html: str) -> str | None:
+        for match in TIME_RE.finditer(html):
+            attrs = self._parse_attrs(match.group(1))
+            if "datePublished" not in attrs.get("itemprop", "").split():
+                continue
+            value = attrs.get("datetime") or self._clean_html_text(match.group(2))
+            if normalized := self._normalize_date_candidate(value):
+                return normalized
         return None
 
     def _extract_name_field(self, value: Any) -> str | None:
@@ -415,20 +417,22 @@ class UrlContentExtractor:
         if not cleaned:
             return None
 
-        match = DATE_RE.search(cleaned)
+        match = DATE_RE.fullmatch(cleaned)
         if not match:
             return None
 
-        year, month, day, hour, minute, second, tz = match.groups()
-        base = f"{year}-{int(month):02d}-{int(day):02d}"
-        if hour is None or minute is None:
-            return base
-
-        normalized = f"{base}T{int(hour):02d}:{int(minute):02d}:{int(second or '0'):02d}"
-        if tz:
-            if tz != "Z" and ":" not in tz:
-                tz = f"{tz[:3]}:{tz[3:]}"
-            normalized += tz
+        year, month, day, hour, minute, second, fraction, tz = match.groups()
+        normalized = f"{year}-{int(month):02d}-{int(day):02d}"
+        if hour is not None:
+            normalized += f"T{int(hour):02d}:{minute}:{second or '00'}{fraction or ''}"
+            if tz:
+                if tz != "Z" and ":" not in tz:
+                    tz = f"{tz[:3]}:{tz[3:]}"
+                normalized += tz
+        try:
+            datetime.fromisoformat(normalized)
+        except ValueError:
+            return None
         return normalized
 
     def _clean_html_text(self, raw_html: str) -> str | None:
