@@ -32,6 +32,33 @@ class ReplayViolation(RuntimeError):
     pass
 
 
+class _FixtureValidationError(ValueError):
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+class FixtureLoadError(ValueError):
+    stage = "fixture_load"
+
+    def __init__(self, path: Path, cause: Exception):
+        # Escape controls, bidi formatting, and literal backslashes in the basename.
+        self.filename = repr(path.name)[1:-1]
+        self.error = type(cause).__name__
+        if isinstance(cause, _FixtureValidationError):
+            self.error = "ValueError"
+            self.reason = cause.reason
+        elif isinstance(cause, (json.JSONDecodeError, RecursionError)):
+            self.reason = "invalid_json"
+        elif isinstance(cause, UnicodeDecodeError):
+            self.reason = "invalid_encoding"
+        elif isinstance(cause, OSError):
+            self.reason = "fixture_read_error"
+        else:
+            self.reason = "invalid_fixture"
+        super().__init__(f"{self.filename}: {self.reason}")
+
+
 def fingerprint(value: object) -> str:
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
@@ -43,47 +70,47 @@ def _validate_citation_groups(fixture: dict) -> None:
         return
     by_claim = expected["citation_groups"]
     if not isinstance(by_claim, dict) or not by_claim or not by_claim.keys() <= expected["claims"].keys():
-        raise ValueError("Citation groups must name expected claims")
+        raise _FixtureValidationError("invalid_citation_claims", "Citation groups must name expected claims")
 
     sources = {source["result_id"]: source for source in fixture["sources"]}
     page_texts = {url: page_fetcher._strip_tags(page["html"]) for url, page in fixture.get("pages", {}).items()}
     for groups in by_claim.values():
         if not isinstance(groups, list) or not groups:
-            raise ValueError("Expected at least one alternative citation group")
+            raise _FixtureValidationError("missing_citation_groups", "Expected at least one alternative citation group")
         for group in groups:
             if not isinstance(group, list) or not group:
-                raise ValueError("Citation group must contain at least one citation")
+                raise _FixtureValidationError("invalid_citation_group", "Citation group must contain at least one citation")
             seen = set()
             for citation in group:
                 if not isinstance(citation, dict) or citation.keys() != {"source_id", "quote"}:
-                    raise ValueError("Citation must specify source_id and quote")
+                    raise _FixtureValidationError("invalid_citation_fields", "Citation must specify source_id and quote")
                 source_id, quote = citation["source_id"], citation["quote"]
                 if not isinstance(source_id, str) or source_id not in sources:
-                    raise ValueError("Citation must reference a recorded source ID")
+                    raise _FixtureValidationError("unknown_citation_source", "Citation must reference a recorded source ID")
                 if not isinstance(quote, str) or not quote.strip():
-                    raise ValueError("Citation quote must be nonempty text")
+                    raise _FixtureValidationError("invalid_citation_quote", "Citation quote must be nonempty text")
                 source = sources[source_id]
                 if quote not in source["snippet"] and quote not in page_texts.get(source["url"], ""):
-                    raise ValueError("Citation quote must occur verbatim in the recorded source text")
+                    raise _FixtureValidationError("unrecorded_citation_quote", "Citation quote must occur verbatim in the recorded source text")
                 if (source_id, quote) in seen:
-                    raise ValueError("Duplicate citation within a group")
+                    raise _FixtureValidationError("duplicate_citation", "Duplicate citation within a group")
                 seen.add((source_id, quote))
 
 
 def load_fixture(path: Path) -> dict:
     fixture = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(fixture, dict) or fixture.get("synthetic") is not True:
-        raise ValueError("Agent replay accepts explicitly synthetic fixtures only")
+        raise _FixtureValidationError("non_synthetic_fixture", "Agent replay accepts explicitly synthetic fixtures only")
     for field in ("id", "input", "sources", "retrieval", "completions", "expected"):
         if field not in fixture:
-            raise ValueError(f"Missing fixture field: {field}")
+            raise _FixtureValidationError("missing_fixture_field", f"Missing fixture field: {field}")
     if not isinstance(fixture["input"], str) or not fixture["input"].strip():
-        raise ValueError("Fixture input must be nonempty text")
+        raise _FixtureValidationError("invalid_fixture_input", "Fixture input must be nonempty text")
     if not fixture["completions"] or not fixture["retrieval"]:
-        raise ValueError("Replay requires recorded model and retrieval responses")
+        raise _FixtureValidationError("missing_recorded_responses", "Replay requires recorded model and retrieval responses")
     ids = [source["result_id"] for source in fixture["sources"]]
     if len(ids) != len(set(ids)):
-        raise ValueError("Duplicate evidence IDs")
+        raise _FixtureValidationError("duplicate_evidence_id", "Duplicate evidence IDs")
     _validate_citation_groups(fixture)
     return fixture
 
@@ -377,6 +404,12 @@ def replay_directory(directory: Path) -> dict:
     paths = sorted(directory.glob("*.json"))
     if not paths:
         raise ValueError("No agent replay fixtures found")
-    cases = [replay_case(load_fixture(path)) for path in paths]
+    cases = []
+    for path in paths:
+        try:
+            fixture = load_fixture(path)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError) as exc:
+            raise FixtureLoadError(path, exc) from None
+        cases.append(replay_case(fixture))
     return {"schema_version": 1, "offline": True, "runtime": "single_agent_deep", "passed": all(case["passed"] for case in cases),
             "case_count": len(cases), "passed_count": sum(case["passed"] for case in cases), "cases": cases}

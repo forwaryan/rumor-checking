@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.app.services.agent_replay import replay_directory  # noqa: E402
+from backend.app.services.agent_replay import FixtureLoadError, replay_directory  # noqa: E402
 
 
 def main() -> int:
@@ -20,6 +20,12 @@ def main() -> int:
     args = parser.parse_args()
     try:
         result = replay_directory(args.dir)
+    except FixtureLoadError as exc:
+        result = {
+            "passed": False,
+            "error": exc.error,
+            "diagnostic": {"stage": exc.stage, "file": exc.filename, "reason": exc.reason},
+        }
     except (ValueError, KeyError, TypeError, OSError) as exc:
         result = {"passed": False, "error": type(exc).__name__}
     serialized = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
@@ -28,6 +34,8 @@ def main() -> int:
         args.output.write_text(serialized, encoding="utf-8")
     if args.json:
         print(serialized, end="")
+    elif diagnostic := result.get("diagnostic"):
+        print(f"Agent replay: {diagnostic['stage']} {diagnostic['file']}: {diagnostic['reason']}")
     else:
         print(f"Agent replay: {result.get('passed_count', 0)}/{result.get('case_count', 0)} passed")
         for case in result.get("cases", []):

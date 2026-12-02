@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from backend.app.core import config
-from backend.app.services import llm_verdict, model_health, page_fetcher
+from backend.app.services import agent_replay, llm_verdict, model_health, page_fetcher
 from backend.app.services.agent_replay import (
     RecordedBoundaries,
     fingerprint,
@@ -279,3 +279,110 @@ def test_cli_json_and_nonzero_failure_exit(tmp_path, monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert not result["passed"]
     assert result["cases"][0]["failures"][0].startswith("citation_quote_or_anchor_mismatch:")
+
+
+@pytest.mark.parametrize(("filename", "reason", "error"), [
+    ("03-duplicate.json", "duplicate_evidence_id", "ValueError"),
+    ("04-unknown.json", "unknown_citation_source", "ValueError"),
+    ("05-bad\n\x1b[2J‮.json", "invalid_json", "JSONDecodeError"),
+    ("06-unsafe.json", "non_synthetic_fixture", "ValueError"),
+    ("07-encoding.json", "invalid_encoding", "UnicodeDecodeError"),
+    ("08-unreadable.json", "fixture_read_error", "IsADirectoryError"),
+    ("09-shape.json", "invalid_fixture", "AttributeError"),
+    ("10-nesting.json", "invalid_json", "RecursionError"),
+])
+def test_cli_reports_fixture_load_failure(tmp_path, monkeypatch, capsys, filename, reason, error):
+    fixture_dir = tmp_path / "fixtures"
+    fixture_dir.mkdir()
+    output = tmp_path / "result.json"
+    path = fixture_dir / filename
+    if error == "JSONDecodeError":
+        path.write_text('{"synthetic": true, "body": "private-content"', encoding="utf-8")
+    elif error == "RecursionError":
+        path.write_text("[" * 10_000 + "0" + "]" * 10_000, encoding="utf-8")
+    elif reason == "invalid_encoding":
+        path.write_bytes(b"\xffprivate-content")
+    elif reason == "fixture_read_error":
+        path.mkdir()
+    else:
+        fixture = load_fixture(FIXTURES / "01_supported.json")
+        fixture["id"] = "private-content"
+        if reason == "duplicate_evidence_id":
+            fixture["sources"].append(fixture["sources"][0])
+        elif reason == "unknown_citation_source":
+            claim, = fixture["expected"]["citation_groups"]
+            fixture["expected"]["citation_groups"][claim][0][0]["source_id"] = "private-content"
+        elif reason == "invalid_fixture":
+            fixture["pages"] = ["private-content"]
+        else:
+            fixture["synthetic"] = False
+        path.write_text(json.dumps(fixture), encoding="utf-8")
+
+    display_name = r"05-bad\n\x1b[2J\u" "202e.json" if error == "JSONDecodeError" else filename
+    expected = {
+        "passed": False,
+        "error": error,
+        "diagnostic": {"stage": "fixture_load", "file": display_name, "reason": reason},
+    }
+    argv = ["replay_agent", "--dir", str(fixture_dir), "--output", str(output)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert main() == 1
+    text = capsys.readouterr()
+    assert text.out == f"Agent replay: fixture_load {display_name}: {reason}\n"
+    assert text.err == ""
+    serialized = output.read_text(encoding="utf-8")
+    assert json.loads(serialized) == expected
+
+    monkeypatch.setattr(sys, "argv", [*argv, "--json"])
+    assert main() == 1
+    machine = capsys.readouterr()
+    assert machine.out == serialized == output.read_text(encoding="utf-8")
+    assert machine.err == ""
+
+
+def test_directory_loads_and_runs_in_order_until_first_load_failure(tmp_path, monkeypatch):
+    for name in ("04.json", "03.json", "01.json", "02.json"):
+        (tmp_path / name).touch()
+    calls = []
+
+    def load(path):
+        calls.append(("load", path.name))
+        if path.name == "03.json":
+            raise KeyError("private-content")
+        return path.name
+
+    def run(name):
+        calls.append(("run", name))
+        return {"passed": False}
+
+    monkeypatch.setattr(agent_replay, "load_fixture", load)
+    monkeypatch.setattr(agent_replay, "replay_case", run)
+    with pytest.raises(ValueError, match=r"03\.json: invalid_fixture"):
+        replay_directory(tmp_path)
+    assert calls == [
+        ("load", "01.json"), ("run", "01.json"),
+        ("load", "02.json"), ("run", "02.json"),
+        ("load", "03.json"),
+    ]
+
+
+@pytest.mark.parametrize("with_fixture", [False, True], ids=["empty", "runtime-error"])
+def test_cli_preserves_error_without_fixture_load_context(tmp_path, monkeypatch, capsys, with_fixture):
+    if with_fixture:
+        fixture = load_fixture(FIXTURES / "01_supported.json")
+        (tmp_path / "case.json").write_text(json.dumps(fixture), encoding="utf-8")
+
+        def fail_run(_fixture):
+            raise ValueError("private runtime details")
+
+        monkeypatch.setattr(agent_replay, "replay_case", fail_run)
+    argv = ["replay_agent", "--dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert main() == 1
+    assert capsys.readouterr().out == "Agent replay: 0/0 passed\n"
+
+    monkeypatch.setattr(sys, "argv", [*argv, "--json"])
+    assert main() == 1
+    result = capsys.readouterr()
+    assert json.loads(result.out) == {"passed": False, "error": "ValueError"}
+    assert result.err == ""
