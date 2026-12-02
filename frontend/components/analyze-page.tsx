@@ -36,13 +36,31 @@ function buildReportProvenance(report: Report): ReportProvenanceState {
   return report.provenance ? { sourceKind: report.provenance.source_type, reportProvenance: report.provenance } : { sourceKind: "unknown", fallbackReason: "missing_provenance" };
 }
 
+export function getStoppedRunMessage(run: Pick<AnalysisRun, "status" | "stop_reason" | "report"> | null): string | null {
+  if (run?.status !== "cancelled") return null;
+
+  let reason = "核查已停止。";
+  switch (run.stop_reason) {
+    case "user_cancelled":
+      reason = "核查已按请求停止。";
+      break;
+    case "call_budget_exhausted":
+      reason = "本次核查达到模型调用次数上限，已停止。";
+      break;
+    case "token_budget_exhausted":
+      reason = "本次核查达到模型文本处理额度上限，已停止。";
+      break;
+  }
+  const availability = run.report ? "本次有可查看的核查报告。" : "本次没有可查看的核查报告。";
+  return `${reason}${availability}传闻真假仍需依据证据判断。`;
+}
+
 export function AnalyzePage() {
   const idleDemoCases = useMemo(() => getLocalDemoCaseSummaries(), []);
   const [inputValue, setInputValue] = useState("");
   const [demoInput, setDemoInput] = useState<string | null>(null);
   const [status, setStatus] = useState<AnalysisStatus>("idle");
-  const [report, setReport] = useState<Report | null>(null);
-  const [reportProvenance, setReportProvenance] = useState<ReportProvenanceState | null>(null);
+  const [receivedReport, setReceivedReport] = useState<Report | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [backendState, setBackendState] = useState<BackendState>("checking");
   const [isStreaming, setIsStreaming] = useState(false);
@@ -71,6 +89,7 @@ export function AnalyzePage() {
   const [comparison, setComparison] = useState<AnalysisRunComparison | null>(null);
   const [versionError, setVersionError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [focusedStopRunId, setFocusedStopRunId] = useState<string | null>(null);
   const stoppingRef = useRef(false);
   const sessionRef = useRef<RunSession | null>(null);
   const subscriptionRef = useRef<AbortController | null>(null);
@@ -78,7 +97,7 @@ export function AnalyzePage() {
   const [agentSpanTreeOpen, setAgentSpanTreeOpen] = useState(false);
 
   useEffect(() => {
-    setComparison(null); setRunHistory(null); setVersionError(null);
+    setComparison(null); setVersionError(null);
     if (!runState) return;
     const controller = new AbortController();
     void getAnalysisRunHistory(runState.run_id, controller.signal).then((history) => {
@@ -141,7 +160,7 @@ export function AnalyzePage() {
   function handleStreamEvent(event: AnalysisLiveEvent, historical: boolean) {
     setLiveEvents((current) => [...current, event]);
     if (event.type === "stage") setLastStage({ title: event.title, historical });
-    if (event.type === "report") { setReport(event.report); setReportProvenance(buildReportProvenance(event.report)); }
+    if (event.type === "report") setReceivedReport(event.report);
   }
 
   async function watchRun(session: RunSession, resume = false) {
@@ -158,7 +177,7 @@ export function AnalyzePage() {
           setRunId(run.run_id); setRunState(run); setActiveMode(run.mode);
           setInputValue(run.raw_input); setLastQuery(run.raw_input);
           setDemoInput((current) => current?.trim() === run.raw_input.trim() ? current : null);
-          if (run.report) { setReport(run.report); setReportProvenance(buildReportProvenance(run.report)); }
+          if (run.report) setReceivedReport(run.report);
           window.history.replaceState(null, "", runLocation(window.location.pathname, run.run_id));
         },
         onEvent: (event, historical) => { if (isCurrent()) handleStreamEvent(event, historical); },
@@ -172,7 +191,7 @@ export function AnalyzePage() {
       }, controller.signal, resume);
       if (!isCurrent()) return;
       if (nextRun.status === "completed" && nextRun.report) {
-        setReport(nextRun.report); setReportProvenance(buildReportProvenance(nextRun.report));
+        setReceivedReport(nextRun.report);
         setStatus(getStatusFromMode(nextRun.report.mode));
       } else if (nextRun.status === "cancelled") {
         setStatus(nextRun.report ? getStatusFromMode(nextRun.report.mode) : "idle");
@@ -200,7 +219,7 @@ export function AnalyzePage() {
   }
 
   function selectVersion(nextRunId: string) {
-    setReport(null); setReportProvenance(null); setLiveEvents([]); setLastStage(null); setRunState(null);
+    setReceivedReport(null); setLiveEvents([]); setLastStage(null); setRunState(null); setRunHistory(null);
     setClaimFilter("all");
     setDemoInput(null);
     setRunId(nextRunId); setStopping(false); stoppingRef.current = false;
@@ -229,7 +248,14 @@ export function AnalyzePage() {
       if (sessionRef.current !== session) return;
       subscriptionRef.current?.abort();
       setRunState(nextRun);
-      await watchRun(session);
+      if (nextRun.status === "cancelled") {
+        busyRef.current = false;
+        setIsStreaming(false);
+        setStatus(nextRun.report ? getStatusFromMode(nextRun.report.mode) : "idle");
+        setErrorMessage(null);
+      } else {
+        await watchRun(session);
+      }
     } catch (failure) {
       if (sessionRef.current === session) setErrorMessage(failure instanceof Error ? failure.message : "停止请求失败，请重试。");
     } finally {
@@ -250,10 +276,10 @@ export function AnalyzePage() {
     window.history.replaceState(null, "", runLocation(window.location.pathname));
     setDemoInput((current) => current === trimmed ? current : null);
     setLastQuery(trimmed); setActiveMode(mode); setIsStreaming(true);
-    setStatus("submitting"); setErrorMessage(null); setReport(null);
-    setReportProvenance(null); setLiveEvents([]); setLastStage(null); setClaimsOpen(true); setClaimFilter("all");
+    setStatus("submitting"); setErrorMessage(null); setReceivedReport(null);
+    setLiveEvents([]); setLastStage(null); setClaimsOpen(true); setClaimFilter("all");
     setEvidenceOpen(false); setTimelineOpen(false); setTraceOpen(mode === "deep");
-    setRunId(null); setRunState(null); setAgentSpanTreeOpen(false);
+    setRunId(null); setRunState(null); setRunHistory(null); setAgentSpanTreeOpen(false);
     setStopping(false); stoppingRef.current = false;
     const request = buildAnalysisRequest(trimmed, mode, { model: explicitModel, searchSources: activeSources });
     sessionRef.current = createRunSession({ request });
@@ -263,9 +289,9 @@ export function AnalyzePage() {
   function handleReset() {
     subscriptionRef.current?.abort(); subscriptionRef.current = null;
     sessionRef.current = null; busyRef.current = false;
-    setIsStreaming(false); setConnection(null); setLastStage(null); setRunId(null); setRunState(null);
+    setIsStreaming(false); setConnection(null); setLastStage(null); setRunId(null); setRunState(null); setRunHistory(null);
     setStopping(false); stoppingRef.current = false;
-    setInputValue(""); setDemoInput(null); setStatus("idle"); setReport(null); setReportProvenance(null);
+    setInputValue(""); setDemoInput(null); setStatus("idle"); setReceivedReport(null);
     setErrorMessage(null); setLiveEvents([]); setLastQuery(""); setClaimFilter("all");
     if (typeof window !== "undefined") window.history.replaceState(null, "", window.location.pathname);
   }
@@ -296,13 +322,16 @@ export function AnalyzePage() {
     return null;
   }, [liveEvents]);
 
-  const showResult = report !== null || status === "submitting" || status === "error" || runState?.status === "cancelled";
+  const stoppedMessage = getStoppedRunMessage(runState);
+  const report = runState?.status === "cancelled" ? runState.report : receivedReport;
+  const reportProvenance = report ? buildReportProvenance(report) : null;
+  const showResult = report !== null || status === "submitting" || status === "error" || stoppedMessage !== null;
 
   const activeRun = runState?.status === "queued" || runState?.status === "running";
   const completed = runState?.status === "completed";
-  const stopRequested = stopping || runState?.cancel_requested;
+  const stopRequested = stopping || runState?.cancel_requested === true;
   const terminal = completed ? "核查已完成"
-    : runState?.status === "cancelled" ? "核查已停止"
+    : stoppedMessage ? "核查已停止"
     : runState?.status === "failed" ? "核查失败"
     : runState?.status === "interrupted" ? "核查已中断" : null;
   const currentStage = activeRun && connection === "connected" && lastStage?.historical === false;
@@ -310,7 +339,8 @@ export function AnalyzePage() {
   const progressText = completed ? "核查已完成，正在读取报告。" : progressMessages[connection ?? "connecting"];
   const errorTitle = terminal ?? (runId ? "进度连接暂时中断" : "无法开始核查");
   let announcement = "";
-  if (completed && !report) announcement = status === "error" ? "核查已完成，暂时无法读取报告。" : progressText;
+  if (stoppedMessage) announcement = stoppedMessage;
+  else if (completed && !report) announcement = status === "error" ? "核查已完成，暂时无法读取报告。" : progressText;
   else if (terminal) announcement = `${terminal}。`;
   else if (status === "error") announcement = runId ? progressMessages.unavailable : `${errorTitle}。`;
   else if (isStreaming) announcement = `${progressText}${stopRequested ? "已请求停止核查。" : ""}${currentStage ? stageText : ""}`;
@@ -347,12 +377,19 @@ export function AnalyzePage() {
         )}
 
         {runState && <RunVersions run={runState} history={runHistory} comparison={comparison} error={versionError} onSelect={selectVersion} />}
-        {runId && activeRun && <div className="review-panel">
-          <p>{stopRequested ? "已请求停止，正在保存已有信息。" : "版本区显示上次读取的任务状态，可通过此任务链接稍后查看。"}</p>
-          <button type="button" disabled={stopRequested} onClick={() => void handleStop()}>停止核查</button>
-          {errorMessage && status !== "error" && <p role="alert">{errorMessage}</p>}
+        {runId && (activeRun || stoppedMessage) && <div className="review-panel">
+          <p>{stoppedMessage ?? (stopRequested ? "已请求停止核查。" : "版本区显示上次读取的任务状态，可通过此任务链接稍后查看。")}</p>
+          {/* Preserve keyboard focus if the stop button was focused when the run stopped. */}
+          {(activeRun || focusedStopRunId === runId) && <button
+            type="button"
+            aria-disabled={stopRequested || !activeRun}
+            tabIndex={activeRun ? undefined : -1}
+            onFocus={() => setFocusedStopRunId(runId)}
+            onBlur={() => setFocusedStopRunId(null)}
+            onClick={() => { if (activeRun && !stopRequested) void handleStop(); }}
+          >停止核查</button>}
+          {activeRun && errorMessage && status !== "error" && <p role="alert">{errorMessage}</p>}
         </div>}
-        {runState?.status === "cancelled" && <div className="review-panel"><strong>核查已停止</strong><p>已有信息已保留。停止只表示任务结束，不代表传闻为真或为假。</p></div>}
 
         {status === "error" && (
           <div className="error-card">
