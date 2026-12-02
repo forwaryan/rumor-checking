@@ -113,8 +113,9 @@ export function createRunSession(target: RunTarget, dependencies = defaultDepend
       assertCurrent();
       runId = run.run_id;
       observer.onRun(run);
-      // The snapshot is a replay boundary, not a cursor: read everything we have
-      // not accepted yet. Without a fresh snapshot, wait for the stream to catch up.
+      // The snapshot is a replay boundary, not a cursor. Without a fresh
+      // snapshot we cannot distinguish replay from live events; heartbeats can
+      // arrive between pages of replay.
       let replayThrough: number | null = run.last_event_id;
       for (let attempt = 0; attempt <= 3; attempt++) {
         assertCurrent();
@@ -133,11 +134,7 @@ export function createRunSession(target: RunTarget, dependencies = defaultDepend
               else if (connection !== "connected") setConnection("replaying");
               observer.onEvent(event, historical);
             }
-          }, signal, () => {
-            assertCurrent();
-            replayThrough ??= cursor;
-            setConnection("connected");
-          });
+          }, signal, () => setConnection("connected"));
           setConnection("confirming");
         } catch (error) {
           assertCurrent();

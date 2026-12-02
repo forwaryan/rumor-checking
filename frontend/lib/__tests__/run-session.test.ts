@@ -115,7 +115,7 @@ describe("analysis run session", () => {
     expect(api.wait).toHaveBeenCalledExactlyOnceWith(400, expect.any(AbortSignal));
   });
 
-  it("keeps replay historical after a failed status read until a heartbeat catches up", async () => {
+  it("does not treat a heartbeat as a replay watermark when the status read fails", async () => {
     const api = dependencies();
     const seen = observer();
     api.get.mockResolvedValueOnce({ ...run(), last_event_id: 1 })
@@ -130,7 +130,8 @@ describe("analysis run session", () => {
       emit(3, completed);
     });
     await createRunSession({ runId }, api).watch(seen, new AbortController().signal);
-    expect(seen.onEvent.mock.calls).toEqual([[completed, true], [completed, true], [completed, false]]);
+    expect(seen.onConnection.mock.calls.flat()).toEqual(["connecting", "replaying", "reconnecting", "replaying", "connected", "confirming"]);
+    expect(seen.onEvent.mock.calls).toEqual([[completed, true], [completed, true], [completed, true]]);
   });
 
   it("keeps the cursor before a sequence gap and rereads the missing report", async () => {

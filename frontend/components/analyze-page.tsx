@@ -290,20 +290,21 @@ export function AnalyzePage() {
   const showResult = report !== null || status === "submitting" || status === "error" || runState?.status === "cancelled";
 
   const activeRun = runState?.status === "queued" || runState?.status === "running";
-  const terminal = runState?.status === "completed" ? "核查已完成"
+  const completed = runState?.status === "completed";
+  const stopRequested = stopping || runState?.cancel_requested;
+  const terminal = completed ? "核查已完成"
     : runState?.status === "cancelled" ? "核查已停止"
     : runState?.status === "failed" ? "核查失败"
     : runState?.status === "interrupted" ? "核查已中断" : null;
-  const currentStage = activeRun && connection === "connected" && lastStage && !lastStage.historical;
+  const currentStage = activeRun && connection === "connected" && lastStage?.historical === false;
   const stageText = lastStage && `${currentStage ? "当前阶段" : "上次收到的阶段"}：${lastStage.title}`;
-  const progressText = runState?.status === "completed" ? "核查已完成，正在读取报告。" : progressMessages[connection ?? "connecting"];
+  const progressText = completed ? "核查已完成，正在读取报告。" : progressMessages[connection ?? "connecting"];
   const errorTitle = terminal ?? (runId ? "进度连接暂时中断" : "无法开始核查");
-  const announcement = terminal
-    ? runState?.status === "completed" && !report
-      ? status === "error" ? "核查已完成，暂时无法读取报告。" : progressText
-      : `${terminal}。`
-    : status === "error" ? runId ? progressMessages.unavailable : `${errorTitle}。`
-    : isStreaming ? `${progressText}${stopping || runState?.cancel_requested ? "已请求停止核查。" : ""}${currentStage ? stageText : ""}` : "";
+  let announcement = "";
+  if (completed && !report) announcement = status === "error" ? "核查已完成，暂时无法读取报告。" : progressText;
+  else if (terminal) announcement = `${terminal}。`;
+  else if (status === "error") announcement = runId ? progressMessages.unavailable : `${errorTitle}。`;
+  else if (isStreaming) announcement = `${progressText}${stopRequested ? "已请求停止核查。" : ""}${currentStage ? stageText : ""}`;
 
   const evidence = report ? collectEvidence(report) : [];
   const citedUrls = new Set(evidence.map((item) => item.url));
@@ -328,7 +329,7 @@ export function AnalyzePage() {
           <span className="result-header__query" title={lastQuery || runState?.input_preview}>{demoInput && lastQuery.trim() === demoInput.trim() ? "演示输入示例 · " : ""}{lastQuery || runState?.input_preview}</span>
         </header>
 
-        {status === "submitting" && (!terminal || (runState?.status === "completed" && !report)) && (
+        {status === "submitting" && (!terminal || (completed && !report)) && (
           <div className="loading-card">
             {connection !== "connected" && <div className="loading-card__spinner" aria-hidden="true" />}
             <div className="loading-card__text">{progressText}</div>
@@ -338,10 +339,8 @@ export function AnalyzePage() {
 
         {runState && <RunVersions run={runState} history={runHistory} comparison={comparison} error={versionError} onSelect={selectVersion} />}
         {runId && activeRun && <div className="review-panel">
-          <p>{stopping || runState.cancel_requested ? "已请求停止，正在保存已有信息。"
-            : status === "error" || connection !== "connected" ? "版本区显示上次读取的任务状态。"
-            : "离开页面后仍可通过此任务链接查看。"}</p>
-          <button type="button" disabled={stopping || runState.cancel_requested} onClick={() => void handleStop()}>停止核查</button>
+          <p>{stopRequested ? "已请求停止，正在保存已有信息。" : "版本区显示上次读取的任务状态，可通过此任务链接稍后查看。"}</p>
+          <button type="button" disabled={stopRequested} onClick={() => void handleStop()}>停止核查</button>
           {errorMessage && status !== "error" && <p role="alert">{errorMessage}</p>}
         </div>}
         {runState?.status === "cancelled" && <div className="review-panel"><strong>核查已停止</strong><p>已有信息已保留。停止只表示任务结束，不代表传闻为真或为假。</p></div>}
@@ -391,7 +390,7 @@ export function AnalyzePage() {
         {report && <TimelineSection timeline={report.timeline} isOpen={timelineOpen} onToggle={() => setTimelineOpen(!timelineOpen)} />}
         {runMetrics && <RunMetricsPanel metrics={runMetrics} isOpen={metricsOpen} onToggle={() => setMetricsOpen(!metricsOpen)} />}
         {runId && !isStreaming && (report || (runState && ["completed", "failed", "cancelled", "interrupted"].includes(runState.status))) && <AgentSpanTree key={`${runId}:${runState?.status ?? "report"}`} runId={runId} isOpen={agentSpanTreeOpen} onToggle={() => setAgentSpanTreeOpen(!agentSpanTreeOpen)} />}
-        <TraceTimeline traceSteps={traceSteps} isStreaming={Boolean(currentStage)} traceOpen={traceOpen} onToggleTrace={() => setTraceOpen(!traceOpen)} />
+        <TraceTimeline traceSteps={traceSteps} isStreaming={currentStage} traceOpen={traceOpen} onToggleTrace={() => setTraceOpen(!traceOpen)} />
       </div>
     </main>
   );
