@@ -5,7 +5,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 
-from backend.app.core.exceptions import AppError
 from backend.app.models.schemas import (
     AnalysisRecheckRequest,
     AnalysisRun,
@@ -63,9 +62,7 @@ def analysis_run_events(
     after: int = Query(default=0, ge=0),
     manager: AnalysisRunManager = Depends(get_analysis_run_manager),
 ) -> StreamingResponse:
-    run = manager.get(run_id.hex)
-    if after > run.last_event_id:
-        raise AppError(status_code=422, code="invalid_event_cursor", message="Event cursor is ahead of this run.")
+    manager.validate_event_cursor(run_id.hex, after)
     return StreamingResponse(
         manager.events(run_id.hex, after), media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

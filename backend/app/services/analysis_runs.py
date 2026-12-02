@@ -216,8 +216,12 @@ class AnalysisRunManager:
         return handle
 
     @staticmethod
-    def _row(connection: sqlite3.Connection, run_id: str) -> sqlite3.Row:
-        row = connection.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+    def _row(connection: sqlite3.Connection, run_id: str, *, event_state_only: bool = False) -> sqlite3.Row:
+        query = (
+            "SELECT status, last_event_id FROM runs WHERE run_id=?"
+            if event_state_only else "SELECT * FROM runs WHERE run_id=?"
+        )
+        row = connection.execute(query, (run_id,)).fetchone()
         if row is None:
             raise AppError(status_code=404, code="run_not_found", message="Analysis run was not found or expired.")
         return row
@@ -587,33 +591,46 @@ class AnalysisRunManager:
         except Exception as exc:
             logger.warning("analysis_run_experience_failed run_id=%s error_type=%s", run_id, type(exc).__name__)
 
-    def event_page(self, run_id: str, after: int) -> tuple[list[dict[str, Any]], AnalysisRun]:
+    def validate_event_cursor(self, run_id: str, after: int) -> None:
         self._sweep_if_due()
         with self._connection() as connection:
-            run = self._view(self._row(connection, run_id))
+            state = self._row(connection, run_id, event_state_only=True)
+        if after > state["last_event_id"]:
+            raise AppError(status_code=422, code="invalid_event_cursor", message="Event cursor is ahead of this run.")
+
+    def _read_event_page(
+        self, run_id: str, after: int, *, event_state_only: bool,
+    ) -> tuple[list[dict[str, Any]], sqlite3.Row]:
+        self._sweep_if_due()
+        with self._connection() as connection:
+            state = self._row(connection, run_id, event_state_only=event_state_only)
             rows = connection.execute(
                 "SELECT event_id,event_json FROM events WHERE run_id=? AND event_id>? ORDER BY event_id LIMIT 200",
                 (run_id, after),
             ).fetchall()
-        return [{"event_id": row["event_id"], "event": json.loads(row["event_json"])} for row in rows], run
+        return [{"event_id": row["event_id"], "event": json.loads(row["event_json"])} for row in rows], state
+
+    def event_page(self, run_id: str, after: int) -> tuple[list[dict[str, Any]], AnalysisRun]:
+        page, row = self._read_event_page(run_id, after, event_state_only=False)
+        return page, self._view(row)
 
     async def events(self, run_id: str, after: int = 0) -> AsyncIterator[str]:
         cursor = after
         heartbeat_at = time.monotonic()
         while True:
             try:
-                page, run = await asyncio.to_thread(self.event_page, run_id, cursor)
+                page, state = await asyncio.to_thread(self._read_event_page, run_id, cursor, event_state_only=True)
             except AppError:
                 return
             for envelope in page:
                 cursor = envelope["event_id"]
                 yield json.dumps(envelope, ensure_ascii=False) + "\n"
-            if run.status not in _ACTIVE and cursor >= run.last_event_id:
+            if state["status"] not in _ACTIVE and cursor >= state["last_event_id"]:
                 return
             if time.monotonic() - heartbeat_at >= 10:
                 yield json.dumps({"type": "heartbeat", "run_id": run_id}) + "\n"
                 heartbeat_at = time.monotonic()
-            if cursor >= run.last_event_id:
+            if cursor >= state["last_event_id"]:
                 await asyncio.sleep(0.1)
 
 

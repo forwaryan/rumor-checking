@@ -116,8 +116,15 @@ def test_legacy_endpoints_cannot_write_into_a_client_selected_run(client, tmp_pa
     assert seen[0] != selected_run_id
     assert len(seen[0]) == 32
     if suffix:
-        session = json.loads(response.text.splitlines()[0])
+        assert response.headers["x-analysis-run-id"] == seen[0]
+        session, report_event, complete = (json.loads(line) for line in response.text.splitlines())
+        assert session["type"] == "session"
         assert session["run_id"] == seen[0]
+        assert session["preview"] == "隔离旧接口"
+        assert report_event["type"] == "report"
+        assert report_event["report"] == sample_report().model_dump(mode="json")
+        assert complete["type"] == "complete"
+        assert complete["success"] is True
 
 
 def test_resume_returns_retryable_conflict_while_old_execution_lock_is_held(run_client, monkeypatch):
