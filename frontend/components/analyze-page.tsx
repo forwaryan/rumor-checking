@@ -12,7 +12,7 @@ import type { AnalysisLiveEvent, AnalysisRun, AnalysisRunHistory, AnalysisRunCom
 import { SearchInput } from "@/components/search-input";
 import { VerdictCard } from "@/components/verdict-card";
 import { CredibilityHeader } from "@/components/credibility-header";
-import { ClaimList } from "@/components/claim-list";
+import { ClaimList, type ClaimFilter } from "@/components/claim-list";
 import { EvidenceList, RetrievalHitsList } from "@/components/evidence-list";
 import { PossibleAnswers, PossibilitiesDistribution } from "@/components/possibilities-section";
 import { TimelineSection } from "@/components/timeline-section";
@@ -57,6 +57,7 @@ export function AnalyzePage() {
   const [searchSources, setSearchSources] = useState<SearchSource[]>([]);
   const [activeSources, setActiveSources] = useState<string[]>([]);
   const [claimsOpen, setClaimsOpen] = useState(true);
+  const [claimFilter, setClaimFilter] = useState<ClaimFilter>("all");
   const [answersOpen, setAnswersOpen] = useState(true);
   const [possibilitiesOpen, setPossibilitiesOpen] = useState(true);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
@@ -191,8 +192,16 @@ export function AnalyzePage() {
     }
   }
 
+  function revealClaim(ordinal: number) {
+    setClaimsOpen(true);
+    if (claimFilter !== "all" && report?.claim_results[ordinal - 1]?.verdict !== claimFilter) {
+      setClaimFilter("all");
+    }
+  }
+
   function selectVersion(nextRunId: string) {
     setReport(null); setReportProvenance(null); setLiveEvents([]); setLastStage(null); setRunState(null);
+    setClaimFilter("all");
     setDemoInput(null);
     setRunId(nextRunId); setStopping(false); stoppingRef.current = false;
     sessionRef.current = createRunSession({ runId: nextRunId });
@@ -242,7 +251,7 @@ export function AnalyzePage() {
     setDemoInput((current) => current === trimmed ? current : null);
     setLastQuery(trimmed); setActiveMode(mode); setIsStreaming(true);
     setStatus("submitting"); setErrorMessage(null); setReport(null);
-    setReportProvenance(null); setLiveEvents([]); setLastStage(null); setClaimsOpen(true);
+    setReportProvenance(null); setLiveEvents([]); setLastStage(null); setClaimsOpen(true); setClaimFilter("all");
     setEvidenceOpen(false); setTimelineOpen(false); setTraceOpen(mode === "deep");
     setRunId(null); setRunState(null); setAgentSpanTreeOpen(false);
     setStopping(false); stoppingRef.current = false;
@@ -257,7 +266,7 @@ export function AnalyzePage() {
     setIsStreaming(false); setConnection(null); setLastStage(null); setRunId(null); setRunState(null);
     setStopping(false); stoppingRef.current = false;
     setInputValue(""); setDemoInput(null); setStatus("idle"); setReport(null); setReportProvenance(null);
-    setErrorMessage(null); setLiveEvents([]); setLastQuery("");
+    setErrorMessage(null); setLiveEvents([]); setLastQuery(""); setClaimFilter("all");
     if (typeof window !== "undefined") window.history.replaceState(null, "", window.location.pathname);
   }
 
@@ -382,10 +391,10 @@ export function AnalyzePage() {
 
         {report?.content_check && <PossibleAnswers answers={report.content_check.possible_answers} isOpen={answersOpen} onToggle={() => setAnswersOpen(!answersOpen)} />}
         {report?.investigation && <PossibilitiesDistribution possibilities={report.investigation.possibilities} isOpen={possibilitiesOpen} onToggle={() => setPossibilitiesOpen(!possibilitiesOpen)} />}
-        {report && <ClaimList claims={report.claim_results} snapshots={report.evidence_snapshots} isOpen={claimsOpen} onToggle={() => setClaimsOpen(!claimsOpen)} />}
+        {report && <ClaimList claims={report.claim_results} snapshots={report.evidence_snapshots} isOpen={claimsOpen} onToggle={() => setClaimsOpen(!claimsOpen)} filter={claimFilter} onFilterChange={setClaimFilter} />}
         {report && <details className="result-method"><summary>核查方法与评分细节</summary><CredibilityHeader report={report} reportProvenance={reportProvenance} />{report.risks.length > 1 && <ul className="result-method__risks">{report.risks.slice(1).map((risk, i) => <li key={`${risk}-${i}`}>{risk}</li>)}</ul>}</details>}
         {report && runState?.status === "completed" && <RecheckPanel key={runId} report={report} disabled={isStreaming} onSubmit={handleRecheck} />}
-        {report && <EvidenceList evidence={evidence} isOpen={evidenceOpen} onToggle={() => setEvidenceOpen(!evidenceOpen)} report={report} />}
+        {report && <EvidenceList evidence={evidence} isOpen={evidenceOpen} onToggle={() => setEvidenceOpen(!evidenceOpen)} report={report} onRevealClaim={revealClaim} />}
         {report && <RetrievalHitsList hits={retrievalOnlyHits} isOpen={retrievalHitsOpen} onToggle={() => setRetrievalHitsOpen(!retrievalHitsOpen)} />}
         {report && <TimelineSection timeline={report.timeline} isOpen={timelineOpen} onToggle={() => setTimelineOpen(!timelineOpen)} />}
         {runMetrics && <RunMetricsPanel metrics={runMetrics} isOpen={metricsOpen} onToggle={() => setMetricsOpen(!metricsOpen)} />}

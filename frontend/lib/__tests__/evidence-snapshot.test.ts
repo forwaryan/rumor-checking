@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AnalysisRun, AnalysisRunComparison, ClaimResult, Evidence, EvidenceSnapshot } from "@/types/report";
 import { getEvidenceSnapshotView } from "@/lib/evidence-snapshot";
 import { EvidenceCard, EvidenceList, RetrievalHitsList } from "@/components/evidence-list";
-import { ClaimList } from "@/components/claim-list";
+import { ClaimList, type ClaimFilter } from "@/components/claim-list";
 import { RunVersions } from "@/components/recheck-panel";
 import { parseReport } from "@/lib/api-client";
 import { collectEvidence } from "@/lib/report-utils";
@@ -91,6 +91,7 @@ describe("evidence snapshot rendering", () => {
     const report = parseReport(payload);
     const markup = renderToStaticMarkup(createElement(ClaimList, {
       claims: report.claim_results, snapshots: report.evidence_snapshots, isOpen: true, onToggle: () => {},
+      filter: "all", onFilterChange: () => {},
     }));
     expect(markup).toContain("网页正文（提取文本）");
     expect(markup).toContain(snapshot.text_sha256);
@@ -141,7 +142,7 @@ describe("evidence snapshot rendering", () => {
       evidence_snapshots: [snapshot],
     });
     const markup = renderToStaticMarkup(createElement(EvidenceList, {
-      evidence: report.sources, report, isOpen: true, onToggle: () => {},
+      evidence: report.sources, report, isOpen: true, onToggle: () => {}, onRevealClaim: () => {},
     }));
     expect(markup).toContain("官方澄清");
     expect(markup).toContain('来源发布时间：<time dateTime="2021-03-01">2021-03-01</time>');
@@ -152,10 +153,45 @@ describe("evidence snapshot rendering", () => {
   const supporting = { ...evidence, stance: "supports", stance_quote: "东区开放", quote_start: 1, quote_end: 5 };
   const refuting = { ...evidence, stance: "refutes", stance_quote: "西区关闭𠮷", quote_start: 6, quote_end: 11 };
 
+  function renderClaimFilter(filter: ClaimFilter) {
+    const report = parseReport({
+      evidence_snapshots: [sharedSnapshot],
+      claim_results: [
+        { claim: "核查事项甲", verdict: "supported", evidence: [supporting] },
+        { claim: "核查事项乙", verdict: "refuted", evidence: [refuting] },
+        { claim: "旧报告事项", verdict: "future_label" },
+        { claim: "核查事项甲", verdict: "supported", evidence: [supporting] },
+        { claim: "缺少结论的旧事项" },
+      ],
+    });
+    return renderToStaticMarkup(createElement(ClaimList, {
+      claims: report.claim_results, snapshots: report.evidence_snapshots, isOpen: true, onToggle: () => {},
+      filter, onFilterChange: () => {},
+    }));
+  }
+
+  it.each([
+    ["all", [1, 2, 3, 4, 5]], ["supported", [1, 4]], ["refuted", [2]],
+    ["insufficient", [3, 5]], ["conflicting", []],
+  ] as const)("uses %s without renumbering or reordering the result", (filter, ordinals) => {
+    const markup = renderClaimFilter(filter);
+    expect([...markup.matchAll(/id="claim-(\d+)"/g)].map((match) => Number(match[1]))).toEqual(ordinals);
+    const labels = { all: "全部", supported: "更倾向属实", refuted: "更倾向不实", insufficient: "仍需补证", conflicting: "存在冲突" };
+    expect(markup.match(/aria-pressed="true">([^<]*)<\/button>/g)).toEqual([`aria-pressed="true">${labels[filter]}</button>`]);
+    expect(markup).toContain(ordinals.length ? `显示 ${ordinals.length} / 5 个核查点` : "没有符合此结论的核查点。");
+    expect(markup).toContain("全部，重置筛选");
+  });
+
+  it("keeps only the shown claim's quotation even when two claims cite the same URL", () => {
+    const markup = renderClaimFilter("refuted");
+    expect(markup).toContain('>西区关闭𠮷</mark>');
+    expect(markup).not.toContain('>东区开放</mark>');
+  });
+
   function renderOverview(payload: unknown) {
     const report = parseReport(payload);
     return renderToStaticMarkup(createElement(EvidenceList, {
-      evidence: collectEvidence(report), report, isOpen: true, onToggle: () => {},
+      evidence: collectEvidence(report), report, isOpen: true, onToggle: () => {}, onRevealClaim: () => {},
     }));
   }
 
@@ -276,7 +312,9 @@ describe("evidence snapshot rendering", () => {
     const datedEvidence = { ...evidence, published_at: "2021-03-01T00:00:00.123456Z" };
     const claim: ClaimResult = { claim: "事项", verdict, claim_type: "fact", confidence: "high", notes: "",
       evidence: verdict === "conflicting" ? [datedEvidence, { ...datedEvidence, stance: "refutes" }] : [datedEvidence] };
-    const markup = renderToStaticMarkup(createElement(ClaimList, { claims: [claim], snapshots: [snapshot], isOpen: true, onToggle: () => {} }));
+    const markup = renderToStaticMarkup(createElement(ClaimList, {
+      claims: [claim], snapshots: [snapshot], isOpen: true, onToggle: () => {}, filter: "all", onFilterChange: () => {},
+    }));
     expect(markup).toContain(`claim-item__verdict--${verdict}`);
     expect(markup).toContain('来源发布时间：<time dateTime="2021-03-01">2021-03-01</time>');
     expect(markup).toContain("网页正文（提取文本）");
