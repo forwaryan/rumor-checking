@@ -222,7 +222,7 @@ export function AnalyzePage() {
     setReceivedReport(null); setLiveEvents([]); setLastStage(null); setRunState(null); setRunHistory(null);
     setClaimFilter("all");
     setDemoInput(null);
-    setRunId(nextRunId); setStopping(false); stoppingRef.current = false;
+    setRunId(nextRunId); setStopping(false); setFocusedStopRunId(null); stoppingRef.current = false;
     sessionRef.current = createRunSession({ runId: nextRunId });
     void watchRun(sessionRef.current);
   }
@@ -280,7 +280,7 @@ export function AnalyzePage() {
     setLiveEvents([]); setLastStage(null); setClaimsOpen(true); setClaimFilter("all");
     setEvidenceOpen(false); setTimelineOpen(false); setTraceOpen(mode === "deep");
     setRunId(null); setRunState(null); setRunHistory(null); setAgentSpanTreeOpen(false);
-    setStopping(false); stoppingRef.current = false;
+    setStopping(false); setFocusedStopRunId(null); stoppingRef.current = false;
     const request = buildAnalysisRequest(trimmed, mode, { model: explicitModel, searchSources: activeSources });
     sessionRef.current = createRunSession({ request });
     await watchRun(sessionRef.current);
@@ -290,7 +290,7 @@ export function AnalyzePage() {
     subscriptionRef.current?.abort(); subscriptionRef.current = null;
     sessionRef.current = null; busyRef.current = false;
     setIsStreaming(false); setConnection(null); setLastStage(null); setRunId(null); setRunState(null); setRunHistory(null);
-    setStopping(false); stoppingRef.current = false;
+    setStopping(false); setFocusedStopRunId(null); stoppingRef.current = false;
     setInputValue(""); setDemoInput(null); setStatus("idle"); setReceivedReport(null);
     setErrorMessage(null); setLiveEvents([]); setLastQuery(""); setClaimFilter("all");
     if (typeof window !== "undefined") window.history.replaceState(null, "", window.location.pathname);
