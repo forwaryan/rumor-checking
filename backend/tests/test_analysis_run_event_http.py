@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import socket
+import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from threading import Thread
 from types import SimpleNamespace
@@ -73,8 +75,7 @@ def terminal_events(run_id, report, progress):
     ]
 
 
-@pytest.mark.parametrize("after", [0, 5], ids=["first-read", "reconnect"])
-def test_event_http_pagination_does_not_decode_stored_report(event_http, monkeypatch, after):
+def test_event_http_pagination_does_not_decode_stored_report(event_http, monkeypatch):
     client, manager, owners = event_http
     run_id, progress = seed_progress(manager, "合成分页", 405)
     report = sample_report()
@@ -82,19 +83,41 @@ def test_event_http_pagination_does_not_decode_stored_report(event_http, monkeyp
     expected = progress + terminal_events(run_id, report, progress)
     validate_json = Report.model_validate_json
     report_decodes = []
+    run_reads = set()
+    open_connection = manager._connection
 
     def count_report_decode(*args, **kwargs):
         report_decodes.append(1)
         return validate_json(*args, **kwargs)
 
+    def observe_read(action, table, column, *_):
+        if action == sqlite3.SQLITE_READ and table == "runs":
+            run_reads.add(column)
+        return sqlite3.SQLITE_OK
+
+    @contextmanager
+    def tracked_connection():
+        with open_connection() as connection:
+            connection.set_authorizer(observe_read)
+            yield connection
+
+    def read_events(after):
+        with client.stream("GET", f"/analysis-runs/{run_id}/events", params={"after": after}) as response:
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("application/x-ndjson")
+            assert response.headers["cache-control"] == "no-cache"
+            assert response.headers["x-accel-buffering"] == "no"
+            return [json.loads(line) for line in response.iter_lines()]
+
     monkeypatch.setattr(Report, "model_validate_json", count_report_decode)
-    with client.stream("GET", f"/analysis-runs/{run_id}/events", params={"after": after}) as response:
-        assert response.status_code == 200
-        assert response.headers["content-type"].startswith("application/x-ndjson")
-        assert response.headers["cache-control"] == "no-cache"
-        assert response.headers["x-accel-buffering"] == "no"
-        assert [json.loads(line) for line in response.iter_lines()] == expected[after:]
-    assert len(report_decodes) == 0
+    monkeypatch.setattr(manager, "_connection", tracked_connection)
+    first_read = read_events(0)
+    assert first_read == expected
+    first_decodes = len(report_decodes)
+    report_decodes.clear()
+    after = first_read[4]["event_id"]
+    assert read_events(after) == expected[after:]
+    assert (first_decodes, len(report_decodes)) == (0, 0)
 
     tail = client.get(f"/analysis-runs/{run_id}/events", params={"after": 407})
     assert tail.status_code == 200
@@ -103,6 +126,8 @@ def test_event_http_pagination_does_not_decode_stored_report(event_http, monkeyp
     assert ahead.status_code == 422
     assert ahead.json()["error"]["code"] == "invalid_event_cursor"
     assert len(report_decodes) == 0
+    assert {"status", "last_event_id"} <= run_reads
+    assert run_reads.isdisjoint({"request_json", "report_json"})
 
     status = client.get(f"/analysis-runs/{run_id}")
     assert status.status_code == 200
