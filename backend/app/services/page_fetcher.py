@@ -5,12 +5,18 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from threading import Lock
 from typing import TYPE_CHECKING
 
 from backend.app.services.cache_policy import requires_fresh_evidence
 from backend.app.services.evidence_snapshots import capture_evidence_text
 from backend.app.services.http_reliability import reliable_get
 from backend.app.services.retrieval_models import TIER_WEIGHTS, SearchResult
+from backend.app.services.run_control import check_run_control
 from backend.app.services.url_validator import is_safe_url
 
 if TYPE_CHECKING:
@@ -32,13 +38,32 @@ _CHINESE_SEG_RE = re.compile(r"[一-鿿]{20,}")
 # two formats in disjoint keyspaces.
 _CACHE_NAMESPACE = "raw_html"
 
-# Module-level cache reference, set by the pipeline at startup so repeated
-# calls within the same request don't re-fetch the same URLs.
 _cache: UrlFetchCache | None = None
+_MAX_RESULTS = 5
+_PageRequest = tuple[str, float, int, bool]
+
+
+@dataclass
+class _PageReads:
+    cache: UrlFetchCache | None
+    snippets: dict[_PageRequest, str] = field(default_factory=dict)
+    lock: Lock = field(default_factory=Lock)
+
+
+_page_reads: ContextVar[_PageReads | None] = ContextVar("page_reads", default=None)
+
+
+@contextmanager
+def page_fetch_scope() -> Iterator[None]:
+    token = _page_reads.set(_PageReads(cache=_cache))
+    try:
+        yield
+    finally:
+        _page_reads.reset(token)
 
 
 def set_page_fetch_cache(cache: UrlFetchCache | None) -> None:
-    """Inject a UrlFetchCache instance so page fetches can be deduplicated."""
+    """Inject the existing on-disk cache for page fetches."""
     global _cache
     _cache = cache
 
@@ -100,22 +125,33 @@ def _extract_key_paragraphs(text: str, max_chars: int = 800) -> str:
 
 
 def _fetch_single_page(url: str) -> str | None:
-    """Fetch one page, using the module-level cache when available."""
+    """Return key paragraphs from one public page."""
+    check_run_control()
     if not is_safe_url(url):
         return None
     from backend.app.core.config import get_settings
     settings = get_settings()
-    cache_enabled = settings.url_fetch_cache_enabled and _cache is not None
+    cache = _cache if settings.url_fetch_cache_enabled else None
+    fresh = requires_fresh_evidence()
+    reads = _page_reads.get()
+    key = None
+    if cache is not None and reads is not None and reads.cache is cache:
+        # This reader always uses the same public GET, header, redirect and byte limits.
+        key = (url, settings.url_fetch_timeout_seconds, settings.url_fetch_max_retries, fresh)
+        with reads.lock:
+            snippet = reads.snippets.get(key)
+        if snippet is not None:
+            check_run_control()
+            return snippet
 
-    # Check cache first
-    if cache_enabled and not requires_fresh_evidence():
+    if cache is not None and not fresh:
         try:
-            cached = _cache.read(url=url, namespace=_CACHE_NAMESPACE)
+            cached = cache.read(url=url, namespace=_CACHE_NAMESPACE)
             if cached is not None and cached.body:
                 text = _strip_tags(cached.body)
                 capture_evidence_text(url=url, final_url=cached.final_url, text=text, kind="page_text",
                                       acquisition="cached", extractor="tag-strip-v1")
-                return text
+                return _extract_key_paragraphs(text)
         except Exception:
             pass
 
@@ -140,20 +176,27 @@ def _fetch_single_page(url: str) -> str | None:
     capture_evidence_text(url=url, final_url=str(resp.url), text=text, kind="page_text",
                           acquisition="fetched", extractor="tag-strip-v1")
 
-    # Write to cache for deduplication within same request
-    if cache_enabled and text:
+    if not text:
+        return None
+    if cache is not None:
         try:
             from backend.app.models.schemas import MockFetchResult
-            _cache.write(url=url, result=MockFetchResult(status="ok", body=decoded_html, final_url=str(resp.url)), namespace=_CACHE_NAMESPACE)
+            cache.write(url=url, result=MockFetchResult(status="ok", body=decoded_html, final_url=str(resp.url)), namespace=_CACHE_NAMESPACE)
         except Exception:
             pass
 
-    return text
+    snippet = _extract_key_paragraphs(text)
+    if reads is not None and key is not None and snippet:
+        # Keep only completed live reads, bounded by the usual top-page limit.
+        with reads.lock:
+            if len(reads.snippets) < _MAX_RESULTS:
+                reads.snippets.setdefault(key, snippet)
+    return snippet
 
 
 def fetch_page_snippets(
     results: list[SearchResult],
-    max_results: int = 5,
+    max_results: int = _MAX_RESULTS,
 ) -> dict[str, str]:
     """Fetch page body text for the top search results sorted by source tier.
 
@@ -183,9 +226,9 @@ def fetch_page_snippets(
         bodies: dict[str, str] = {}
         for result in top:
             try:
-                text = _fetch_single_page(result.url)
-                if text:
-                    bodies[result.url] = _extract_key_paragraphs(text)
+                snippet = _fetch_single_page(result.url)
+                if snippet:
+                    bodies[result.url] = snippet
             except Exception:
                 continue
 

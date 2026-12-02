@@ -19,6 +19,10 @@ Keep rendered fetching optional and fail closed behind bounded public HTTP
 bridging and a separately supervised browser process.
 
 Make freshness a request-scoped policy for rechecks, including failure paths.
+The verdict page reader can reuse key paragraphs from an identical successful
+live read during the current execution. The normal top-page and paragraph limits
+bound retention. Rechecks still fetch the first copy afresh, and each judgment
+selects its own evidence from the current search results.
 Version verdict-cache identities by request strategy and relevant configuration;
 do not silently reuse a fast report for a deep or differently sourced request.
 
