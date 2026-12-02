@@ -9,9 +9,11 @@ import {
 import type { AnalysisLiveEvent, AnalysisRun, AnalyzeRequest, Report } from "@/types/report";
 
 export type RunTarget = { runId: string } | { request: AnalyzeRequest };
+export type RunConnection = "connecting" | "connected" | "reconnecting" | "replaying" | "confirming" | "unavailable";
 type RunObserver = {
   onRun: (run: AnalysisRun) => void;
-  onEvent: (event: AnalysisLiveEvent) => void;
+  onEvent: (event: AnalysisLiveEvent, historical: boolean) => void;
+  onConnection: (connection: RunConnection) => void;
 };
 
 export function buildAnalysisRequest(
@@ -90,7 +92,14 @@ export function createRunSession(target: RunTarget, dependencies = defaultDepend
         signal.throwIfAborted();
         if (currentSubscription !== subscription) throw new DOMException("Subscription replaced", "AbortError");
       };
-      assertCurrent();
+      let connection: RunConnection | undefined;
+      const setConnection = (next: RunConnection) => {
+        assertCurrent();
+        if (connection === next) return;
+        connection = next;
+        observer.onConnection(next);
+      };
+      setConnection("connecting");
       let run: AnalysisRun;
       if (resume && runId) {
         resumption ??= dependencies.resume(runId).finally(() => { resumption = undefined; });
@@ -104,6 +113,10 @@ export function createRunSession(target: RunTarget, dependencies = defaultDepend
       assertCurrent();
       runId = run.run_id;
       observer.onRun(run);
+      // The snapshot is a replay boundary, not a cursor. Without a fresh
+      // snapshot we cannot distinguish replay from live events; heartbeats can
+      // arrive between pages of replay.
+      let replayThrough: number | null = run.last_event_id;
       for (let attempt = 0; attempt <= 3; attempt++) {
         assertCurrent();
         if (run.status === "failed" || run.status === "interrupted" || run.status === "cancelled") return run;
@@ -115,16 +128,24 @@ export function createRunSession(target: RunTarget, dependencies = defaultDepend
             if (eventId !== cursor + 1) throw new ApiClientError("核查事件序号不连续，正在重新连接。");
             cursor = eventId;
             if (event?.type === "report") receivedReport = event.report;
-            if (event) observer.onEvent(event);
-          }, signal);
+            if (event) {
+              const historical = replayThrough === null || eventId <= replayThrough;
+              if (!historical) setConnection("connected");
+              else if (connection !== "connected") setConnection("replaying");
+              observer.onEvent(event, historical);
+            }
+          }, signal, () => setConnection("connected"));
+          setConnection("confirming");
         } catch (error) {
           assertCurrent();
           if (error instanceof ApiClientError && error.status && error.status >= 400 && error.status < 500) throw error;
+          setConnection("reconnecting");
         }
-        assertCurrent();
+        replayThrough = null;
         try {
           run = await dependencies.get(runId, signal);
           assertCurrent();
+          replayThrough = run.last_event_id;
           if (run.status === "completed" && !run.report && receivedReport) run = { ...run, report: receivedReport };
           observer.onRun(run);
           if (run.status === "failed" || run.status === "interrupted" || run.status === "cancelled" || (run.status === "completed" && run.report)) return run;
@@ -132,8 +153,12 @@ export function createRunSession(target: RunTarget, dependencies = defaultDepend
           assertCurrent();
           if (error instanceof ApiClientError && error.status && error.status >= 400 && error.status < 500) throw error;
         }
-        if (attempt < 3) await dependencies.wait(400 * 2 ** attempt, signal);
+        if (attempt < 3) {
+          setConnection("reconnecting");
+          await dependencies.wait(400 * 2 ** attempt, signal);
+        }
       }
+      setConnection("unavailable");
       throw new ApiClientError("暂时无法连接核查任务。任务编号已保留，可重新连接查看进度。");
     },
   };

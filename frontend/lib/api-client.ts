@@ -891,6 +891,7 @@ export async function streamAnalysisRunEvents(
   after: number,
   onEvent: (eventId: number, event: AnalysisLiveEvent | null) => void,
   signal: AbortSignal,
+  onHeartbeat?: () => void,
 ): Promise<void> {
   signal.throwIfAborted();
   if (!/^[a-f0-9]{32}$/.test(runId)) throw new ApiClientError("核查任务编号无效。");
@@ -907,8 +908,10 @@ export async function streamAnalysisRunEvents(
   const handleLine = (line: string) => {
     if (!line.trim()) return;
     signal.throwIfAborted();
-    const envelope = parseAnalysisRunEvent(JSON.parse(line));
+    const value: unknown = JSON.parse(line);
+    const envelope = parseAnalysisRunEvent(value);
     if (envelope) onEvent(envelope.event_id, envelope.event);
+    else if (isObject(value) && value.type === "heartbeat" && value.run_id === runId) onHeartbeat?.();
   };
   try {
     while (true) {
