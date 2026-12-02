@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { getStoppedRunMessage } from "@/components/analyze-page";
+import { getStoppedRunMessage, withCurrentRunStatus } from "@/components/analyze-page";
 import { parseAnalysisRun } from "@/lib/api-client";
+import type { AnalysisRunHistory } from "@/types/report";
 
 const runId = "a".repeat(32);
 const report = { mode: "safe_mode", final_summary: "合成报告" };
@@ -43,5 +44,24 @@ describe("stopped analysis status", () => {
 
   it("waits for a task snapshot before announcing a stop", () => {
     expect(getStoppedRunMessage(null)).toBeNull();
+  });
+});
+
+describe("current status in version history", () => {
+  it("uses the snapshot status only for the matching revision without mutating history", () => {
+    const current = {
+      run_id: runId, parent_run_id: null, revision: 1, status: "running", mode: "fast", created_at: "", updated_at: "",
+    } as const;
+    const other = { ...current, run_id: "b".repeat(32), parent_run_id: runId, revision: 2, status: "completed" } as const;
+    const history: AnalysisRunHistory = { root_run_id: runId, revisions: [current, other] };
+    const shown = withCurrentRunStatus(history, stoppedRun("call_budget_exhausted", report));
+
+    expect(shown).toEqual({ root_run_id: runId, revisions: [{ ...current, status: "cancelled" }, other] });
+    expect(shown?.revisions[1]).toBe(other);
+    expect(history.revisions[0].status).toBe("running");
+  });
+
+  it("waits for the version list on a new run", () => {
+    expect(withCurrentRunStatus(null, stoppedRun(null, null))).toBeNull();
   });
 });

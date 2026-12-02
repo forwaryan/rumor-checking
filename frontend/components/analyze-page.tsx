@@ -55,6 +55,17 @@ export function getStoppedRunMessage(run: Pick<AnalysisRun, "status" | "stop_rea
   return `${reason}${availability}传闻真假仍需依据证据判断。`;
 }
 
+export function withCurrentRunStatus(history: AnalysisRunHistory | null, run: Pick<AnalysisRun, "run_id" | "status">): AnalysisRunHistory | null {
+  if (!history) return null;
+  // Keep the picker mounted while refreshing, but prefer the task snapshot for its current option.
+  return {
+    ...history,
+    revisions: history.revisions.map((revision) => revision.run_id === run.run_id
+      ? { ...revision, status: run.status }
+      : revision),
+  };
+}
+
 export function AnalyzePage() {
   const idleDemoCases = useMemo(() => getLocalDemoCaseSummaries(), []);
   const [inputValue, setInputValue] = useState("");
@@ -330,6 +341,7 @@ export function AnalyzePage() {
   const activeRun = runState?.status === "queued" || runState?.status === "running";
   const completed = runState?.status === "completed";
   const stopRequested = stopping || runState?.cancel_requested === true;
+  const stopDisabled = stopRequested || !activeRun;
   const terminal = completed ? "核查已完成"
     : stoppedMessage ? "核查已停止"
     : runState?.status === "failed" ? "核查失败"
@@ -376,17 +388,18 @@ export function AnalyzePage() {
           </div>
         )}
 
-        {runState && <RunVersions run={runState} history={runHistory} comparison={comparison} error={versionError} onSelect={selectVersion} />}
+        {runState && <RunVersions run={runState} history={withCurrentRunStatus(runHistory, runState)} comparison={comparison} error={versionError} onSelect={selectVersion} />}
         {runId && (activeRun || stoppedMessage) && <div className="review-panel">
           <p>{stoppedMessage ?? (stopRequested ? "已请求停止核查。" : "版本区显示上次读取的任务状态，可通过此任务链接稍后查看。")}</p>
           {/* Preserve keyboard focus if the stop button was focused when the run stopped. */}
           {(activeRun || focusedStopRunId === runId) && <button
             type="button"
-            aria-disabled={stopRequested || !activeRun}
+            aria-disabled={stopDisabled}
+            style={stopDisabled ? { cursor: "default", opacity: 0.6 } : undefined}
             tabIndex={activeRun ? undefined : -1}
             onFocus={() => setFocusedStopRunId(runId)}
             onBlur={() => setFocusedStopRunId(null)}
-            onClick={() => { if (activeRun && !stopRequested) void handleStop(); }}
+            onClick={() => { if (!stopDisabled) void handleStop(); }}
           >停止核查</button>}
           {activeRun && errorMessage && status !== "error" && <p role="alert">{errorMessage}</p>}
         </div>}
