@@ -208,7 +208,7 @@ def test_unrecorded_http_is_blocked_before_any_transport():
 def test_replay_restores_settings_network_and_process_state(monkeypatch):
     original_settings = config.get_settings
     original_connect = socket.socket.connect
-    original_cache = page_fetcher._cache
+    original_page_reads = page_fetcher._page_reads.get()
     original_registry = model_health._registry
     monkeypatch.setenv("LLM_API_KEY", "must-not-be-read")
     monkeypatch.setenv("LLM_BASE_URL", "https://must-not-be-read.invalid")
@@ -216,7 +216,7 @@ def test_replay_restores_settings_network_and_process_state(monkeypatch):
     assert result["passed"]
     assert config.get_settings is original_settings
     assert socket.socket.connect is original_connect
-    assert page_fetcher._cache is original_cache
+    assert page_fetcher._page_reads.get() is original_page_reads
     assert model_health._registry is original_registry
     assert "must-not-be-read" not in json.dumps(result)
     from backend.app.services.claim_correction import get_settings as correction_settings
