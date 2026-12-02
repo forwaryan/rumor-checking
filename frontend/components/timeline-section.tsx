@@ -18,6 +18,13 @@ const timelineRoleLabels: Record<TimelineNode["node_type"], string> = {
   clarification: "后续澄清",
 };
 
+// Input-seed and parser fallbacks are not source links.
+const timelinePlaceholderUrls = new Set([
+  "https://example.org/input/text-news",
+  "https://example.org/input/manual-input",
+  "https://example.org/demo/missing-node",
+]);
+
 export function TimelineSection({ timeline, isOpen, onToggle }: TimelineSectionProps) {
   if (timeline.length === 0) return null;
   return (
@@ -28,10 +35,11 @@ export function TimelineSection({ timeline, isOpen, onToggle }: TimelineSectionP
           <div className="timeline">
             {timeline.map((node, i) => {
               const publishedDate = formatPublishedDate(node.published_at);
+              const hasSourceLink = Boolean(node.url) && !timelinePlaceholderUrls.has(node.url);
               return (
                 <div key={`${node.url}-${i}`} className={`timeline__node timeline__node--${node.node_type}`}>
                   <div className="timeline__node-title">
-                    {node.url ? (
+                    {hasSourceLink ? (
                       <a href={node.url} target="_blank" rel="noreferrer">{node.title}</a>
                     ) : (
                       node.title
@@ -39,6 +47,7 @@ export function TimelineSection({ timeline, isOpen, onToggle }: TimelineSectionP
                   </div>
                   <div className="timeline__node-meta">
                     <span>{timelineRoleLabels[node.node_type]}</span> · {node.source_name} · {publishedDate ? <time dateTime={publishedDate}>{publishedDate}</time> : "时间未知"}
+                    {!hasSourceLink && " · 未提供来源链接"}
                   </div>
                   <div className="timeline__node-summary">{node.summary}</div>
                 </div>
