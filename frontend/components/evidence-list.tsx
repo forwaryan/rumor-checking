@@ -44,11 +44,11 @@ function SnapshotDetails({ item, snapshots, sourceOnly = false }: { item: Eviden
   </details>;
 }
 
-function jumpToClaim(ordinal: number) {
-  const collapsedHeader = document.querySelector<HTMLButtonElement>('button[aria-controls="claim-section"][aria-expanded="false"]');
-  // The collapsed ClaimList does not render the destination until it opens.
-  if (collapsedHeader) flushSync(() => collapsedHeader.click());
-  const target = document.getElementById(`claim-${ordinal}`);
+function jumpToClaim(ordinal: number, onRevealClaim?: (ordinal: number) => void) {
+  // A closed or filtered claim list may not have rendered the destination yet.
+  const id = `claim-${ordinal}`;
+  if (onRevealClaim && !document.getElementById(id)) flushSync(() => onRevealClaim(ordinal));
+  const target = document.getElementById(id);
   if (!target) return;
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   target.tabIndex = -1;
@@ -125,9 +125,10 @@ export interface EvidenceCardProps {
   hideClaimBacklink?: boolean;
   // Only the overview passes this; an empty map means it has no claim attribution.
   citations?: ClaimCitations;
+  onRevealClaim?: (ordinal: number) => void;
 }
 
-export function EvidenceCard({ item, snapshots, claimAccents = [], hideClaimBacklink = false, citations }: EvidenceCardProps) {
+export function EvidenceCard({ item, snapshots, claimAccents = [], hideClaimBacklink = false, citations, onRevealClaim }: EvidenceCardProps) {
   const tier = getSourceTierMeta(item.source_tier);
   const publishedDate = formatPublishedDate(item.published_at);
   return (
@@ -167,7 +168,7 @@ export function EvidenceCard({ item, snapshots, claimAccents = [], hideClaimBack
           {Array.from(citations, ([ordinal, references]) => (
             <li key={ordinal} className="evidence-citation" style={{ borderInlineStartColor: getClaimAccent(ordinal - 1).color }}>
               {hideClaimBacklink ? `引用于核查点 #${ordinal}` : (
-                <button type="button" className="evidence-citation__jump" onClick={() => jumpToClaim(ordinal)}>
+                <button type="button" className="evidence-citation__jump" onClick={() => jumpToClaim(ordinal, onRevealClaim)}>
                   引用于核查点 #{ordinal}
                 </button>
               )}
@@ -186,9 +187,10 @@ export interface EvidenceListProps {
   isOpen: boolean;
   onToggle: () => void;
   report?: Report | null;
+  onRevealClaim: (ordinal: number) => void;
 }
 
-export function EvidenceList({ evidence, isOpen, onToggle, report }: EvidenceListProps) {
+export function EvidenceList({ evidence, isOpen, onToggle, report, onRevealClaim }: EvidenceListProps) {
   if (evidence.length === 0) return null;
   const citationsByUrl = isOpen ? groupClaimCitations(report) : null;
 
@@ -202,6 +204,7 @@ export function EvidenceList({ evidence, isOpen, onToggle, report }: EvidenceLis
             item={item}
             snapshots={report?.evidence_snapshots}
             citations={citationsByUrl.get(item.url) ?? new Map()}
+            onRevealClaim={onRevealClaim}
           />
         ))}
       </div>
