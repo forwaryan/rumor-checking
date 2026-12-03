@@ -40,7 +40,7 @@ from backend.app.services.contract_utils import (
     ensure_datetime_string,
     ensure_datetime_string_or_empty,
 )
-from backend.app.services.evidence_context import ContextBudgetExceeded, build_evidence_prompt
+from backend.app.services.evidence_context import ContextBudgetExceeded, EvidencePrompt, build_evidence_prompt
 from backend.app.services.evidence_goals import apply_evidence_goals
 from backend.app.services.joycode_transport import prepare_joycode_request
 from backend.app.services.model_call_observer import model_call_attempt, observe_model_call
@@ -332,8 +332,7 @@ Rules:
 CRITIC_REFINE_SYSTEM_PROMPT = """
 You are the targeted re-verdict stage for a rumor-checking backend.
 The critic already flagged specific claims whose verdicts were NOT justified by
-their cited evidence. You now re-judge ONLY those claims using the FULL evidence
-pool (not just their originally cited hits).
+their cited evidence. You now re-judge ONLY those claims using the supplied evidence pool.
 
 Return one JSON object with this schema:
 {
@@ -669,7 +668,7 @@ class LlmAgentReasoner:
     ) -> tuple[NormalizedEvent, list[ClaimResult]] | None:
         """Judge at most six claims with the existing grounding and critic guards."""
         try:
-            user_prompt = self._build_synthesis_prompt(
+            user_prompt, claim_result_map = self._build_synthesis_prompt(
                 request=request, event=event, retrieval_bundle=retrieval_bundle,
                 fetched_bodies=fetched_bodies,
             )
@@ -726,7 +725,7 @@ class LlmAgentReasoner:
         )
         claim_results = self._build_claim_results(
             event=synthesized_event,
-            result_map=result_map,
+            result_map=claim_result_map,
             claims_payload=raw_claims,
         )
         if not claim_results:
@@ -738,7 +737,7 @@ class LlmAgentReasoner:
         claim_results, critic_downgraded_indices = self._critique_claim_results(claim_results)
 
         # Critic-triggered refinement: if the critic downgraded any claims, give
-        # them one chance to re-verdict against the full evidence pool. This closes
+        # them one chance to re-verdict against the first eight hits. This closes
         # the gap where the agent path had no recovery after a critic downgrade.
         claim_results = self._refine_after_critic(
             claim_results,
@@ -1422,7 +1421,7 @@ class LlmAgentReasoner:
         event: NormalizedEvent,
         retrieval_bundle: RetrievalBundle,
         fetched_bodies: dict[str, str] | None = None,
-    ) -> str:
+    ) -> tuple[EvidencePrompt, dict[str, SearchResult]]:
         model = self._synthesis_model()
         is_reasoning = self.settings.is_reasoning_model(model)
         output_tokens = self.settings.llm_reasoning_max_tokens if is_reasoning else self.settings.llm_max_tokens
@@ -1432,7 +1431,11 @@ class LlmAgentReasoner:
             event_title=event.title,
             limit=len(retrieval_bundle.canonical_results),
         )
-        raw_hits = [self._serialize_result(item) for item in ranked_results]
+        # Resolve repeated IDs to the same first ranked record used in the prompt.
+        ranked_by_id: dict[str, SearchResult] = {}
+        for result in ranked_results:
+            ranked_by_id.setdefault(result.result_id, result)
+        raw_hits = [self._serialize_result(item) for item in ranked_by_id.values()]
         context = {
             "raw_input": request.raw_input,
             "input_type": event.input_type,
@@ -1468,7 +1471,7 @@ class LlmAgentReasoner:
                     f"{key}={value}" for key, value in prompt.context_counts.items()
                 ]],
             )
-        return prompt
+        return prompt, {result_id: ranked_by_id[result_id] for result_id in prompt.visible_result_ids}
 
     def _context_limit(self, model: str) -> int:
         configured = getattr(self.settings, "agent_context_max_tokens", 0)
@@ -1797,12 +1800,10 @@ class LlmAgentReasoner:
         retrieval_bundle: RetrievalBundle,
         fetched_bodies: dict[str, str] | None,
     ) -> list[ClaimResult]:
-        """Re-verdict claims that the critic downgraded, using the full evidence pool.
+        """Re-judge claims that the critic downgraded against the first eight hits.
 
-        The critic can only downgrade (monotonic); this gives downgraded claims ONE
-        chance to find proper grounding in the full hit set rather than just their
-        originally cited evidence. Returns input unchanged when nothing was downgraded
-        or when the LLM call fails."""
+        Each downgraded claim gets one chance to find grounding among those hits.
+        Returns input unchanged when nothing was downgraded or the LLM call fails."""
         if not self.enabled:
             return claim_results
         downgraded = [
@@ -1812,17 +1813,18 @@ class LlmAgentReasoner:
         if not downgraded:
             return claim_results
 
-        result_map = {r.result_id: r for r in retrieval_bundle.canonical_results}
-        hits_context = [self._serialize_result(r) for r in retrieval_bundle.canonical_results[:8]]
+        visible_results = retrieval_bundle.canonical_results[:8]
+        result_map = {result.result_id: result for result in visible_results}
+        hits_context = [self._serialize_result(result) for result in visible_results]
         claims_block = json.dumps(
             [{"index": i, "claim": cr.claim} for i, cr in downgraded],
             ensure_ascii=False, indent=2,
         )
         user_prompt = (
             "Re-judge ONLY the following claims that the critic flagged as lacking grounding.\n"
-            "Use the full evidence pool below.\n\n"
+            "Use the evidence supplied below.\n\n"
             f"Flagged claims:\n{claims_block}\n\n"
-            f"Full evidence pool:\n{json.dumps(hits_context, ensure_ascii=False, indent=2)}"
+            f"Supplied evidence:\n{json.dumps(hits_context, ensure_ascii=False, indent=2)}"
         )
 
         content = self._request_completion(
