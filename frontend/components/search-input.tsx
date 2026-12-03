@@ -79,6 +79,8 @@ export function SearchInput({
               onChange={(e) => onInputChange(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
+                  // Safari can report IME confirmation with keyCode 229 and isComposing false.
+                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                   e.preventDefault();
                   if (!inputError) onSubmit();
                 }
