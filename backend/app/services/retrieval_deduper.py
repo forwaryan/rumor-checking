@@ -2,7 +2,8 @@
 
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import cache
 from itertools import combinations
 
 from backend.app.services.retrieval_models import SearchResult
@@ -49,10 +50,11 @@ def merge_search_results(results: Sequence[SearchResult]) -> tuple[SearchResult,
         if item.duplicate_of and len(id_to_indices.get(item.duplicate_of, [])) == 1:
             union(index, id_to_indices[item.duplicate_of][0])
 
+    url_identity = cache(retrieval_url_identity)
     for (left_index, left), (right_index, right) in combinations(enumerate(results), 2):
         # Explicit references were resolved above against the entire pool. Do
         # not let pairwise checks accidentally honor an ambiguous result ID.
-        if classify_relation(left, right, allow_explicit=False) is not None:
+        if _classify_relation(left, right, url_identity, allow_explicit=False) is not None:
             union(left_index, right_index)
 
     groups: dict[int, list[SearchResult]] = defaultdict(list)
@@ -83,8 +85,10 @@ def merge_search_results(results: Sequence[SearchResult]) -> tuple[SearchResult,
                 merged_ids.append(item.result_id)
             merged_ids.extend(item.merged_result_ids)
             merged_notes.extend(item.merged_notes)
-            relation = classify_relation(item, canonical, allow_explicit=False) or item.duplicate_reason or (
-                REPOST_LABEL if item.is_repost_like else DUPLICATE_LABEL
+            relation = (
+                _classify_relation(item, canonical, url_identity, allow_explicit=False)
+                or item.duplicate_reason
+                or (REPOST_LABEL if item.is_repost_like else DUPLICATE_LABEL)
             )
             merged_notes.append(f"{item.result_id}:{relation}:{item.source_name}")
 
@@ -112,11 +116,21 @@ def canonical_sort_key(item: SearchResult, group_items: list[SearchResult]) -> t
 
 
 def classify_relation(left: SearchResult, right: SearchResult, *, allow_explicit: bool = True) -> str | None:
+    return _classify_relation(left, right, retrieval_url_identity, allow_explicit=allow_explicit)
+
+
+def _classify_relation(
+    left: SearchResult,
+    right: SearchResult,
+    url_identity: Callable[[str], str | None],
+    *,
+    allow_explicit: bool,
+) -> str | None:
     if allow_explicit and (left.duplicate_of == right.result_id or right.duplicate_of == left.result_id):
         is_repost = looks_like_repost(left.title, left.source_name) or looks_like_repost(right.title, right.source_name)
         return REPOST_LABEL if is_repost else DUPLICATE_LABEL
-    left_url = retrieval_url_identity(left.url)
-    if left_url is not None and left_url == retrieval_url_identity(right.url):
+    left_url_key = url_identity(left.url)
+    if left_url_key is not None and left_url_key == url_identity(right.url):
         return DUPLICATE_LABEL
     # Headlines are not identities: two sources can use the same headline for
     # conflicting accounts. Require substantial identical text before merging
