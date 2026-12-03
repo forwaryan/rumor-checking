@@ -1,9 +1,11 @@
 """Regression cases for independent evidence surviving multi-query dedup."""
+from collections import Counter
 from dataclasses import replace
 
 import pytest
 
-from backend.app.services.retrieval_deduper import merge_search_results
+from backend.app.services import retrieval_deduper
+from backend.app.services.retrieval_deduper import classify_relation, merge_search_results
 from backend.app.services.retrieval_models import SearchResult
 from backend.app.services.retrieval_url import retrieval_url_identity
 
@@ -72,7 +74,11 @@ def test_ambiguous_duplicate_reference_cannot_merge_three_independent_articles()
 
 
 def test_unambiguous_explicit_repost_reference_still_merges():
-    results = merge_search_results([hit(), hit("b", title="转载：声明", url="https://other.org/b", duplicate_of="a")])
+    original = hit()
+    repost = hit("b", title="转载：声明", url="https://other.org/b", duplicate_of="a")
+    assert classify_relation(original, repost) == "repost"
+    assert classify_relation(original, repost, allow_explicit=False) is None
+    results = merge_search_results([original, repost])
     assert len(results) == 1
     assert results[0].merged_result_ids == ("b",)
 
@@ -115,6 +121,61 @@ def test_background_snippet_cannot_hide_conflicting_quantitative_headlines(left,
         hit(title=left, snippet=background),
         hit("b", title=right, snippet=background, url="https://other.org/b"),
     ])) == 2
+
+
+def test_merge_reuses_each_raw_url_identity_and_preserves_output(monkeypatch):
+    original = hit(merged_result_ids=("prior",), merged_notes=("prior:duplicate:Example",))
+    alias = hit("alias", url=f"{original.url}?utm_source=search", published_at="2026-09-03")
+    repost = hit(
+        "repost", title="转载：声明", url="https://other.example/repost",
+        published_at="2026-09-02", duplicate_of="a",
+    )
+    ambiguous = hit("ambiguous", url="https://other.example/ambiguous", duplicate_of="repeat")
+    background = "该公司于周三正式发布了年度财务报告，报告包含营业收入、净利润以及对下一年度经营计划的详细说明。"
+    independent = [
+        hit("case", url="https://example.org/news"),
+        hit("conflict-a", url="https://example.org/profit/a", title="企业利润增长 10%", snippet=background),
+        hit("conflict-b", url="https://example.org/profit/b", title="企业利润增长 -10%", snippet=background),
+        *(hit(f"extra-{i:02}", url=f"https://example.org/notice/{i}") for i in range(27)),
+        hit("fragment-a", url="https://example.org/#/article/1"),
+        hit("fragment-b", url="https://example.org/#/article/2"),
+        hit("invalid-a", url="not-a-url"),
+        hit("invalid-b", url="not-a-url", title="乙机构独立调查"),
+    ]
+    repeated_ids = [
+        hit("repeat", url="https://example.org/a?a=1&b=2"),
+        hit("repeat", url="https://example.org/a?b=2&a=1"),
+    ]
+    pool = [alias, repost, *reversed(independent), ambiguous, *repeated_ids, original]
+    assert len(pool) == 40
+    expected = [
+        replace(
+            original, canonical_result_id="a", relation_type="original",
+            merged_result_ids=("prior", "repost", "alias"),
+            merged_notes=("prior:duplicate:Example", "repost:repost:Example", "alias:duplicate:Example"),
+        ),
+        replace(ambiguous, canonical_result_id="ambiguous", relation_type="repost"),
+        *(
+            replace(row, canonical_result_id=row.result_id, relation_type="original")
+            for row in [*independent, *repeated_ids]
+        ),
+    ]
+
+    calls: Counter[str] = Counter()
+
+    def count_identity(url: str) -> str | None:
+        calls[url] += 1
+        return retrieval_url_identity(url)
+
+    monkeypatch.setattr(retrieval_deduper, "retrieval_url_identity", count_identity)
+    expected_calls = Counter({row.url: 1 for row in pool})
+    expected_output = [row.to_dict() for row in expected]
+    for _ in range(2):
+        calls.clear()
+        merged = merge_search_results(pool)
+        assert [row.to_dict() for row in merged] == expected_output
+        assert calls == expected_calls
+    assert [row.to_dict() for row in merge_search_results(merged)] == expected_output
 
 
 def test_invalid_ipv6_url_cannot_crash_retrieval_filtering():
