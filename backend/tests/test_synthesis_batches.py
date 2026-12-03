@@ -139,6 +139,40 @@ def test_run_control_stops_batching_without_fallback_or_enrichment(monkeypatch, 
     assert len(calls) == control.llm_calls == 1
 
 
+def test_synthesis_citation_scope_is_local_to_each_batch(monkeypatch, review):
+    reasoner, request, event, bundle = review
+    texts = [f"第{index}项虚构政策已发布" + "补充说明" * 28 for index in range(6)] + ["另一项虚构政策已发布"]
+    request.request_context.update(review_claim_texts=texts, review_claim_types=["fact"] * len(texts))
+    shown, = bundle.canonical_results
+    second = replace(shown, result_id="second", url=f"{shown.url}/" + "x" * 4000)
+    bundle = replace(bundle, canonical_results=(shown, second))
+    monkeypatch.setattr(reasoner, "_checking_playbooks", lambda text: [])
+    first_request = request.model_copy(update={"request_context": {
+        **request.request_context, "review_claim_texts": texts[:6], "review_claim_types": ["fact"] * 6,
+    }})
+    full_prompt, _ = reasoner._build_synthesis_prompt(request=first_request, event=event, retrieval_bundle=bundle)
+    counts = full_prompt.context_counts
+    reasoner.settings = replace(reasoner.settings, agent_context_max_tokens=(
+        counts["total_estimated"] - counts["evidence_summaries"] - 1
+    ))
+    displayed = []
+
+    def complete(**kwargs):
+        prompt = kwargs["user_prompt"]
+        context = json.loads(prompt.split("<untrusted-input>\n", 1)[1].rsplit("\n</untrusted-input>", 1)[0])
+        displayed.append([hit["result_id"] for hit in context["retrieval_hits"]])
+        return json.dumps({"claims": _claims(context["review_claim_texts"], evidence_id=second.result_id)})
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    result = reasoner.synthesize(request=request, event=event, retrieval_bundle=bundle)
+    assert displayed == [[shown.result_id], [shown.result_id, second.result_id]]
+    assert result is not None
+    claims = result.verdict.claim_results
+    assert all(item.verdict == "insufficient" and not item.evidence for item in claims[:6])
+    assert claims[6].verdict == "supported"
+    assert [item.url for item in claims[6].evidence] == [second.url]
+
+
 def test_batches_share_supplemental_evidence_and_fetched_bodies(monkeypatch, review):
     reasoner, request, event, bundle = review
     merges = []

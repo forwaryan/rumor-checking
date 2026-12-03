@@ -16,10 +16,12 @@ class ContextBudgetExceeded(ValueError):
 
 class EvidencePrompt(str):
     context_counts: Mapping[str, int]
+    visible_result_ids: tuple[str, ...]
 
-    def __new__(cls, text: str, counts: dict[str, int]) -> EvidencePrompt:
+    def __new__(cls, text: str, counts: dict[str, int], visible_result_ids: tuple[str, ...]) -> EvidencePrompt:
         instance = super().__new__(cls, text)
         instance.context_counts = MappingProxyType(dict(counts))
+        instance.visible_result_ids = visible_result_ids
         return instance
 
 
@@ -163,4 +165,5 @@ def build_evidence_prompt(
         summaries_selected=len(shaped["evidence_summaries"]),
         passages_selected=len(shaped["fetched_full_text"]),
     )
-    return EvidencePrompt(_render(shaped), counts)
+    visible_result_ids = tuple(hit["result_id"] for hit in shaped["retrieval_hits"])
+    return EvidencePrompt(_render(shaped), counts, visible_result_ids)

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
+import pytest
+
 from backend.app.core.config import get_settings
 from backend.app.models.schemas import AnalyzeRequest, ClaimResult, EvidenceItem, NormalizedEvent
 from backend.app.services.agent_reasoner import LlmAgentReasoner
@@ -104,6 +106,37 @@ def test_refine_rejects_verdict_without_evidence(monkeypatch):
     out = r._refine_after_critic(claims, downgraded_indices={0}, retrieval_bundle=bundle, fetched_bodies=None)
     # "supported" with no valid evidence is rejected -> stays insufficient
     assert out[0].verdict == "insufficient"
+
+
+@pytest.mark.parametrize("structured", [True, False])
+@pytest.mark.parametrize("cited_positions", [(8,), (9,), (9, 8)])
+def test_refinement_only_binds_citations_in_its_prompt(monkeypatch, structured, cited_positions):
+    reasoner = _reasoner()
+    claims = [_claim("虚构政策已发布。", "insufficient", confidence="low", evidence=[_ev()])]
+    results = tuple(_search_result(f"r{position}", snippet="虚构政策已发布") for position in range(1, 10))
+    ids = [f"r{position}" for position in cited_positions]
+    citations = (
+        {"evidence": [{"result_id": source_id, "stance": "supports", "quote": "虚构政策已发布"} for source_id in ids]}
+        if structured else {"evidence_result_ids": ids}
+    )
+
+    def complete(*, user_prompt, **kwargs):
+        evidence_block = user_prompt.rsplit("\n\n", 1)[1]
+        hits = json.loads(evidence_block.split("\n", 1)[1])
+        assert [hit["result_id"] for hit in hits] == [item.result_id for item in results[:8]]
+        return json.dumps({"refined_claims": [
+            {"index": 0, "verdict": "supported", "confidence": "high", **citations},
+        ]})
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    revised = reasoner._refine_after_critic(
+        claims, downgraded_indices={0}, retrieval_bundle=_bundle(*results), fetched_bodies=None,
+    )
+    if 8 in cited_positions:
+        assert revised[0].verdict == "supported"
+        assert [item.url for item in revised[0].evidence] == [results[7].url]
+    else:
+        assert revised == claims
 
 
 def test_refine_degrades_on_unparseable_response(monkeypatch):

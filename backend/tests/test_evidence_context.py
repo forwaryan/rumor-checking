@@ -111,6 +111,7 @@ def test_oversized_metadata_is_omitted_without_forced_minimum_or_orphan_body():
     prompt = _build(hits=hits, fetched_bodies={"result-0": "不可成为孤立正文"})
     assert _payload(prompt)["retrieval_hits"] == []
     assert _payload(prompt)["fetched_full_text"] == []
+    assert prompt.visible_result_ids == ()
     assert prompt.context_counts["evidence_omitted"] == 1
 
 
@@ -125,10 +126,12 @@ def test_playbooks_are_counted_as_non_evidence_and_omitted_whole_when_too_big():
     assert _payload(_build(playbooks=[book]))["checking_playbooks"] == []
 
 
-def test_parallel_prompt_counts_are_isolated_and_read_only():
+def test_parallel_prompt_metadata_is_isolated_and_read_only():
     with ThreadPoolExecutor(max_workers=2) as pool:
         prompts = list(pool.map(lambda count: _build(hits=_hits(count)), [1, 12]))
     assert [prompt.context_counts["evidence_selected"] for prompt in prompts] == [1, 12]
+    for prompt in prompts:
+        assert prompt.visible_result_ids == tuple(hit["result_id"] for hit in _payload(prompt)["retrieval_hits"])
     with pytest.raises(TypeError):
         prompts[0].context_counts["system"] = 0
 
@@ -156,7 +159,7 @@ def test_reasoner_diagnostics_are_counts_only_and_synthesis_uses_complete_budget
     logs = []
     monkeypatch.setattr("backend.app.services.agent_reasoner.emit_log", lambda **entry: logs.append(entry))
     request, event, bundle = _inputs()
-    prompt = reasoner._build_synthesis_prompt(request=request, event=event, retrieval_bundle=bundle)
+    prompt, _ = reasoner._build_synthesis_prompt(request=request, event=event, retrieval_bundle=bundle)
     assert isinstance(prompt, str)
     assert reasoner._prompt_fits(CLAIMS_ONLY_SYSTEM_PROMPT, prompt, reasoner._synthesis_model())
     serialized = json.dumps(logs, ensure_ascii=False)
@@ -172,6 +175,98 @@ def test_overbudget_synthesis_falls_back_without_calling_model(monkeypatch):
     monkeypatch.setattr(reasoner, "_request_completion", lambda **kwargs: pytest.fail("must not send oversized prompt"))
     request, event, bundle = _inputs()
     assert reasoner.synthesize(request=request, event=event, retrieval_bundle=bundle) is None
+
+
+@pytest.mark.parametrize(("structured_ids", "legacy_ids", "has_citation"), [
+    pytest.param(["result-0"], [], True, id="structured-visible"),
+    pytest.param(None, ["result-0"], True, id="legacy-visible"),
+    pytest.param(["result-1"], [], False, id="structured-omitted"),
+    pytest.param(None, ["result-1"], False, id="legacy-omitted"),
+    pytest.param(["result-1", "result-0"], [], True, id="structured-mixed"),
+    pytest.param(None, ["result-1", "result-0"], True, id="legacy-mixed"),
+    pytest.param(["result-1"], ["result-0"], False, id="structured-takes-precedence"),
+    pytest.param([], ["result-0"], True, id="empty-structured-falls-back"),
+])
+def test_synthesis_only_binds_citations_in_its_prompt(monkeypatch, structured_ids, legacy_ids, has_citation):
+    reasoner = _reasoner(agent_synthesis_critic_enabled=False, agent_context_max_tokens=8500)
+    request, event, bundle = _inputs()
+    shown, omitted = bundle.canonical_results[:2]
+    omitted = replace(omitted, url=omitted.url + "x" * 40000)
+    bundle = replace(bundle, canonical_results=(shown, omitted))
+    claim = {"claim": "政策已发布", "verdict": "supported", "confidence": "high", "evidence_result_ids": legacy_ids}
+    if structured_ids is not None:
+        claim["evidence"] = [
+            {"result_id": source_id, "stance": "supports", "quote": "当前政策待查。"} for source_id in structured_ids
+        ]
+
+    def complete(*, user_prompt, **kwargs):
+        context = _payload(user_prompt)
+        for key in ("retrieval_hits", "evidence_summaries"):
+            assert [hit["result_id"] for hit in context[key]] == [shown.result_id]
+        assert context["fetched_full_text"] == []
+        return json.dumps({"claims": [claim]})
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    result = reasoner._synthesize_claim_batch(request=request, event=event, retrieval_bundle=bundle, fetched_bodies=None)
+    assert result is not None
+    _, (judgment,) = result
+    assert judgment.verdict == ("supported" if has_citation else "insufficient")
+    assert judgment.confidence == ("high" if has_citation else "low")
+    assert [item.url for item in judgment.evidence] == ([shown.url] if has_citation else [])
+
+
+def test_synthesis_binds_the_displayed_record_when_candidate_ids_repeat(monkeypatch):
+    reasoner = _reasoner(agent_synthesis_critic_enabled=False)
+    request, event, bundle = _inputs()
+    shown = bundle.canonical_results[0]
+    other = replace(shown, url="https://other.example/article")
+    bundle = replace(bundle, canonical_results=(shown, other))
+
+    def complete(*, user_prompt, **kwargs):
+        assert [hit["url"] for hit in _payload(user_prompt)["retrieval_hits"]] == [shown.url]
+        return json.dumps({"claims": [{
+            "claim": "政策已发布", "verdict": "supported", "evidence_result_ids": [shown.result_id],
+        }]})
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    result = reasoner._synthesize_claim_batch(request=request, event=event, retrieval_bundle=bundle, fetched_bodies=None)
+    assert result is not None
+    _, (judgment,) = result
+    assert judgment.verdict == "supported"
+    assert [item.url for item in judgment.evidence] == [shown.url]
+
+
+def test_synthesis_retry_keeps_the_empty_scope_of_the_sent_prompt(monkeypatch):
+    reasoner = _reasoner(agent_synthesis_critic_enabled=False, llm_reasoning_retries=1)
+    request, event, bundle = _inputs()
+    candidate = bundle.canonical_results[0]
+    bundle = replace(bundle, canonical_results=(candidate,))
+    monkeypatch.setattr(reasoner, "_checking_playbooks", lambda text: [])
+    empty_prompt, _ = reasoner._build_synthesis_prompt(
+        request=request, event=event, retrieval_bundle=replace(bundle, canonical_results=()),
+    )
+    monkeypatch.setattr(reasoner, "_context_limit", lambda model: (
+        empty_prompt.context_counts["total_estimated"] if model == "fast-x" else 32_000
+    ))
+    monkeypatch.setattr(reasoner, "_candidate_models", lambda primary: ["fast-x", "retry-x"])
+    attempts = []
+
+    def stream(*, model, user_prompt, **kwargs):
+        attempts.append((model, user_prompt))
+        assert _payload(user_prompt)["retrieval_hits"] == []
+        if model == "fast-x":
+            return "invalid JSON"
+        return json.dumps({"claims": [{
+            "claim": "政策已发布", "verdict": "supported", "evidence_result_ids": [candidate.result_id],
+        }]})
+
+    monkeypatch.setattr(reasoner, "_stream_completion", stream)
+    result = reasoner._synthesize_claim_batch(request=request, event=event, retrieval_bundle=bundle, fetched_bodies=None)
+    assert [model for model, _ in attempts] == ["fast-x", "retry-x"]
+    assert attempts[0][1] == attempts[1][1]
+    assert result is not None
+    _, (judgment,) = result
+    assert judgment.verdict == "insufficient" and not judgment.evidence
 
 
 def test_retry_model_is_budget_checked_again(monkeypatch):
@@ -234,7 +329,7 @@ def test_reviewed_playbooks_use_original_input_in_both_planning_and_synthesis(mo
     monkeypatch.setattr("backend.app.services.checking_playbooks.select_checking_playbooks", select)
     reasoner = _reasoner()
     request, event, bundle = _inputs()
-    synthesis = reasoner._build_synthesis_prompt(request=request, event=event, retrieval_bundle=bundle)
+    synthesis, _ = reasoner._build_synthesis_prompt(request=request, event=event, retrieval_bundle=bundle)
     planning = reasoner._build_investigation_prompt(event=event, retrieval_bundle=bundle, round_index=1)
     assert calls == [request.raw_input, event.raw_input]
     assert _payload(synthesis)["checking_playbooks"] == [book]
