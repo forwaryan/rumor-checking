@@ -8,8 +8,8 @@ Next.js 单页前端。产品能力/两档/概率维度看主 [README.md](../REA
 
 - 面向普通用户的单页核查产品，两个视图：**搜索态**（居中输入框 + 示例卡片 + 后端状态点）和**结果态**（判定卡片 + 可折叠的逐条核查/证据/时间线 + 底部执行 trace）
 - 主"核查"按钮走 `fast`，结果页给"深度核查（较慢）"入口触发 `deep`
-- 通过 `POST /api/v1/analyze/stream` 消费流式事件；按 `stage_key` 聚合成执行时间线（`lib/trace-steps.ts`），每步展开可看"干了什么/输入/输出/结论"
-- `query / mode / model` 都写进 URL（`?q=&mode=&model=`），刷新/分享可复现
+- 首页创建持久核查任务，通过带 `after` 游标的事件流更新进度。事件按 `stage_key` 聚合成可展开的执行时间线（`lib/trace-steps.ts`）。
+- 创建任务后，页面 URL 使用 `?run=<run_id>` 供刷新恢复。仍可用旧的 `?q=&mode=&model=` 链接发起核查。持久任务链接按私有链接管理。
 
 ## 运行
 
@@ -52,10 +52,9 @@ npm run build
 
 ## 依赖后端接口
 
-- `GET /api/v1/health`
-- `GET /api/v1/models`
-- `POST /api/v1/analyze`
-- `POST /api/v1/analyze/stream`
+- `GET /api/v1/health`、`GET /api/v1/models`、`GET /api/v1/search-sources` 提供页面状态和选项。
+- 首页通过 `POST /api/v1/analysis-runs` 创建任务，读取 `GET /api/v1/analysis-runs/{run_id}` 和带 `after` 游标的 `/events`。其余 run 操作和 `POST /api/v1/analyze`、`POST /api/v1/analyze/stream` 的兼容约定见[核查任务接口](../docs/durable-analysis.md#接口)。
+- [证据快照验证](../docs/evidence-snapshots.md#验证)涵盖前端引文高亮、来源类型和旧报告兼容。
 
 ## 边界
 

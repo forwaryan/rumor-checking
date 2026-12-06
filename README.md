@@ -251,12 +251,7 @@ cd frontend && npm install && npm run dev
 
 ### 4. 跑测试
 
-```bash
-python -m pytest backend/tests/ -q                # 后端回归（当前 700+ tests）
-cd frontend && npm run typecheck && npm test     # 前端类型检查 + 单测
-```
-
-CI 每次 push/PR 也会跑同一套（见下节）。
+本地完整命令见[贡献指南](CONTRIBUTING.md#local-checks)。修改来源、判定证据或引文时，先跑[证据流程的定向检查](docs/evidence-context.md#从检索候选到报告引文)。
 
 ---
 

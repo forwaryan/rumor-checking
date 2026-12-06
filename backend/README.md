@@ -91,7 +91,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/analyze/stream \
 ## 边界
 
 - URL 输入以公开 HTML 页面为主（不支持登录页、强反爬、PDF、图片正文）；JS 渲染页在 `RENDERED_FETCH_ENABLED=true`（可选，需装 Playwright）时由无头浏览器兜底
-- verdict / timeline 基于检索结果的规则+启发式，不是完整 agent 搜证系统
+- fast 使用规则路径。deep 可按配置走 Agent 综合和 Critic，降级时仍守住逐条裁决的证据边界。见[两档核查](../README.md#两档核查--秒级-vs-分钟级)。
 - `Report.provenance.source_type` 当前只输出 `backend_live` 或 `backend_mock`
 - 共享契约以 [../contracts/report.schema.json](../contracts/report.schema.json) 为准
 
@@ -100,5 +100,5 @@ curl -X POST http://127.0.0.1:8000/api/v1/analyze/stream \
 - **共享 httpx client**：`LlmAgentReasoner._client` 是模块级 singleton（`_SHARED_HTTPX_CLIENT`），跨请求复用连接池，避免 per-request TLS 握手浪费。见 `backend/app/services/agent_reasoner.py::_get_shared_client`
 - **health-aware failover**：`_candidate_models` 通过 `get_model_health_registry().order_by_health()` 排序候选，健康模型优先；不健康模型不 drop 而是排到后面（picker override 例外）
 - **空返回短路**：单候选连续 2 次 empty 直接 break，避免耿同学/Nature 撤稿类 case 里 3 次 timeout 共花 2m 40s。见 `backend/tests/test_stream_completion.py::test_empty_streak_shortcircuits_when_only_one_candidate`
-- **规则路径证据边界**：检索命中仍在 `retrieval_hits` 供人工查看；只有针对具体 claim 判定并引用的来源进入核查点证据，不能仅凭来源等级回填。
+- [来源、规则及 Agent 引用边界](../docs/evidence-context.md#从检索候选到报告引文)涵盖候选、逐声明证据与原文定位，并链接定向测试。
 - **JSON 结构化日志**（opt-in）：`APP_LOG_FORMAT=json` 切换到 `_JsonFormatter`（`backend/app/core/logging.py`）。每行一个 JSON，`timestamp` / `level` / `logger` / `message` + 任意 `extra={run_id, stage_key, model}` 作为顶层字段。默认 `text` 走原有人类可读格式，无回归

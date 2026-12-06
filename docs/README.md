@@ -8,6 +8,8 @@
 - [Frontend guide](../frontend/README.md): UI development and frontend commands.
 - [Demo guide](../DEMO.md): repeatable demonstration flow.
 
+`AGENTS.md` is the shared coding-agent entry point. Codex discovers it by filename. [Claude Code](https://code.claude.com/docs/en/memory#agents-md) 2.1.277 and newer can load it directly by default when no project `CLAUDE.md` or `CLAUDE.local.md` applies. Use `/memory` in Claude Code to see the files actually loaded.
+
 ## Engineering contracts
 
 - [Public schemas](../contracts/README.md): backend/frontend contract ownership and drift checks.
@@ -19,12 +21,13 @@
 - `evals/live_replay/context_challenge/`: eight synthetic coverage cases including nonempty but insufficient evidence.
 - [Dataset quality](dataset-quality.md): source review, strict URL-group scoring, audit and partition rules.
 - [Evidence goals](evidence-goals.md): structured gaps, scoped supplementation and conservative stopping.
+- [Evidence flow and targeted checks](evidence-context.md#从检索候选到报告引文) trace a source from retrieval through prompt visibility to report evidence.
 - [Evidence snapshots](evidence-snapshots.md): captured source text, exact citation anchors and scoped source-text changes.
 - [Model-call observability](model-call-observability.md): per-attempt usage, context changes, parent spans and Phoenix.
 - [Execution safety](execution-safety.md): public fetch boundaries, fresh rechecks, unified budgets and input limits.
 - [Deep Agent replay](../evals/agent_replay/README.md): deterministic orchestration with recorded external responses.
 - [CFEVER adapter](../evals/external/cfever/README.md): generate a balanced Chinese fact-verification replay corpus locally.
-- [Contributing](../CONTRIBUTING.md): development workflow and validation commands.
+- [Repository agent guide](../AGENTS.md) and [contributing](../CONTRIBUTING.md#local-checks) cover change rules and the complete local gate.
 - [Security](../SECURITY.md): vulnerability and sensitive-data policy.
 
 ## Decisions
