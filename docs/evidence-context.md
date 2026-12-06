@@ -1,5 +1,24 @@
 # 证据上下文与核查经验
 
+## 从检索候选到报告引文
+
+| 环节 | 应守住的边界 | 离线验证 |
+| --- | --- | --- |
+| 来源与检索 | Provider Doctor 检查配置和本地依赖。能归到同一出处的转载只算一个独立来源。来源等级和排序影响候选，逐声明判定仍需要与主体、时间和范围相符的证据。 | [来源注册表](../backend/tests/test_source_registry.py)、[Provider Doctor](../backend/tests/test_source_doctor.py)、[检索去重](../backend/tests/test_retrieval_identity.py)、[报告来源](../backend/tests/test_report_sources.py) |
+| 深度综合与复判 | 结构化 `evidence` 和兼容的 `evidence_result_ids` 都按当次提示实际保留的编号解析。综合时重复编号绑定提示中的首个排序结果。批次各自解析，Critic 降级后的局部复判只可引用其提示中的前八条候选。 | [提示裁剪、重复编号及重试](../backend/tests/test_evidence_context.py)、[批次隔离](../backend/tests/test_synthesis_batches.py)、[局部复判](../backend/tests/test_enrichment_and_refine.py) |
+| 裁决与报告 | 逐声明证据需要实际引用。规则路径保留 `retrieval_hits` 供人工查阅，禁止仅凭来源等级把候选回填为核查点证据。缺少充分证据时保留「证据不足」。 | [裁决证据约束](../backend/tests/test_agent_grounded_verdict.py)、[规则回退](../backend/tests/test_rule_fallback_evidence_backfill.py) |
+| 原文与展示 | 引用编号先绑定来源。引文的精确定位另由留存原文验证，并区分网页正文和搜索摘要。前端复核偏移和文字再高亮，兼容缺少快照的旧报告。 | [后端快照](../backend/tests/test_evidence_snapshots.py)、[前端显示](../frontend/lib/__tests__/evidence-snapshot.test.ts) |
+
+从仓库根目录运行相关文件，例如：
+
+```bash
+python -m pytest backend/tests/test_evidence_context.py backend/tests/test_synthesis_batches.py backend/tests/test_enrichment_and_refine.py -q
+python -m pytest backend/tests/test_evidence_snapshots.py backend/tests/test_report_sources.py -q
+npm --prefix frontend test -- lib/__tests__/evidence-snapshot.test.ts
+```
+
+来源配置见 [Provider Doctor](../backend/README.md#环境变量)。快照的字段、状态、访问控制及留存限制见[证据快照与精确引文](evidence-snapshots.md)。
+
 ## 按需读取证据
 
 深度 synthesis 将证据组织成三个层次：
@@ -8,7 +27,7 @@
 - L1：搜索摘要的原文摘录。
 - L2：本次已抓取网页的相关原文片段，记录在原始正文中的起止偏移。
 
-按相关性和反证线索选择片段，包括正文后段；未知 `result_id` 的正文不会进入上下文。来源索引用于导航，摘要不是已核实的网页全文，片段缺失也不能证明事实不存在。引用继续使用当前检索结果的编号，现有证据约束与 Critic 降级规则保持有效。
+按相关性和反证线索选择片段，包括正文后段。仅为提示中已保留 `result_id` 的来源放入摘要或正文。来源索引提供导航，摘要仅表达检索返回的内容。片段缺失时应保留不确定性，判断事实不存在仍需要相应证据。
 
 预算覆盖系统提示、原始问题、事件信息、策略提示、证据三个层次、消息封装和预留输出。无法容纳原始问题及固定提示时走原有保守降级，不截短用户问题来制造可处理的输入。模型切换也会重新检查预算。
 
