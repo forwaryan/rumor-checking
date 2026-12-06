@@ -48,6 +48,7 @@ CFEVER 转换器验证固定 dev 摘要，使用固定 seed 和主题轮转抽�
 
 ```bash
 python backend/scripts/audit_datasets.py
+mkdir -p artifacts
 python backend/scripts/audit_datasets.py --json > artifacts/dataset-audit.json
 python backend/scripts/replay_eval.py --dir evals/live_replay/cfever_curated --evaluation-split development
 python backend/scripts/replay_eval.py --dir evals/live_replay/cfever_curated --evaluation-split holdout
