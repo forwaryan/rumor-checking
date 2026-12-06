@@ -84,7 +84,7 @@
 
 ## 两档核查 · 秒级 vs 分钟级
 
-同一后端进程**同时提供两档**，不靠环境变量切换。前端主按钮走 fast，出结果后再给「深度核查」二次入口。
+同一后端进程**同时提供两档**。直接打开无查询参数的首页时，「开始核查」预选 `deep`，提交前可切换到 `fast`。此前的 `?q=` 链接缺少 `mode` 时使用 `fast`；兼容的 `/analyze` 和 `/analyze/stream` 请求缺少 `request_context.mode` 时也使用 `fast`。
 
 <p align="center">
   <img src="docs/assets/two-modes.png" alt="两档核查：秒级实时 vs 分钟级深度" width="900">
@@ -92,8 +92,8 @@
 
 | 档位 | 触发 | 时延 | 判定路径 | 适用 |
 |---|---|---|---|---|
-| **fast** ⚡ | 默认 / 请求带 `mode=fast` | ~0.2–0.3s | 5 路检索 → 规则引擎 verdict | 秒级实时查证 |
-| **deep** 🔬 | 请求带 `mode=deep` | 分钟级 | Agent 循环 → LLM synthesis → Critic 校验 → 结构化补全 | 需要更强证据时的深度核查 |
+| **fast** ⚡ | 选择快速核查 / 请求带 `mode=fast` | ~0.2–0.3s | 检索 → 规则引擎判定；按模型配置，有证据的事实声明可由 LLM 复判 | 秒级实时查证 |
+| **deep** 🔬 | 选择深度核查 / 请求带 `mode=deep` | 分钟级 | 检索 → 按配置启用 Agent 综合与 Critic；不可用时走保守回退 | 需要更强证据时的深度核查 |
 
 `mode` 只切换分析深度，检索 provider 始终由 `RETRIEVAL_PROVIDER` 决定，两档共用同一套真实检索层。
 
@@ -275,6 +275,8 @@ cd frontend && npm install && npm run dev
 
 ### 主要接口
 
+首页通过 `POST /api/v1/analysis-runs` 创建任务，按 `after` 游标读取事件。事件流、重连和报告恢复见[可恢复核查任务接口](docs/durable-analysis.md#接口)。
+
 | 接口 | 用途 |
 |---|---|
 | `GET /api/v1/health` | 健康检查 |
@@ -283,8 +285,8 @@ cd frontend && npm install && npm run dev
 | `GET /api/v1/search-sources` | 可用检索源列表（用于前端 toggle） |
 | `GET /api/v1/source-capabilities` | 检索 Provider Doctor 快照（配置、运行时依赖、能力与安全故障原因；不发起网络探测） |
 | `GET /api/v1/agent-trace/{run_id}` | 只读导出 supervisor 的 span trace（`AGENT_TRACE_ENABLED=true` 时可用） |
-| `POST /api/v1/analyze` | 同步分析 |
-| `POST /api/v1/analyze/stream` | 流式分析（NDJSON 事件流） |
+| `POST /api/v1/analyze` | 兼容同步分析 |
+| `POST /api/v1/analyze/stream` | 兼容流式分析（平铺 NDJSON） |
 
 本地可用 Provider Doctor 快速检查当前主检索源、可选来源和本地依赖；它不会发起网络请求：
 

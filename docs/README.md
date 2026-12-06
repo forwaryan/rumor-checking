@@ -8,7 +8,7 @@
 - [Frontend guide](../frontend/README.md): UI development and frontend commands.
 - [Demo guide](../DEMO.md): repeatable demonstration flow.
 
-`AGENTS.md` is the shared coding-agent entry point. Codex discovers it by filename. [Claude Code](https://code.claude.com/docs/en/memory#agents-md) 2.1.277 and newer can load it directly by default when no project `CLAUDE.md` or `CLAUDE.local.md` applies. Use `/memory` in Claude Code to see the files actually loaded.
+`AGENTS.md` is the shared coding-agent entry point. Codex discovers it by filename. By default, [Claude Code](https://code.claude.com/docs/en/memory#agents-md) 2.1.277 and newer can load it directly when no project `CLAUDE.md`, `.claude/CLAUDE.md`, or `CLAUDE.local.md` applies in the working directory or an ancestor. `/memory` lists directly loaded `AGENTS.md` files starting in 2.1.280.
 
 ## Engineering contracts
 

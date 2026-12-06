@@ -6,7 +6,7 @@ These instructions apply repository-wide. A more specific `AGENTS.md` may refine
 
 | Task | Guide and checks |
 | --- | --- |
-| API, analysis runs, or Agent runtime | [Backend guide](backend/README.md), [architecture](docs/current-code-architecture-guide.md), [run verification](docs/durable-analysis.md#验证入口) |
+| API, analysis runs, or Agent runtime | [Durable analysis and run interfaces](docs/durable-analysis.md), [run verification](docs/durable-analysis.md#验证入口), [backend guide](backend/README.md) |
 | UI, streaming, or report rendering | [Frontend guide and checks](frontend/README.md#验证命令), [run interfaces](frontend/README.md#依赖后端接口) |
 | Sources, verdict evidence, or quotations | [Evidence flow and targeted checks](docs/evidence-context.md#从检索候选到报告引文), [execution safety](docs/execution-safety.md) |
 | Shared fields or evaluation | [Public contracts](contracts/README.md), [dataset protocol and commands](docs/dataset-quality.md#命令) |
