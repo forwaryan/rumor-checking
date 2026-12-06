@@ -91,7 +91,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/analyze/stream \
 ## 边界
 
 - URL 输入以公开 HTML 页面为主（不支持登录页、强反爬、PDF、图片正文）；JS 渲染页在 `RENDERED_FETCH_ENABLED=true`（可选，需装 Playwright）时由无头浏览器兜底
-- fast 使用规则路径。deep 可按配置走 Agent 综合和 Critic，降级时仍守住逐条裁决的证据边界。见[两档核查](../README.md#两档核查--秒级-vs-分钟级)。
+- fast 跳过 Agent 综合，进入规则引擎；按模型配置，有证据的事实声明仍可由 LLM 复判。deep 可按配置走 Agent 综合和 Critic，降级时仍守住逐条裁决的证据边界。见[两档核查](../README.md#两档核查--秒级-vs-分钟级)。
 - `Report.provenance.source_type` 当前只输出 `backend_live` 或 `backend_mock`
 - 共享契约以 [../contracts/report.schema.json](../contracts/report.schema.json) 为准
 
