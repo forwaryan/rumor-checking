@@ -215,6 +215,56 @@ def test_synthesis_only_binds_citations_in_its_prompt(monkeypatch, structured_id
     assert [item.url for item in judgment.evidence] == ([shown.url] if has_citation else [])
 
 
+@pytest.mark.parametrize(("mode", "expected_verdict"), [
+    pytest.param("snippet", "supported", id="snippet-supports"),
+    pytest.param("body", "supported", id="body-supports"),
+    pytest.param("index", "insufficient", id="metadata-only-structured"),
+    pytest.param("legacy", "insufficient", id="metadata-only-legacy"),
+    pytest.param("budget", "insufficient", id="budget-removed-snippet"),
+    pytest.param("mixed", "supported", id="valid-citation-plus-index-only"),
+])
+def test_synthesis_citations_require_visible_evidence_text(monkeypatch, mode, expected_verdict):
+    reasoner = _reasoner(agent_synthesis_critic_enabled=False, agent_playbooks_enabled=False)
+    request = AnalyzeRequest(raw_input="桐叶市图书馆周日开放吗？")
+    event = NormalizedEvent(raw_input=request.raw_input, input_type="question_only", summary=request.raw_input)
+    quote = "桐叶市图书馆每周日开放。"
+    target = replace(SearchResult.from_dict(_hits(1)[0]), result_id="target",
+                     title="桐叶市图书馆开放安排", url="https://library.example/notice", snippet="")
+    index_only = replace(target, result_id="index-only", title="桐叶市图书馆服务目录",
+                         url="https://directory.example/listing")
+    bundle = RetrievalBundle(query=request.raw_input, canonical_results=(target, index_only))
+    if mode == "budget":
+        blank_prompt, _ = reasoner._build_synthesis_prompt(request=request, event=event, retrieval_bundle=bundle)
+        monkeypatch.setattr(reasoner, "_context_limit", lambda model: blank_prompt.context_counts["total_estimated"])
+    if mode in {"snippet", "budget", "mixed"}:
+        bundle = replace(bundle, canonical_results=(replace(target, snippet=quote), index_only))
+    bodies = {"target": quote} if mode == "body" else None
+
+    def complete(*, user_prompt, **kwargs):
+        context = _payload(user_prompt)
+        assert {hit["result_id"] for hit in context["retrieval_hits"]} == {"target", "index-only"}
+        assert [hit["snippet"] for hit in context["evidence_summaries"]] == (
+            [quote] if mode in {"snippet", "mixed"} else []
+        )
+        assert [hit["full_text"] for hit in context["fetched_full_text"]] == ([quote] if mode == "body" else [])
+        claim = {"claim": quote, "verdict": "supported", "confidence": "high"}
+        if mode == "legacy":
+            claim["evidence_result_ids"] = ["index-only"]
+        else:
+            cited_ids = ["index-only", "target"] if mode == "mixed" else ["index-only" if mode == "index" else "target"]
+            claim["evidence"] = [{"result_id": rid, "quote": quote, "stance": "supports"} for rid in cited_ids]
+        return json.dumps({"claims": [claim]})
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    result = reasoner._synthesize_claim_batch(request=request, event=event, retrieval_bundle=bundle, fetched_bodies=bodies)
+    assert result is not None
+    _, (judgment,) = result
+    expected_citations = [(target.url, quote)] if expected_verdict == "supported" else []
+    assert (judgment.verdict, [(item.url, item.stance_quote) for item in judgment.evidence]) == (
+        expected_verdict, expected_citations,
+    )
+
+
 def test_synthesis_binds_the_displayed_record_when_candidate_ids_repeat(monkeypatch):
     reasoner = _reasoner(agent_synthesis_critic_enabled=False)
     request, event, bundle = _inputs()
