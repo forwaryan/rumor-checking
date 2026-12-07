@@ -28,9 +28,11 @@ class EvidencePrompt(str):
         return instance
 
 
-_PREFIX = (
+_SYNTHESIS_INSTRUCTIONS = (
     "Produce an evidence-grounded event summary, atomic claims, verdicts, and timeline nodes.\n"
-    "Do not force a single person if the supplied hits only support a broader recent pattern.\n"
+    "Do not force a single person if the supplied hits only support a broader recent pattern."
+)
+_EVIDENCE_INSTRUCTIONS = (
     "Evidence has three levels: retrieval_hits is a navigation index (L0), not proof; "
     "evidence_summaries contains verbatim search snippet excerpts (L1), not verified page text; "
     "fetched_full_text contains verbatim excerpts from pages fetched in this run (L2). "
@@ -47,8 +49,8 @@ _COUNTER_TERMS = re.compile(
 )
 
 
-def _render(context: dict[str, Any]) -> str:
-    return _PREFIX + "<untrusted-input>\n" + json.dumps(
+def _render(context: dict[str, Any], instructions: str) -> str:
+    return f"{instructions}\n{_EVIDENCE_INSTRUCTIONS}<untrusted-input>\n" + json.dumps(
         context, ensure_ascii=False, separators=(",", ":")
     ) + "\n</untrusted-input>"
 
@@ -92,13 +94,13 @@ def select_passages(text: str, query: str, *, width: int = 700, limit: int = 2) 
 def build_evidence_prompt(
     *, context: dict[str, Any], hits: list[dict[str, Any]], fetched_bodies: dict[str, str],
     query: str, system_prompt: str, context_limit: int, output_reserve: int,
-    playbooks: list[dict[str, Any]], layered: bool = True,
+    playbooks: list[dict[str, Any]], layered: bool = True, instructions: str = _SYNTHESIS_INSTRUCTIONS,
 ) -> EvidencePrompt:
     shaped = dict(context)
     shaped.update(retrieval_hits=[], evidence_summaries=[], fetched_full_text=[], checking_playbooks=[])
     counts = {
         "system": estimate_tokens(system_prompt),
-        "user_overhead": estimate_tokens(_render(shaped)) + 16,
+        "user_overhead": estimate_tokens(_render(shaped, instructions)) + 16,
         "evidence_index": 0, "evidence_summaries": 0, "evidence_passages": 0,
         "playbooks": 0, "output_reserve": output_reserve,
         "context_limit": context_limit,
@@ -110,7 +112,7 @@ def build_evidence_prompt(
     def append_if_fits(key: str, item: dict[str, Any], category: str, *, limit: int = context_limit) -> bool:
         nonlocal total
         shaped[key].append(item)
-        proposed = counts["system"] + estimate_tokens(_render(shaped)) + 16 + output_reserve
+        proposed = counts["system"] + estimate_tokens(_render(shaped, instructions)) + 16 + output_reserve
         if proposed > limit:
             shaped[key].pop()
             return False
@@ -176,4 +178,4 @@ def build_evidence_prompt(
         if (item.get("snippet") or item.get("full_text") or "").strip()
     }
     citable_result_ids = tuple(result_id for result_id in visible_result_ids if result_id in text_result_ids)
-    return EvidencePrompt(_render(shaped), counts, visible_result_ids, citable_result_ids)
+    return EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, citable_result_ids)
