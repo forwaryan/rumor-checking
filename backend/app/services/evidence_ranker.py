@@ -50,10 +50,15 @@ def score_result(result: SearchResult, query_text: str, event_title: str = "") -
 
     Returns a float ≥ 0; higher = more relevant.
     """
-    reference = f"{query_text} {event_title}"
-    ref_tokens = Counter(_tokenize_chinese(reference))
-    ref_numbers = _extract_numbers(reference)
+    return _score_result(result, *_reference_features(query_text, event_title))
 
+
+def _reference_features(query_text: str, event_title: str) -> tuple[Counter[str], set[str]]:
+    reference = f"{query_text} {event_title}"
+    return Counter(_tokenize_chinese(reference)), _extract_numbers(reference)
+
+
+def _score_result(result: SearchResult, ref_tokens: Counter[str], ref_numbers: set[str]) -> float:
     hit_text = f"{result.title} {result.snippet}"
     hit_tokens = Counter(_tokenize_chinese(hit_text))
     hit_numbers = _extract_numbers(hit_text)
@@ -89,7 +94,10 @@ def _rank_by_tokens(
     event_title: str,
     limit: int,
 ) -> list[SearchResult]:
-    scored = [(score_result(r, query_text, event_title), r) for r in results]
+    if not results:
+        return []
+    ref_tokens, ref_numbers = _reference_features(query_text, event_title)
+    scored = [(_score_result(result, ref_tokens, ref_numbers), result) for result in results]
     scored.sort(key=lambda x: x[0], reverse=True)
     return [r for _, r in scored[:limit]]
 

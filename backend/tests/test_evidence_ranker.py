@@ -1,6 +1,12 @@
 """Tests for the evidence ranker."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import Mock, call
+
+import pytest
+
+from backend.app.services import embedding_ranker, evidence_ranker
 from backend.app.services.evidence_ranker import rank_results, score_result
 from backend.app.services.retrieval_models import SearchResult
 
@@ -54,3 +60,41 @@ def test_rank_results_respects_limit():
 def test_score_empty_query():
     r = _hit("r1", "test", "content")
     assert score_result(r, "") == 0.0
+
+
+@pytest.mark.parametrize("embedding_ready", [False, True], ids=["lexical", "embedding-fallback"])
+def test_rank_results_parses_reference_once(monkeypatch, embedding_ready):
+    query = "北湾 图书馆 12.5"
+    event_title = "春季 亲子活动"
+    results = [
+        _hit(f"{kind}-{i}", title, snippet)
+        for i in range(10)
+        for kind, title, snippet in (
+            ("other", "城市天气", "今日降雨"),
+            ("different-number", "北湾图书馆", "春季亲子活动 12.7"),
+            ("partial", "北湾简报", "图书馆公告"),
+            ("exact-number", "北湾图书馆", "春季亲子活动 12.5"),
+        )
+    ]
+    monkeypatch.setattr(
+        evidence_ranker, "get_settings", lambda: SimpleNamespace(evidence_rerank_ready=embedding_ready)
+    )
+    embed = Mock(side_effect=RuntimeError("embedding unavailable"))
+    tokenize = Mock(wraps=evidence_ranker._tokenize_chinese)
+    numbers = Mock(wraps=evidence_ranker._extract_numbers)
+    monkeypatch.setattr(embedding_ranker, "rank_by_embedding", embed)
+    monkeypatch.setattr(evidence_ranker, "_tokenize_chinese", tokenize)
+    monkeypatch.setattr(evidence_ranker, "_extract_numbers", numbers)
+
+    ranked = rank_results(results, query_text=query, event_title=event_title, limit=len(results))
+
+    assert [r.result_id for r in ranked] == [
+        f"{kind}-{i}"
+        for kind in ("exact-number", "different-number", "partial", "other")
+        for i in range(10)
+    ]
+    assert embed.call_count == int(embedding_ready)
+    reference = call(f"{query} {event_title}")
+    assert tokenize.call_args_list.count(reference) == 1
+    assert numbers.call_args_list.count(reference) == 1
+    assert tokenize.call_count == numbers.call_count == len(results) + 1
