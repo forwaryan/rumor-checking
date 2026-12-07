@@ -17,11 +17,14 @@ class ContextBudgetExceeded(ValueError):
 class EvidencePrompt(str):
     context_counts: Mapping[str, int]
     visible_result_ids: tuple[str, ...]
+    citable_result_ids: tuple[str, ...]
 
-    def __new__(cls, text: str, counts: dict[str, int], visible_result_ids: tuple[str, ...]) -> EvidencePrompt:
+    def __new__(cls, text: str, counts: dict[str, int], visible_result_ids: tuple[str, ...],
+                citable_result_ids: tuple[str, ...]) -> EvidencePrompt:
         instance = super().__new__(cls, text)
         instance.context_counts = MappingProxyType(dict(counts))
         instance.visible_result_ids = visible_result_ids
+        instance.citable_result_ids = citable_result_ids
         return instance
 
 
@@ -166,4 +169,11 @@ def build_evidence_prompt(
         passages_selected=len(shaped["fetched_full_text"]),
     )
     visible_result_ids = tuple(hit["result_id"] for hit in shaped["retrieval_hits"])
-    return EvidencePrompt(_render(shaped), counts, visible_result_ids)
+    text_result_ids = {
+        item["result_id"]
+        for key in ("evidence_summaries", "fetched_full_text")
+        for item in shaped[key]
+        if (item.get("snippet") or item.get("full_text") or "").strip()
+    }
+    citable_result_ids = tuple(result_id for result_id in visible_result_ids if result_id in text_result_ids)
+    return EvidencePrompt(_render(shaped), counts, visible_result_ids, citable_result_ids)

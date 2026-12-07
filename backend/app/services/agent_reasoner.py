@@ -1471,7 +1471,7 @@ class LlmAgentReasoner:
                     f"{key}={value}" for key, value in prompt.context_counts.items()
                 ]],
             )
-        return prompt, {result_id: ranked_by_id[result_id] for result_id in prompt.visible_result_ids}
+        return prompt, {result_id: ranked_by_id[result_id] for result_id in prompt.citable_result_ids}
 
     def _context_limit(self, model: str) -> int:
         configured = getattr(self.settings, "agent_context_max_tokens", 0)
