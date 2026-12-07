@@ -359,7 +359,8 @@ Rules:
 - Use the same verdict decision procedure as synthesis: evidence must directly
   affirm/contradict the claim for supported/refuted. Without clear grounding, stay insufficient.
 - Prefer the structured evidence array over evidence_result_ids. If you supply both, the array takes precedence.
-- evidence result_ids must come from the supplied retrieval hits. Do not invent ids.
+- Cite only result_ids with a non-empty supplied evidence_summaries or fetched_full_text excerpt.
+  Titles, URLs, and other retrieval_hits metadata are for navigation only.
 - Output a single raw JSON object ONLY: no markdown, no ```json code fences, no prose before or after. Escape every double-quote that appears inside a string value as \\".
 """.strip()
 
@@ -1813,19 +1814,37 @@ class LlmAgentReasoner:
         if not downgraded:
             return claim_results
 
-        visible_results = retrieval_bundle.canonical_results[:8]
-        result_map = {result.result_id: result for result in visible_results}
-        hits_context = [self._serialize_result(result) for result in visible_results]
-        claims_block = json.dumps(
-            [{"index": i, "claim": cr.claim} for i, cr in downgraded],
-            ensure_ascii=False, indent=2,
+        # Keep the first eight candidates in their existing order. Repeated IDs
+        # resolve to the first record sent to the prompt builder.
+        candidates: dict[str, SearchResult] = {}
+        for result in retrieval_bundle.canonical_results[:8]:
+            candidates.setdefault(result.result_id, result)
+
+        model = self._fast_model() if len(downgraded) == 1 else self._reasoning_model()
+        output_reserve = (
+            self.settings.llm_reasoning_max_tokens if self.settings.is_reasoning_model(model)
+            else self.settings.llm_max_tokens
         )
-        user_prompt = (
-            "Re-judge ONLY the following claims that the critic flagged as lacking grounding.\n"
-            "Use the evidence supplied below.\n\n"
-            f"Flagged claims:\n{claims_block}\n\n"
-            f"Supplied evidence:\n{json.dumps(hits_context, ensure_ascii=False, indent=2)}"
-        )
+        try:
+            user_prompt = build_evidence_prompt(
+                context={"flagged_claims": [{"index": i, "claim": cr.claim} for i, cr in downgraded]},
+                hits=[self._serialize_result(result) for result in candidates.values()],
+                fetched_bodies=fetched_bodies or {},
+                query="\n".join(cr.claim for _, cr in downgraded),
+                system_prompt=CRITIC_REFINE_SYSTEM_PROMPT,
+                context_limit=self._context_limit(model),
+                output_reserve=output_reserve,
+                playbooks=[],
+                layered=self.settings.agent_layered_context_enabled,
+                instructions="Re-judge only the flagged_claims using the evidence supplied below.",
+            )
+        except ContextBudgetExceeded:
+            emit_log(
+                stage_key="agent_synthesis", level="warning", title="复判上下文预算不足",
+                summary="完整声明与固定提示超出上下文预算，保留 Critic 下调后的判定。", details=[],
+            )
+            return claim_results
+        result_map = {result_id: candidates[result_id] for result_id in user_prompt.citable_result_ids}
 
         content = self._request_completion(
             stage_key="agent_synthesis",
@@ -1833,10 +1852,7 @@ class LlmAgentReasoner:
             system_prompt=CRITIC_REFINE_SYSTEM_PROMPT,
             user_prompt=user_prompt,
             is_valid=schema_validator(RefineResponseSchema),
-            # Only one claim to re-judge → the heavy reasoning model is overkill.
-            # Route to the fast model when configured; falls back to the reasoning
-            # default when LLM_FAST_MODEL is unset, so this is a no-op unless opt-in.
-            model=self._fast_model() if len(downgraded) <= 1 else None,
+            model=model,
         )
         payload = self._extract_json_payload(content)
         if payload is None:

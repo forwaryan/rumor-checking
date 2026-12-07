@@ -53,6 +53,10 @@ def _bundle(*results: SearchResult) -> RetrievalBundle:
     )
 
 
+def _refine_context(prompt):
+    return json.loads(prompt.split("<untrusted-input>\n", 1)[1].rsplit("\n</untrusted-input>", 1)[0])
+
+
 # --- _refine_after_critic tests ---
 
 
@@ -121,8 +125,7 @@ def test_refinement_only_binds_citations_in_its_prompt(monkeypatch, structured, 
     )
 
     def complete(*, user_prompt, **kwargs):
-        evidence_block = user_prompt.rsplit("\n\n", 1)[1]
-        hits = json.loads(evidence_block.split("\n", 1)[1])
+        hits = _refine_context(user_prompt)["retrieval_hits"]
         assert [hit["result_id"] for hit in hits] == [item.result_id for item in results[:8]]
         return json.dumps({"refined_claims": [
             {"index": 0, "verdict": "supported", "confidence": "high", **citations},
@@ -137,6 +140,79 @@ def test_refinement_only_binds_citations_in_its_prompt(monkeypatch, structured, 
         assert [item.url for item in revised[0].evidence] == [results[7].url]
     else:
         assert revised == claims
+
+
+@pytest.mark.parametrize("layer", ["evidence_summaries", "fetched_full_text"])
+@pytest.mark.parametrize("structured", [True, False])
+@pytest.mark.parametrize("trimmed", [False, True])
+def test_refinement_binds_only_visible_text_after_budgeting(monkeypatch, layer, structured, trimmed):
+    reasoner = _reasoner()
+    text = "桐叶市图书馆每周日开放。"
+    claims = [_claim(text, "insufficient", confidence="low", evidence=[_ev()])]
+    directory = _search_result("directory", title="图书馆服务目录", snippet=" \t\n")
+    notice = _search_result("notice", title="图书馆公告", snippet="")
+    visible_prompts = []
+
+    def complete(*, user_prompt, **kwargs):
+        visible_prompts.append(user_prompt)
+        citations = (
+            {"evidence": [
+                {"result_id": result_id, "stance": "supports", "quote": text}
+                for result_id in ("directory", "notice")
+            ], "evidence_result_ids": ["directory"]}
+            if structured else {"evidence_result_ids": ["directory", "notice"]}
+        )
+        return json.dumps({"refined_claims": [
+            {"index": 0, "verdict": "supported", "confidence": "high", **citations},
+        ]})
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    if trimmed:
+        reasoner._refine_after_critic(
+            claims, downgraded_indices={0}, retrieval_bundle=_bundle(directory, notice), fetched_bodies=None,
+        )
+        reasoner.settings = replace(
+            reasoner.settings, agent_context_max_tokens=visible_prompts.pop().context_counts["total_estimated"],
+        )
+    results = _bundle(directory, replace(notice, snippet=text) if layer == "evidence_summaries" else notice)
+    bodies = {"notice": text, "directory": " \t\n"} if layer == "fetched_full_text" else None
+
+    revised = reasoner._refine_after_critic(
+        claims, downgraded_indices={0}, retrieval_bundle=results, fetched_bodies=bodies,
+    )
+
+    context = _refine_context(visible_prompts.pop())
+    assert [hit["result_id"] for hit in context["retrieval_hits"]] == ["directory", "notice"]
+    assert context[layer] == ([] if trimmed else [{
+        "result_id": "notice", "start": 0, "end": len(text),
+        ("snippet" if layer == "evidence_summaries" else "full_text"): text,
+    }])
+    if trimmed:
+        assert revised == claims
+    else:
+        assert revised[0].verdict == "supported"
+        assert [item.url for item in revised[0].evidence] == [notice.url]
+        assert revised[0].evidence[0].stance_quote == (text if structured else None)
+
+
+def test_refinement_does_not_bind_text_from_a_duplicate_candidate(monkeypatch):
+    reasoner = _reasoner()
+    first = _search_result("shared", title="目录", snippet="")
+    duplicate = replace(first, url="https://example.com/notice", title="通知", snippet="周日开放。")
+    claims = [_claim("周日开放。", "insufficient")]
+
+    def complete(*, user_prompt, **kwargs):
+        context = _refine_context(user_prompt)
+        assert [hit["url"] for hit in context["retrieval_hits"]] == [first.url]
+        assert context["evidence_summaries"] == []
+        return json.dumps({"refined_claims": [
+            {"index": 0, "verdict": "supported", "confidence": "high", "evidence_result_ids": ["shared"]},
+        ]})
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    assert reasoner._refine_after_critic(
+        claims, downgraded_indices={0}, retrieval_bundle=_bundle(first, duplicate), fetched_bodies=None,
+    ) == claims
 
 
 def test_refine_degrades_on_unparseable_response(monkeypatch):

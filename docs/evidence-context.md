@@ -5,7 +5,7 @@
 | 环节 | 应守住的边界 | 离线验证 |
 | --- | --- | --- |
 | 来源与检索 | Provider Doctor 检查配置和本地依赖。能归到同一出处的转载只算一个独立来源。来源等级和排序影响候选，逐声明判定仍需要与主体、时间和范围相符的证据。 | [来源注册表](../backend/tests/test_source_registry.py)、[Provider Doctor](../backend/tests/test_source_doctor.py)、[检索去重](../backend/tests/test_retrieval_identity.py)、[报告来源](../backend/tests/test_report_sources.py) |
-| 深度综合与复判 | 结构化 `evidence` 和兼容的 `evidence_result_ids` 都按当次提示解析。综合只接受带有非空 L1 摘要或 L2 正文片段的来源，L0 来源索引用于导航。重复编号绑定提示中的首个排序结果。批次各自解析，Critic 降级后的局部复判只可引用其提示中的前八条候选。 | [提示裁剪、重复编号及重试](../backend/tests/test_evidence_context.py)、[批次隔离](../backend/tests/test_synthesis_batches.py)、[局部复判](../backend/tests/test_enrichment_and_refine.py) |
+| 深度综合与复判 | 结构化 `evidence` 和兼容的 `evidence_result_ids` 都按当次提示解析。综合和 Critic 降级后的局部复判只接受预算裁剪后仍有非空 L1 摘要或 L2 正文片段的来源，L0 来源索引用于导航。综合按各批次的排序取候选，局部复判只检查本批候选的前八条，两者都以各自顺序绑定重复编号中的首条记录。 | [提示裁剪、重复编号及重试](../backend/tests/test_evidence_context.py)、[批次隔离](../backend/tests/test_synthesis_batches.py)、[局部复判](../backend/tests/test_enrichment_and_refine.py)、[报告回放](../backend/tests/test_agent_replay.py) |
 | 裁决与报告 | 逐声明证据需要实际引用。规则路径保留 `retrieval_hits` 供人工查阅，禁止仅凭来源等级把候选回填为核查点证据。缺少充分证据时保留「证据不足」。 | [裁决证据约束](../backend/tests/test_agent_grounded_verdict.py)、[规则回退](../backend/tests/test_rule_fallback_evidence_backfill.py) |
 | 原文与展示 | 引用编号先绑定来源。引文的精确定位另由留存原文验证，并区分网页正文和搜索摘要。前端复核偏移和文字再高亮，兼容缺少快照的旧报告。 | [后端快照](../backend/tests/test_evidence_snapshots.py)、[前端显示](../frontend/lib/__tests__/evidence-snapshot.test.ts) |
 

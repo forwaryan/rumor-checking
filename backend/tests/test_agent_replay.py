@@ -49,6 +49,47 @@ def test_deep_replay_runs_real_tools_and_is_deterministic():
     assert "user_prompt" not in serialized
 
 
+@pytest.mark.parametrize("structured", [True, False])
+def test_deep_replay_rejects_a_directory_citation_after_critic_downgrade(structured):
+    fixture = load_fixture(FIXTURES / "02_missing_price.json")
+    directory = "museum_directory"
+    fixture["sources"].append({
+        "result_id": directory,
+        "title": "青岚市博物馆周三免费开放与门票价格索引",
+        "url": "https://directory.example.org/museum/opening-information.html",
+        "source_name": "青岚城市服务",
+        "published_at": "2026-09-01T10:00:00+08:00",
+        "snippet": "",
+        "source_tier": "A",
+        "source_category": "mainstream_media",
+        "independence_key": "directory.example.org",
+    })
+    for retrieval in fixture["retrieval"]:
+        if retrieval["stage"] == "retrieval_initial":
+            retrieval["source_ids"].append(directory)
+
+    directory_id = f"q0-{directory}"
+    citations = (
+        {"evidence": [{"result_id": directory_id, "stance": "supports", "quote": "周三免费开放"}]}
+        if structured else {"evidence_result_ids": [directory_id]}
+    )
+    fixture["completions"][4]["response"]["refined_claims"] = [
+        {"index": 0, "verdict": "supported", "confidence": "high", **citations},
+    ]
+
+    result = replay_case(fixture)
+
+    first_pass, critic, refine = result["model_calls"][2:5]
+    assert first_pass["output_evidence_ids"] == ["q0-museum_hours"]
+    assert critic["template"] == "SYNTHESIS_CRITIC_SYSTEM_PROMPT"
+    assert refine["template"] == "CRITIC_REFINE_SYSTEM_PROMPT"
+    assert directory_id in refine["input_evidence_ids"]
+    assert refine["output_evidence_ids"] == [directory_id]
+    assert result["claims"][0]["verdict"] == "insufficient"
+    assert result["output_evidence_ids"] == ["museum_hours"]
+    assert result["passed"], result["failures"]
+
+
 def test_replay_verdict_date_and_fingerprints_do_not_follow_wall_clock(monkeypatch):
     fixture = load_fixture(FIXTURES / "03_model_timeout.json")
     baseline = replay_case(fixture)
