@@ -174,8 +174,9 @@ def test_refinement_binds_only_visible_text_after_budgeting(monkeypatch, layer, 
         reasoner.settings = replace(
             reasoner.settings, agent_context_max_tokens=visible_prompts.pop().context_counts["total_estimated"],
         )
-    results = _bundle(directory, replace(notice, snippet=text) if layer == "evidence_summaries" else notice)
-    bodies = {"notice": text, "directory": " \t\n"} if layer == "fetched_full_text" else None
+    evidence_text = text + "详细公开说明。" * 90 if trimmed else text
+    results = _bundle(directory, replace(notice, snippet=evidence_text) if layer == "evidence_summaries" else notice)
+    bodies = {"notice": evidence_text, "directory": " \t\n"} if layer == "fetched_full_text" else None
 
     revised = reasoner._refine_after_critic(
         claims, downgraded_indices={0}, retrieval_bundle=results, fetched_bodies=bodies,

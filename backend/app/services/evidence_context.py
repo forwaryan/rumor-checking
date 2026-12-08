@@ -109,10 +109,13 @@ def build_evidence_prompt(
     if total > context_limit:
         raise ContextBudgetExceeded("Original input and fixed prompt exceed the context budget")
 
+    def estimate_context() -> int:
+        return counts["system"] + estimate_tokens(_render(shaped, instructions)) + 16 + output_reserve
+
     def append_if_fits(key: str, item: dict[str, Any], category: str, *, limit: int = context_limit) -> bool:
         nonlocal total
         shaped[key].append(item)
-        proposed = counts["system"] + estimate_tokens(_render(shaped, instructions)) + 16 + output_reserve
+        proposed = estimate_context()
         if proposed > limit:
             shaped[key].pop()
             return False
@@ -137,14 +140,17 @@ def build_evidence_prompt(
 
     has_bodies = any(fetched_bodies.get(hit["result_id"], "") for hit in selected_hits)
     summary_limit = total + (context_limit - total) // 2 if has_bodies else context_limit
+    deferred_summaries = []
     for hit in selected_hits:
         snippet = str(hit.get("snippet") or "")
         passages = select_passages(snippet, query, width=400 if layered else 200, limit=1)
         for passage in passages:
-            append_if_fits("evidence_summaries", {
+            summary = {
                 "result_id": hit["result_id"], "snippet": passage["full_text"],
                 "start": passage["start"], "end": passage["end"],
-            }, "evidence_summaries", limit=summary_limit)
+            }
+            if not append_if_fits("evidence_summaries", summary, "evidence_summaries", limit=summary_limit):
+                deferred_summaries.append(summary)
 
     candidates = []
     terms = _query_terms(query)
@@ -160,13 +166,48 @@ def build_evidence_prompt(
                 passage_index, -_passage_score(passage["full_text"], terms), rank,
                 {"result_id": hit["result_id"], **passage},
             ))
-    for _, _, _, passage in sorted(candidates, key=lambda item: item[:3]):
-        append_if_fits("fetched_full_text", passage, "evidence_passages")
+    deferred_passages = []
+    for passage_index, _, _, passage in sorted(candidates, key=lambda item: item[:3]):
+        if not append_if_fits("fetched_full_text", passage, "evidence_passages") and passage_index == 0:
+            deferred_passages.append(passage)
 
+    if deferred_passages or deferred_summaries:
+        # Keep existing excerpts, attribution, and the original total estimate.
+        # Only replace index entries for sources that have no available text.
+        navigation_ids = {
+            hit["result_id"] for hit in selected_hits
+            if not str(hit.get("snippet") or "").strip()
+            and not str(fetched_bodies.get(hit["result_id"]) or "").strip()
+        }
+        for key, category, deferred in (
+            ("fetched_full_text", "evidence_passages", deferred_passages),
+            ("evidence_summaries", "evidence_summaries", deferred_summaries),
+        ):
+            for excerpt in deferred:
+                if not navigation_ids:
+                    break
+                original_index = shaped["retrieval_hits"]
+                original_total = total
+                shaped["retrieval_hits"] = original_index.copy()
+                for position in range(len(original_index) - 1, -1, -1):
+                    if original_index[position]["result_id"] not in navigation_ids:
+                        continue
+                    shaped["retrieval_hits"].pop(position)
+                    total = estimate_context()
+                    index_savings = original_total - total
+                    if append_if_fits(key, excerpt, category, limit=original_total):
+                        counts["evidence_index"] -= index_savings
+                        navigation_ids.intersection_update(hit["result_id"] for hit in shaped["retrieval_hits"])
+                        break
+                else:
+                    shaped["retrieval_hits"] = original_index
+                    total = original_total
+
+    index_count = len(shaped["retrieval_hits"])
     counts.update(
         total_estimated=total,
-        evidence_selected=len(selected_hits),
-        evidence_omitted=len(seen_ids) - len(selected_hits),
+        evidence_selected=index_count,
+        evidence_omitted=len(seen_ids) - index_count,
         summaries_selected=len(shaped["evidence_summaries"]),
         passages_selected=len(shaped["fetched_full_text"]),
     )

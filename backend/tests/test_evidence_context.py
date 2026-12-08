@@ -105,6 +105,30 @@ def test_exact_fixed_prompt_boundary_and_oversized_original_input():
         _build(context={"raw_input": "原始问题必须保留" * 20000})
 
 
+@pytest.mark.parametrize("layer", ["evidence_summaries", "fetched_full_text"])
+def test_tight_budget_recovers_text_from_indexed_source(layer):
+    hits = _hits(4)
+    for hit in hits:
+        hit["snippet"] = ""
+    limit = _build(hits=hits).context_counts["total_estimated"]
+    quote = "官方澄清：桐叶市图书馆本周日暂停开放。"
+    bodies = {}
+    if layer == "evidence_summaries":
+        hits[0]["snippet"] = quote
+    else:
+        bodies["result-0"] = quote
+
+    prompt = _build(hits=hits, fetched_bodies=bodies, context_limit=limit)
+    shaped = _payload(prompt)
+    text_key = "snippet" if layer == "evidence_summaries" else "full_text"
+    assert shaped[layer] == [{"result_id": "result-0", "start": 0, "end": len(quote), text_key: quote}]
+    assert prompt.visible_result_ids == ("result-0", "result-1", "result-2")
+    assert prompt.citable_result_ids == ("result-0",)
+    assert shaped["retrieval_hits"][0]["url"] == hits[0]["url"]
+    assert prompt.context_counts["total_estimated"] == estimate_tokens("system policy") + estimate_tokens(prompt) + 16 + 4096
+    assert prompt.context_counts["total_estimated"] <= limit
+
+
 def test_oversized_metadata_is_omitted_without_forced_minimum_or_orphan_body():
     hits = _hits(1)
     hits[0]["url"] += "x" * 100000
@@ -237,7 +261,8 @@ def test_synthesis_citations_require_visible_evidence_text(monkeypatch, mode, ex
         blank_prompt, _ = reasoner._build_synthesis_prompt(request=request, event=event, retrieval_bundle=bundle)
         monkeypatch.setattr(reasoner, "_context_limit", lambda model: blank_prompt.context_counts["total_estimated"])
     if mode in {"snippet", "budget", "mixed"}:
-        bundle = replace(bundle, canonical_results=(replace(target, snippet=quote), index_only))
+        snippet = quote + "详细公开说明。" * 90 if mode == "budget" else quote
+        bundle = replace(bundle, canonical_results=(replace(target, snippet=snippet), index_only))
     bodies = {"target": quote} if mode == "body" else None
 
     def complete(*, user_prompt, **kwargs):
