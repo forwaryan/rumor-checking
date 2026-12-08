@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
+from typing import get_args
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -20,7 +21,7 @@ import httpx
 
 from backend.app.agent_tools.base import HookRegistry
 from backend.app.core import config
-from backend.app.models.schemas import AnalyzeRequest, EvidenceItem, EvidenceSnapshot, Report
+from backend.app.models.schemas import AnalyzeRequest, EvidenceItem, EvidenceSnapshot, EvidenceStance, Report
 from backend.app.services import agent_reasoner, llm_verdict, model_health, page_fetcher, verdict_engine
 from backend.app.services.analyze_pipeline import AnalyzePipeline
 from backend.app.services.progress import get_retrieval_stage_key, reset_progress_callback, set_progress_callback
@@ -82,8 +83,15 @@ def _validate_citation_groups(fixture: dict) -> None:
                 raise _FixtureValidationError("invalid_citation_group", "Citation group must contain at least one citation")
             seen = set()
             for citation in group:
-                if not isinstance(citation, dict) or citation.keys() != {"source_id", "quote"}:
-                    raise _FixtureValidationError("invalid_citation_fields", "Citation must specify source_id and quote")
+                if (
+                    not isinstance(citation, dict)
+                    or not {"source_id", "quote"} <= citation.keys() <= {"source_id", "quote", "stance"}
+                ):
+                    raise _FixtureValidationError(
+                        "invalid_citation_fields", "Citation must specify source_id and quote, with optional stance",
+                    )
+                if "stance" in citation and citation["stance"] not in get_args(EvidenceStance):
+                    raise _FixtureValidationError("invalid_citation_stance", "Citation has an invalid stance")
                 source_id, quote = citation["source_id"], citation["quote"]
                 if not isinstance(source_id, str) or source_id not in sources:
                     raise _FixtureValidationError("unknown_citation_source", "Citation must reference a recorded source ID")
@@ -296,10 +304,15 @@ def _citation_failures(fixture: dict, report: Report | None, returned_ids: set[s
                     reason = "citation_provider_not_returned"
                 elif not cited:
                     reason = "citation_not_linked_to_claim"
-                elif not any(_matches_quote(item, quote, snapshots) for item in cited):
-                    reason = "citation_quote_or_anchor_mismatch"
                 else:
-                    continue
+                    anchored = [item for item in cited if _matches_quote(item, quote, snapshots)]
+                    stance = citation.get("stance")
+                    if not anchored:
+                        reason = "citation_quote_or_anchor_mismatch"
+                    elif stance is not None and all(item.stance != stance for item in anchored):
+                        reason = "citation_stance_mismatch"
+                    else:
+                        continue
                 group_failures.append(f"{reason}:{claim_hash}:{group_number}:{source_id}:{fingerprint(quote)}")
             if not group_failures:
                 break
