@@ -738,7 +738,8 @@ class LlmAgentReasoner:
         claim_results, critic_downgraded_indices = self._critique_claim_results(claim_results)
 
         # Critic-triggered refinement: if the critic downgraded any claims, give
-        # them one chance to re-verdict against a bounded set of existing hits.
+        # them one chance to re-verdict against the first eight hits. This closes
+        # the gap where the agent path had no recovery after a critic downgrade.
         claim_results = self._refine_after_critic(
             claim_results,
             downgraded_indices=critic_downgraded_indices,
@@ -1800,8 +1801,9 @@ class LlmAgentReasoner:
         retrieval_bundle: RetrievalBundle,
         fetched_bodies: dict[str, str] | None,
     ) -> list[ClaimResult]:
-        """Re-judge downgraded claims using the first eight hits and any admitted extra body.
+        """Re-judge claims that the critic downgraded against the first eight hits.
 
+        Each downgraded claim gets one chance to find grounding among those hits.
         Returns input unchanged when nothing was downgraded or the LLM call fails."""
         if not self.enabled:
             return claim_results
@@ -1818,15 +1820,6 @@ class LlmAgentReasoner:
         for result in retrieval_bundle.canonical_results[:8]:
             candidates.setdefault(result.result_id, result)
 
-        bodies = fetched_bodies or {}
-        extra = None
-        if bodies:
-            for result in retrieval_bundle.canonical_results[8:]:
-                body = bodies.get(result.result_id)
-                if result.result_id not in candidates and isinstance(body, str) and body.strip():
-                    extra = result
-                    break
-
         model = self._fast_model() if len(downgraded) == 1 else self._reasoning_model()
         output_reserve = (
             self.settings.llm_reasoning_max_tokens if self.settings.is_reasoning_model(model)
@@ -1836,8 +1829,7 @@ class LlmAgentReasoner:
             user_prompt = build_evidence_prompt(
                 context={"flagged_claims": [{"index": i, "claim": cr.claim} for i, cr in downgraded]},
                 hits=[self._serialize_result(result) for result in candidates.values()],
-                fetched_bodies=bodies,
-                extra_body_hit=self._serialize_result(extra) if extra is not None else None,
+                fetched_bodies=fetched_bodies or {},
                 query="\n".join(cr.claim for _, cr in downgraded),
                 system_prompt=CRITIC_REFINE_SYSTEM_PROMPT,
                 context_limit=self._context_limit(model),
@@ -1852,8 +1844,6 @@ class LlmAgentReasoner:
                 summary="完整声明与固定提示超出上下文预算，保留 Critic 下调后的判定。", details=[],
             )
             return claim_results
-        if extra is not None:
-            candidates[extra.result_id] = extra
         result_map = {result_id: candidates[result_id] for result_id in user_prompt.citable_result_ids}
 
         content = self._request_completion(
