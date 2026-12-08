@@ -22,7 +22,7 @@
     "required_actions": ["normalize", "search_news", "resolve_question", "follow_up_retrieval", "synthesize", "finalize_report"],
     "citation_groups": {
       "青岚市博物馆自2026年9月2日起恢复开放。": [
-        [{"source_id": "museum_notice", "quote": "博物馆自2026年9月2日起恢复开放。"}]
+        [{"source_id": "museum_notice", "quote": "博物馆自2026年9月2日起恢复开放。", "stance": "supports"}]
       ]
     }
   }

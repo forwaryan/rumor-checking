@@ -30,7 +30,9 @@ def test_deep_replay_runs_real_tools_and_is_deterministic():
     first = replay_directory(FIXTURES)
     assert first["passed"], [(case["case_id"], case["failures"]) for case in first["cases"]]
     assert first == replay_directory(FIXTURES)
-    supported, missing_price, timeout = first["cases"]
+    supported, missing_price, timeout, refuted, conflicting = first["cases"]
+    assert refuted["claims"][0]["verdict"] == "refuted"
+    assert conflicting["claims"][0]["verdict"] == "conflicting"
     assert supported["claims"][0]["verdict"] == "supported"
     assert "SYNTHESIS_CRITIC_SYSTEM_PROMPT" in [call["template"] for call in supported["model_calls"]]
     assert missing_price["claims"][0]["evidence_gaps"] == ["price"]
@@ -152,6 +154,64 @@ def test_replay_requires_one_complete_alternative_group(cited, missing):
         f"citation_quote_or_anchor_mismatch:{fingerprint(claim['claim'])}:{group}:museum_notice:{fingerprint(quotes[index])}"
         for group, index in missing
     ]
+
+
+@pytest.mark.parametrize(("filename", "index", "wrong_stance"), [
+    ("01_supported.json", 0, "refutes"),
+    ("04_refuted.json", 0, "supports"),
+    ("05_conflicting.json", 1, "supports"),
+])
+def test_cli_rejects_reversed_stance_with_unchanged_verdict_and_quote(
+    tmp_path, monkeypatch, capsys, filename, index, wrong_stance,
+):
+    fixture = json.loads((FIXTURES / filename).read_text(encoding="utf-8"))
+    claim, = fixture["completions"][1]["response"]["claims"]
+    claim["evidence"][index]["stance"] = wrong_stance
+    citation = fixture["expected"]["citation_groups"][claim["claim"]][0][index]
+    path = tmp_path / filename
+    monkeypatch.setattr(sys, "argv", ["replay_agent", "--dir", str(tmp_path), "--json"])
+
+    path.write_text(json.dumps(fixture), encoding="utf-8")
+    assert main() == 1
+    result, = json.loads(capsys.readouterr().out)["cases"]
+    assert result["claims"][0]["verdict"] == claim["verdict"]
+    assert result["failures"] == [
+        f"citation_stance_mismatch:{fingerprint(claim['claim'])}:1:{citation['source_id']}:{fingerprint(citation['quote'])}"
+    ]
+
+    # The same recording still passes when a legacy gold citation has no stance assertion.
+    del citation["stance"]
+    path.write_text(json.dumps(fixture), encoding="utf-8")
+    assert main() == 0
+    legacy, = json.loads(capsys.readouterr().out)["cases"]
+    assert legacy["failures"] == []
+    assert legacy["claims"] == result["claims"]
+    assert legacy["output_evidence_ids"] == result["output_evidence_ids"]
+
+
+@pytest.mark.parametrize(("filename", "wrong_verdict"), [
+    ("01_supported.json", "refuted"),
+    ("04_refuted.json", "supported"),
+    ("04_refuted.json", "insufficient"),
+    ("05_conflicting.json", "insufficient"),
+])
+def test_replay_rejects_wrong_verdict_even_with_correct_citations(monkeypatch, filename, wrong_verdict):
+    fixture = load_fixture(FIXTURES / filename)
+    analyze = AnalyzePipeline.analyze
+
+    def change_report_verdict(self, request):
+        report = analyze(self, request)
+        claim, = report.claim_results
+        claim.verdict = wrong_verdict
+        return report
+
+    monkeypatch.setattr(AnalyzePipeline, "analyze", change_report_verdict)
+    result = replay_case(fixture)
+
+    assert not result["passed"]
+    assert result["claims"][0]["verdict"] == wrong_verdict
+    claim, = fixture["expected"]["claims"]
+    assert result["failures"] == [f"verdict_mismatch:{fingerprint(claim)}"]
 
 
 def test_replay_rejects_a_wrong_quote_from_the_right_url():
@@ -280,6 +340,8 @@ def test_fixture_requires_synthetic_declaration_and_directory_is_not_empty(tmp_p
     ([[{"source_id": "museum_notice"}]], "must specify source_id and quote"),
     ([[{"source_id": "unknown_id", "quote": "维护工作已经完成"}]], "must reference a recorded source ID"),
     ([[{"source_id": "museum_notice", "quote": " "}]], "must be nonempty text"),
+    ([[{"source_id": "museum_notice", "quote": "维护工作已经完成", "stance": "supported"}]], "invalid stance"),
+    ([[{"source_id": "museum_notice", "quote": "维护工作已经完成", "stance": None}]], "invalid stance"),
     ([[{"source_id": "museum_notice", "quote": "未经录制的片段"}]], "must occur verbatim"),
     ([[{"source_id": "museum_notice", "quote": "维护工作已经完成"}] * 2], "Duplicate citation"),
 ])
