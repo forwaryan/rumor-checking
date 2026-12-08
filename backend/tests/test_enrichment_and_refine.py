@@ -93,6 +93,36 @@ def test_refine_upgrades_critic_downgraded_claim(monkeypatch):
     assert "1栋" in (out[0].notes or "")
 
 
+@pytest.mark.parametrize("visible_quote", [None, "原公告停航。", "新公告停航。"])
+def test_refine_rechecks_replacement_quotes_without_discarding_other_claims(monkeypatch, visible_quote):
+    reasoner = _reasoner()
+    source = _search_result("window", snippet="渡口公告。")
+    original = "原公告停航。"
+    cited = source.to_evidence(relevance_reason="r").model_copy(update={"stance": "refutes", "stance_quote": original})
+    claims = [_claim("第一条渡口声明。", "insufficient", evidence=[cited]),
+              _claim("另一条渡口声明。", "refuted", evidence=[cited])]
+    old_keys = [(claim.claim, source.url, original, "refutes") for claim in claims]
+    grounded_quotes = set(old_keys)
+    submitted = visible_quote or original
+    reply = {"refined_claims": [{"index": 0, "verdict": "refuted", "confidence": "high", "evidence": [
+        {"result_id": source.result_id, "stance": "refutes", "quote": submitted},
+    ]}]}
+    monkeypatch.setattr(reasoner, "_request_completion", lambda **kwargs: json.dumps(reply))
+
+    refined = reasoner._refine_after_critic(
+        claims, downgraded_indices={0}, retrieval_bundle=_bundle(source),
+        fetched_bodies={source.result_id: visible_quote or "仅有开放时间。"}, grounded_quotes=grounded_quotes,
+    )
+
+    assert refined[0].verdict == "refuted"
+    assert refined[0].evidence[0].stance_quote == submitted
+    assert refined[1] is claims[1]
+    expected = {old_keys[1]}
+    if visible_quote:
+        expected.add((claims[0].claim, source.url, visible_quote, "refutes"))
+    assert grounded_quotes == expected
+
+
 def test_refine_rejects_verdict_without_evidence(monkeypatch):
     r = _reasoner()
     claims = [

@@ -1998,7 +1998,7 @@ class LlmAgentReasoner:
         valid_indices = {i for i, _ in downgraded}
         revised = list(claim_results)
         refined_count = 0
-        newly_cited = []
+        replaced_indices: set[int] = set()
         for item in refined_list:
             if not isinstance(item, dict):
                 continue
@@ -2026,10 +2026,14 @@ class LlmAgentReasoner:
                 }
             )
             if selected_evidence:
-                newly_cited.append(revised[idx])
+                replaced_indices.add(idx)
             refined_count += 1
 
-        if grounded_quotes is not None:
+        newly_cited = [revised[idx] for idx in sorted(replaced_indices)]
+        if grounded_quotes is not None and newly_cited:
+            # A replacement citation must be verified against the refinement prompt.
+            replaced_claims = {claim.claim for claim in newly_cited}
+            grounded_quotes.difference_update({entry for entry in grounded_quotes if entry[0] in replaced_claims})
             grounded_quotes.update(self._match_packed_quotes(newly_cited, user_prompt, result_map))
         if summary_records is not None:
             summary_records.update(self._record_packed_summaries(newly_cited, user_prompt, result_map))
