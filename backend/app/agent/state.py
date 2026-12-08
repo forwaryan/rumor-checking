@@ -11,6 +11,7 @@ from backend.app.models.schemas import (
     Report,
 )
 from backend.app.services.claim_extractor import ClaimExtraction
+from backend.app.services.evidence_context import GroundedQuote, PackedSummaries
 from backend.app.services.question_resolver import QuestionResolution
 from backend.app.services.retrieval_models import RetrievalBundle
 from backend.app.services.timeline_builder import TimelineBuild
@@ -91,6 +92,8 @@ class AgentState:
     provider_claims: list[ClaimItem] | None = None
     claim_extraction: ClaimExtraction | None = None
     verdict: VerdictEvaluation | None = None
+    grounded_quotes: frozenset[GroundedQuote] = frozenset()
+    packed_summaries: PackedSummaries = ()
     timeline: TimelineBuild | None = None
     # LLM-produced mutually-exclusive whole-message scenarios. When synthesis
     # succeeds these override the rule-based possibilities in the final report;

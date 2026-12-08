@@ -6,6 +6,7 @@ import { SectionHeader } from "@/components/section-header";
 
 interface TimelineSectionProps {
   timeline: TimelineNode[];
+  omission?: string;
   isOpen: boolean;
   onToggle: () => void;
 }
@@ -25,8 +26,10 @@ const timelinePlaceholderUrls = new Set([
   "https://example.org/demo/missing-node",
 ]);
 
-export function TimelineSection({ timeline, isOpen, onToggle }: TimelineSectionProps) {
-  if (timeline.length === 0) return null;
+export function TimelineSection({ timeline, omission, isOpen, onToggle }: TimelineSectionProps) {
+  if (timeline.length === 0) {
+    return omission ? <div className="section-card"><p className="section-card__body">{omission}</p></div> : null;
+  }
   return (
     <div className="section-card">
       <SectionHeader title="传播时间线" count={timeline.length} id="timeline-section" isOpen={isOpen} onToggle={onToggle} />

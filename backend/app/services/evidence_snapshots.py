@@ -9,7 +9,7 @@ from ipaddress import ip_address
 from threading import Lock
 from urllib.parse import urlsplit
 
-from backend.app.models.schemas import EvidenceItem, EvidenceSnapshot, Report
+from backend.app.models.schemas import ClaimResult, EvidenceItem, EvidenceSnapshot, Report
 
 _MAX_TEXT = 24000
 _MAX_CAPTURE_CHARS = 1000000
@@ -77,11 +77,23 @@ class EvidenceCapture:
             self._chars += len(retained)
 
     def bind_report(self, report: Report) -> Report:
-        with self._lock:
-            captured = list(self._snapshots.values())
         cited = [item for claim in report.claim_results for item in claim.evidence] + list(report.sources)
         if not cited and not report.retrieval_hits and not report.evidence_snapshots:
             return report
+        bindings, hits, selected = self._bind_evidence(cited, report.retrieval_hits)
+        return report.model_copy(update={
+            "claim_results": [claim.model_copy(update={"evidence": [_apply_binding(item, bindings) for item in claim.evidence]})
+                              for claim in report.claim_results],
+            "sources": [_apply_binding(item, bindings) for item in report.sources],
+            "retrieval_hits": hits,
+            "evidence_snapshots": selected,
+        })
+
+    def _bind_evidence(
+        self, cited: list[EvidenceItem], retrieval_hits: list[EvidenceItem],
+    ) -> tuple[dict[tuple[str, str | None], EvidenceItem], list[EvidenceItem], list[EvidenceSnapshot]]:
+        with self._lock:
+            captured = list(self._snapshots.values())
         selected: dict[str, EvidenceSnapshot] = {}
         chars = 0
 
@@ -123,36 +135,31 @@ class EvidenceCapture:
                 if snapshot.kind == "page_text":
                     retain(snapshot)
 
-        def bind(item: EvidenceItem) -> EvidenceItem:
-            reference = bindings.get((item.url, item.stance_quote))
-            if reference is None:
-                return item.model_copy(update={"snapshot_id": None, "quote_status": "unavailable" if item.stance_quote else "not_provided",
-                                               "quote_start": None, "quote_end": None})
-            return item.model_copy(update={key: getattr(reference, key) for key in
-                                           ("snapshot_id", "quote_status", "quote_start", "quote_end")})
-
         # Candidate text is for manual review. Spend only the capacity left
         # after retaining the existing citation snapshots and their page bodies.
         page_by_url = {snapshot.url: snapshot for snapshot in captured if snapshot.kind == "page_text"}
 
         def bind_hit(item: EvidenceItem) -> EvidenceItem:
             if item.url in candidates_by_url:
-                return bind(item)
+                return _apply_binding(item, bindings)
             snapshot = page_by_url.get(item.url)
             if snapshot is None or not retain(snapshot):
-                return bind(item)
+                return _apply_binding(item, bindings)
             return item.model_copy(update={
                 "snapshot_id": snapshot.snapshot_id, "stance": None, "stance_quote": None,
                 "quote_status": "not_provided", "quote_start": None, "quote_end": None,
             })
 
-        return report.model_copy(update={
-            "claim_results": [claim.model_copy(update={"evidence": [bind(item) for item in claim.evidence]})
-                              for claim in report.claim_results],
-            "sources": [bind(item) for item in report.sources],
-            "retrieval_hits": [bind_hit(item) for item in report.retrieval_hits],
-            "evidence_snapshots": list(selected.values()),
-        })
+        return bindings, [bind_hit(item) for item in retrieval_hits], list(selected.values())
+
+
+def _apply_binding(item: EvidenceItem, bindings: dict[tuple[str, str | None], EvidenceItem]) -> EvidenceItem:
+    reference = bindings.get((item.url, item.stance_quote))
+    if reference is None:
+        return item.model_copy(update={"snapshot_id": None, "quote_status": "unavailable" if item.stance_quote else "not_provided",
+                                       "quote_start": None, "quote_end": None})
+    return item.model_copy(update={key: getattr(reference, key) for key in
+                                   ("snapshot_id", "quote_status", "quote_start", "quote_end")})
 
 
 @contextmanager
@@ -176,6 +183,18 @@ def capture_evidence_text(**kwargs) -> None:
 def bind_captured_report(report: Report) -> Report:
     capture = _CAPTURE.get()
     return capture.bind_report(report) if capture is not None else report
+
+
+def anchorable_claim_quotes(claims: list[ClaimResult]) -> set[tuple[str, str]]:
+    """Check claim citations in report order against the report snapshot limits."""
+    capture = _CAPTURE.get()
+    if capture is None:
+        return set()
+    bindings, _, _ = capture._bind_evidence([item for claim in claims for item in claim.evidence], [])
+    return {
+        (item.url, item.stance_quote) for item in bindings.values()
+        if item.stance_quote and item.quote_status == "matched"
+    }
 
 
 def capture_retrieval_bundle(bundle) -> None:

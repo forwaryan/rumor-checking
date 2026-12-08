@@ -13,6 +13,8 @@ from backend.app.services.model_health import complete_once
 from backend.app.services.progress import reset_progress_callback, set_progress_callback
 from backend.app.services.retrieval_provider import LlmWebSearchProvider
 from backend.app.services.run_control import (
+    ModelBudgetExceeded,
+    OptionalModelBudgetExceeded,
     RunControl,
     RunStopped,
     check_run_control,
@@ -68,6 +70,38 @@ def test_persistent_reservation_failure_does_not_consume_local_budget():
     control = RunControl(reserve_callback=reserve)
     with pytest.raises(RunStopped):
         control.reserve(100)
+    assert control.llm_calls == control.reserved_tokens == 0
+
+
+def test_optional_budget_denial_does_not_latch_or_consume_the_reservation():
+    stopped = []
+
+    def reserve(amount):
+        if amount > 10:
+            raise ModelBudgetExceeded("token_budget_exhausted")
+
+    control = RunControl(reserve_callback=reserve, stop_callback=stopped.append)
+    with pytest.raises(OptionalModelBudgetExceeded, match="token_budget_exhausted"):
+        control.reserve(11, optional=True)
+    assert control.llm_calls == control.reserved_tokens == 0
+    assert stopped == []
+    control.reserve(10)
+    assert (control.llm_calls, control.reserved_tokens) == (1, 10)
+    with pytest.raises(RunStopped, match="token_budget_exhausted"):
+        control.reserve(11)
+    assert stopped == ["token_budget_exhausted"]
+
+
+@pytest.mark.parametrize("reason", ["lease_lost", "user_cancelled", "deadline_exceeded", "call_budget_exhausted"])
+def test_optional_reservation_propagates_an_existing_stop(reason):
+    def reserve(amount):
+        raise RunStopped(reason)
+
+    stopped = []
+    control = RunControl(reserve_callback=reserve, stop_callback=stopped.append)
+    with pytest.raises(RunStopped, match=reason):
+        control.reserve(1, optional=True)
+    assert stopped == [reason]
     assert control.llm_calls == control.reserved_tokens == 0
 
 

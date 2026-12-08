@@ -3,7 +3,8 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 
@@ -18,6 +19,14 @@ class RunStopped(BaseException):
     def __init__(self, reason: str = "user_cancelled") -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class ModelBudgetExceeded(RunStopped):
+    """A fresh reservation was refused by a model budget, before dispatch."""
+
+
+class OptionalModelBudgetExceeded(Exception):
+    """The optional model call did not reserve or dispatch; the run can continue."""
 
 
 @dataclass
@@ -60,7 +69,7 @@ class RunControl:
                 logger.warning("run_stop_notification_failed error_type=%s", type(exc).__name__)
         raise RunStopped(reason)
 
-    def reserve(self, estimated_tokens: int) -> None:
+    def reserve(self, estimated_tokens: int, *, optional: bool = False) -> None:
         self.check()
         amount = max(0, int(estimated_tokens))
         try:
@@ -68,13 +77,18 @@ class RunControl:
                 if self._reason:
                     raise RunStopped(self._reason)
                 if self.max_llm_calls > 0 and self.llm_calls >= self.max_llm_calls:
-                    raise RunStopped("call_budget_exhausted")
+                    raise ModelBudgetExceeded("call_budget_exhausted")
                 if self.max_tokens > 0 and self.reserved_tokens + amount > self.max_tokens:
-                    raise RunStopped("token_budget_exhausted")
+                    raise ModelBudgetExceeded("token_budget_exhausted")
                 if self.reserve_callback is not None:
                     self.reserve_callback(amount)
                 self.llm_calls += 1
                 self.reserved_tokens += amount
+        except ModelBudgetExceeded as exc:
+            if optional:
+                self.check()
+                raise OptionalModelBudgetExceeded(exc.reason) from exc
+            self.stop(exc.reason)
         except RunStopped as exc:
             self.stop(exc.reason)
 
@@ -107,8 +121,24 @@ def check_run_control() -> None:
         control.check()
 
 
+_optional_model_budget: ContextVar[bool] = ContextVar("optional_model_budget", default=False)
+
+
+@contextmanager
+def optional_model_budget(enabled: bool) -> Iterator[None]:
+    """Scope a non-terminal reservation refusal to an explicitly optional dispatch."""
+    token = _optional_model_budget.set(enabled)
+    try:
+        yield
+    finally:
+        _optional_model_budget.reset(token)
+
+
 def reserve_llm_call(*, system_prompt: str, user_prompt: str, max_output_tokens: int) -> None:
     """Reserve conservative estimated input plus maximum output, not billed usage."""
     control = get_run_control()
     if control is not None:
-        control.reserve(estimate_tokens(system_prompt) + estimate_tokens(user_prompt) + max(0, max_output_tokens) + 16)
+        control.reserve(
+            estimate_tokens(system_prompt) + estimate_tokens(user_prompt) + max(0, max_output_tokens) + 16,
+            optional=_optional_model_budget.get(),
+        )

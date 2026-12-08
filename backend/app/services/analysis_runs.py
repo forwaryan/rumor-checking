@@ -31,7 +31,13 @@ from backend.app.services.analyze_pipeline import AnalyzePipeline
 from backend.app.services.checking_playbooks import record_checking_experience
 from backend.app.services.progress import reset_progress_callback, set_progress_callback
 from backend.app.services.report_revisions import compare_reports
-from backend.app.services.run_control import RunControl, RunStopped, reset_run_control, set_run_control
+from backend.app.services.run_control import (
+    ModelBudgetExceeded,
+    RunControl,
+    RunStopped,
+    reset_run_control,
+    set_run_control,
+)
 
 logger = logging.getLogger(__name__)
 _ACTIVE = {"queued", "running"}
@@ -418,9 +424,9 @@ class AnalysisRunManager:
                 raise RunStopped("lease_lost")
             estimated_tokens = max(0, estimated_tokens)
             if max_llm_calls and row["llm_call_count"] >= max_llm_calls:
-                raise RunStopped("call_budget_exhausted")
+                raise ModelBudgetExceeded("call_budget_exhausted")
             if max_tokens and row["reserved_tokens"] + estimated_tokens > max_tokens:
-                raise RunStopped("token_budget_exhausted")
+                raise ModelBudgetExceeded("token_budget_exhausted")
             connection.execute(
                 "UPDATE runs SET llm_call_count=llm_call_count+1, reserved_tokens=reserved_tokens+? WHERE run_id=?",
                 (estimated_tokens, run_id),

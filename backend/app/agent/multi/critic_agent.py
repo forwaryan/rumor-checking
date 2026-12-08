@@ -25,6 +25,7 @@ from contextvars import copy_context
 from backend.app.agent.multi import AgentConfig, AgentRole, AgentStatus, SubAgentResult
 from backend.app.agent.state import AgentState
 from backend.app.agent_tools.base import ToolContext
+from backend.app.services.evidence_context import PackedSummaries
 from backend.app.services.progress import (
     emit_log,
     get_progress_callback,
@@ -189,7 +190,10 @@ class CriticAgent:
         )
 
         try:
-            all_votes = self._collect_diverse_votes(reasoner, claim_results, lenses, ctx=ctx)
+            all_votes = self._collect_diverse_votes(
+                reasoner, claim_results, lenses, ctx=ctx, grounded_quotes=state.grounded_quotes,
+                packed_summaries=state.packed_summaries,
+            )
         except Exception as exc:
             logger.warning("critic_llm_failed error=%s", exc)
             return None
@@ -224,15 +228,21 @@ class CriticAgent:
         return isinstance(confidence, (int, float)) and confidence >= 0.8
 
     @staticmethod
-    def _collect_diverse_votes(reasoner, claim_results, lenses: list, *, ctx=None) -> list[set[int]]:
+    def _collect_diverse_votes(
+        reasoner, claim_results, lenses: list, *, ctx=None, grounded_quotes=frozenset(),
+        packed_summaries: PackedSummaries = (),
+    ) -> list[set[int]]:
         """Run each lens in parallel and return per-lens sets of flagged indices.
 
         When `ctx.trace_exporter` is present, each lens's runtime becomes its own
         child span under whatever `agent.critic` span is currently active, so the
         Gantt shows which lens is the bottleneck instead of one opaque critic bar.
         """
+        evidence_context = {"grounded_quotes": grounded_quotes} if grounded_quotes else {}
+        if packed_summaries:
+            evidence_context["packed_summaries"] = packed_summaries
         if len(lenses) == 1:
-            _, downgraded = reasoner.critique_claims(claim_results)
+            _, downgraded = reasoner.critique_claims(claim_results, **evidence_context)
             return [set(downgraded)]
 
         parent_callback = get_progress_callback()
@@ -253,7 +263,7 @@ class CriticAgent:
             error_message: str | None = None
             try:
                 _, downgraded = reasoner.critique_claims(
-                    claim_results, lens_instruction=lens.get("instruction")
+                    claim_results, lens_instruction=lens.get("instruction"), **evidence_context
                 )
                 return set(downgraded)
             except Exception as exc:

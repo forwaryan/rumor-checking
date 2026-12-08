@@ -411,6 +411,14 @@ class PipelineTraceBuilder:
         )
 
     def _build_timeline_step(self, *, timeline: TimelineBuild) -> PipelineTraceStep:
+        if timeline.enrichment_budget_limited:
+            return PipelineTraceStep(
+                stage_key="timeline_building",
+                title="时间线还原",
+                status="skipped",
+                summary="本次核查已保留核心结论和证据。受本次运行的模型预算限制，未生成时间线。",
+                details=["enrichment_budget_limited"],
+            )
         if not timeline.nodes:
             return PipelineTraceStep(
                 stage_key="timeline_building",

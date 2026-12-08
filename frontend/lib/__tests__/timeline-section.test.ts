@@ -66,4 +66,14 @@ describe("propagation timeline rendering", () => {
   it("does not render a timeline without nodes", () => {
     expect(renderTimeline([])).toBe("");
   });
+
+  it("shows a persisted budget omission even when the timeline is closed", () => {
+    const omission = "受本次运行的模型预算限制，未生成时间线。";
+    const markup = renderToStaticMarkup(createElement(TimelineSection, {
+      timeline: [], omission, isOpen: false, onToggle: () => {},
+    }));
+
+    expect(markup).toContain(omission);
+    expect(markup).not.toContain("<time");
+  });
 });
