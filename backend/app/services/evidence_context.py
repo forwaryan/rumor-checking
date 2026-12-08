@@ -10,6 +10,8 @@ from typing import Any
 from backend.app.agent.context_window import estimate_tokens
 
 GroundedQuote = tuple[str, str, str, str]  # claim, source URL, verbatim quote, stance
+PackedSummary = tuple[str, str]  # source URL, verbatim L1 excerpt
+PackedSummaries = tuple[tuple[PackedSummary | None, ...], ...]  # aligned to claims and their evidence
 
 
 class ContextBudgetExceeded(ValueError):
@@ -21,13 +23,15 @@ class EvidencePrompt(str):
     visible_result_ids: tuple[str, ...]
     citable_result_ids: tuple[str, ...]
     retained_excerpts: Mapping[str, tuple[str, ...]]
+    retained_summaries: Mapping[str, str]
 
     def __new__(cls, text: str, counts: dict[str, int], visible_result_ids: tuple[str, ...],
-                retained_excerpts: dict[str, list[str]]) -> EvidencePrompt:
+                retained_excerpts: dict[str, list[str]], retained_summaries: dict[str, str]) -> EvidencePrompt:
         instance = super().__new__(cls, text)
         instance.context_counts = MappingProxyType(dict(counts))
         instance.visible_result_ids = visible_result_ids
         instance.retained_excerpts = MappingProxyType({key: tuple(texts) for key, texts in retained_excerpts.items()})
+        instance.retained_summaries = MappingProxyType(retained_summaries)
         instance.citable_result_ids = tuple(key for key in visible_result_ids if key in retained_excerpts)
         return instance
 
@@ -221,4 +225,5 @@ def build_evidence_prompt(
         for item in shaped[layer]:
             if item[text_key].strip():
                 retained_excerpts.setdefault(item["result_id"], []).append(item[text_key])
-    return EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, retained_excerpts)
+    retained_summaries = {entry["result_id"]: entry["snippet"] for entry in shaped["evidence_summaries"]}
+    return EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, retained_excerpts, retained_summaries)

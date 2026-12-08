@@ -4,7 +4,7 @@ import json
 from dataclasses import replace
 
 from backend.app.core.config import get_settings
-from backend.app.models.schemas import ClaimResult, EvidenceItem
+from backend.app.models.schemas import ClaimResult, EvidenceItem, NormalizedEvent
 from backend.app.services.agent_reasoner import LlmAgentReasoner
 from backend.app.services.evidence_context import build_evidence_prompt
 from backend.app.services.progress import reset_progress_callback, set_progress_callback
@@ -112,6 +112,48 @@ def test_shared_critic_only_forwards_stance_for_quotes_in_packed_text_at_the_cit
     assert (valid_l1["quote"], valid_l1["stance"]) == (snippet_quote, "supports")
     for unverified in (mismatched, omitted):
         assert "quote" not in unverified and "stance" not in unverified
+
+
+def test_quote_less_citations_forward_only_their_packed_l1(monkeypatch):
+    reasoner = _reasoner()
+    source = SearchResult("real_search", "展馆", "a", "公告", "https://example.com/a", "合成来源", "",
+                          "omitted prefix " + "。" * 420 + "展馆免费开放。" * 70, "A")
+    body_only = replace(source, result_id="b", url="https://example.com/b", snippet="")
+    result_map = {item.result_id: item for item in (source, body_only)}
+    prompt = build_evidence_prompt(
+        context={}, hits=[reasoner._serialize_result(item) for item in result_map.values()],
+        fetched_bodies={"b": "另一个场馆。"}, query="展馆免费开放", system_prompt="test", context_limit=6000,
+        output_reserve=100, playbooks=[],
+    )
+    packed = prompt.retained_summaries["a"]
+    assert packed in source.snippet and "omitted prefix" not in prompt
+    assert "b" in prompt.citable_result_ids and "b" not in prompt.retained_summaries
+    event = NormalizedEvent(title="展馆开放", summary="展馆开放", raw_input="展馆开放", input_type="text_news")
+    claims = reasoner._build_claim_results(event=event, result_map=result_map, claims_payload=[
+        {"claim": "旧格式", "verdict": "supported", "evidence_result_ids": ["a", "b"]},
+        {"claim": "结构化格式", "verdict": "supported", "evidence": [
+            {"result_id": "a", "stance": "supports"}, {"result_id": "b", "stance": "supports"},
+        ]},
+    ])
+    records = reasoner._record_packed_summaries(claims, prompt, result_map)
+    rows = reasoner._packed_summary_rows(claims, records)
+    fake = _patch(reasoner, '{"revisions": [{"index": 0, "keep": true}]}', monkeypatch)
+
+    reasoner.critique_claims(claims, packed_summaries=rows)
+    payload = json.loads(fake.last["user_prompt"].split("Judged claims JSON:\n", 1)[1])
+    assert len(payload) == 2
+    for row in payload:
+        with_snippet, metadata = row["evidence"]
+        assert with_snippet["snippet"] == packed and "stance" not in with_snippet
+        assert set(metadata) == {"title", "source_name"}
+
+    # A re-judged citation can contain the same provider text without having
+    # been judged on the previously packed window.
+    replaced = claims[0].model_copy(update={"evidence": [item.model_copy() for item in claims[0].evidence]})
+    assert reasoner._packed_summary_rows([replaced], records) == ((None, None),)
+    reasoner.critique_claims([replaced])
+    payload = json.loads(fake.last["user_prompt"].split("Judged claims JSON:\n", 1)[1])
+    assert all(set(item) == {"title", "source_name"} for item in payload[0]["evidence"])
 
 
 def test_critic_disabled_flag_short_circuits(monkeypatch):

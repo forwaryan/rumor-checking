@@ -27,6 +27,7 @@ from backend.app.models.schemas import (
     ClaimItem,
     ClaimResult,
     ConfidenceValue,
+    EvidenceItem,
     EvidenceSourceType,
     NormalizedEvent,
     PossibilityItem,
@@ -45,6 +46,8 @@ from backend.app.services.evidence_context import (
     ContextBudgetExceeded,
     EvidencePrompt,
     GroundedQuote,
+    PackedSummaries,
+    PackedSummary,
     build_evidence_prompt,
 )
 from backend.app.services.evidence_goals import apply_evidence_goals
@@ -413,6 +416,12 @@ class AgentSynthesis:
     timeline: TimelineBuild
     possibilities: list[PossibilityItem] = field(default_factory=list)
     grounded_quotes: frozenset[GroundedQuote] = frozenset()
+    packed_summaries: PackedSummaries = ()
+
+
+# Keep the evidence object alive while mapping the excerpt to the exact citation
+# produced by one synthesis or refinement call.
+SummaryRecords = dict[int, tuple[EvidenceItem, PackedSummary]]
 
 
 @dataclass(frozen=True)
@@ -570,6 +579,7 @@ class LlmAgentReasoner:
         synthesized_event = None
         batches: list[tuple[AnalyzeRequest, list[ClaimResult]]] = []
         grounded_quotes: set[GroundedQuote] = set()
+        summary_records: SummaryRecords = {}
         for index, batch_request in enumerate(requests, start=1):
             check_run_control()
             if batched:
@@ -582,7 +592,7 @@ class LlmAgentReasoner:
             try:
                 batch = self._synthesize_claim_batch(
                     request=batch_request, event=event, retrieval_bundle=retrieval_bundle,
-                    fetched_bodies=fetched_bodies, grounded_quotes=grounded_quotes,
+                    fetched_bodies=fetched_bodies, grounded_quotes=grounded_quotes, summary_records=summary_records,
                 )
             except Exception as exc:
                 if not batched:
@@ -687,6 +697,7 @@ class LlmAgentReasoner:
             ),
             possibilities=possibilities,
             grounded_quotes=frozenset(grounded_quotes),
+            packed_summaries=self._packed_summary_rows(claim_results, summary_records),
         )
 
     def _synthesize_claim_batch(
@@ -697,6 +708,7 @@ class LlmAgentReasoner:
         retrieval_bundle: RetrievalBundle,
         fetched_bodies: dict[str, str] | None,
         grounded_quotes: set[GroundedQuote] | None = None,
+        summary_records: SummaryRecords | None = None,
     ) -> tuple[NormalizedEvent, list[ClaimResult]] | None:
         """Judge at most six claims with the existing grounding and critic guards."""
         try:
@@ -767,7 +779,11 @@ class LlmAgentReasoner:
         # OWN cited evidence and can only downgrade unfaithful calls to insufficient.
         # Purely subtractive, so it can never manufacture a stronger conclusion.
         batch_quotes = self._match_packed_quotes(claim_results, user_prompt, claim_result_map)
-        claim_results, critic_downgraded_indices = self._critique_claim_results(claim_results, grounded_quotes=batch_quotes)
+        batch_summaries = self._record_packed_summaries(claim_results, user_prompt, claim_result_map)
+        claim_results, critic_downgraded_indices = self._critique_claim_results(
+            claim_results, grounded_quotes=batch_quotes,
+            packed_summaries=self._packed_summary_rows(claim_results, batch_summaries),
+        )
 
         # Critic-triggered refinement: if the critic downgraded any claims, give
         # them one chance to re-verdict against the first eight hits. This closes
@@ -778,9 +794,12 @@ class LlmAgentReasoner:
             retrieval_bundle=retrieval_bundle,
             fetched_bodies=fetched_bodies,
             grounded_quotes=batch_quotes,
+            summary_records=batch_summaries,
         )
         if grounded_quotes is not None:
             grounded_quotes.update(batch_quotes)
+        if summary_records is not None:
+            summary_records.update(batch_summaries)
 
         scoped_results = restrict_review_results(claim_results, request, fill_missing=False)
         return (synthesized_event, scoped_results) if scoped_results else None
@@ -1718,6 +1737,29 @@ class LlmAgentReasoner:
         }
 
     @staticmethod
+    def _record_packed_summaries(
+        claims: list[ClaimResult], prompt: EvidencePrompt, result_map: dict[str, SearchResult],
+    ) -> SummaryRecords:
+        summaries = {
+            (result.url, result.snippet): prompt.retained_summaries[result_id]
+            for result_id, result in result_map.items() if result_id in prompt.retained_summaries
+        }
+        records: SummaryRecords = {}
+        for claim in claims:
+            for item in claim.evidence:
+                excerpt = summaries.get((item.url, item.snippet))
+                if excerpt and not item.stance_quote:
+                    records[id(item)] = (item, (item.url, excerpt))
+        return records
+
+    @staticmethod
+    def _packed_summary_rows(claims: list[ClaimResult], records: SummaryRecords) -> PackedSummaries:
+        if not records:
+            return ()
+        return tuple(tuple(records[id(item)][1] if id(item) in records else None for item in claim.evidence)
+                     for claim in claims)
+
+    @staticmethod
     def _has_grounded_verdict(claims: list[ClaimResult], grounded_quotes: Set[GroundedQuote]) -> bool:
         required_stances = {"supported": {"supports"}, "refuted": {"refutes"}, "conflicting": {"supports", "refutes"}}
         for claim in claims:
@@ -1733,7 +1775,7 @@ class LlmAgentReasoner:
 
     def critique_claims(
         self, claim_results: list[ClaimResult], lens_instruction: str | None = None, *,
-        grounded_quotes: Set[GroundedQuote] = frozenset(),
+        grounded_quotes: Set[GroundedQuote] = frozenset(), packed_summaries: PackedSummaries = (),
     ) -> tuple[list[ClaimResult], set[int]]:
         """Public adversarial re-check of a set of verdicts.
 
@@ -1745,25 +1787,30 @@ class LlmAgentReasoner:
         lens_instruction: optional extra instruction appended to the critic prompt
         to focus the review on a specific verification angle (e.g. source quality,
         factual accuracy, logical consistency)."""
-        return self._critique_claim_results(claim_results, lens_instruction=lens_instruction, grounded_quotes=grounded_quotes)
+        return self._critique_claim_results(
+            claim_results, lens_instruction=lens_instruction, grounded_quotes=grounded_quotes,
+            packed_summaries=packed_summaries,
+        )
 
     @staticmethod
-    def _critic_evidence(claim: ClaimResult, grounded_quotes: Set[GroundedQuote]) -> list[dict[str, str]]:
+    def _critic_evidence(
+        claim: ClaimResult, grounded_quotes: Set[GroundedQuote], summaries: tuple[PackedSummary | None, ...],
+    ) -> list[dict[str, str]]:
         evidence = []
-        for item in claim.evidence[:4]:
+        for index, item in enumerate(claim.evidence[:4]):
             source = {"title": item.title[:180], "source_name": item.source_name[:180]}
             if (claim.claim, item.url, item.stance_quote, item.stance) in grounded_quotes:
                 source.update(quote=item.stance_quote, stance=item.stance)
-            else:
-                # Legacy evidence can still provide its raw search snippet. An
-                # unchecked structured quote and its stance are never forwarded.
-                source["snippet"] = item.snippet[:400] if not item.stance_quote else ""
+            elif not item.stance_quote and index < len(summaries) and summaries[index]:
+                url, excerpt = summaries[index]
+                if url == item.url and excerpt in item.snippet:
+                    source["snippet"] = excerpt[:400]
             evidence.append(source)
         return evidence
 
     def _critique_claim_results(
         self, claim_results: list[ClaimResult], lens_instruction: str | None = None, *,
-        grounded_quotes: Set[GroundedQuote] = frozenset(),
+        grounded_quotes: Set[GroundedQuote] = frozenset(), packed_summaries: PackedSummaries = (),
     ) -> tuple[list[ClaimResult], set[int]]:
         """Second-pass verify: re-check each decisive verdict against its own cited
         evidence and downgrade any the critic finds unfaithful to "insufficient".
@@ -1793,7 +1840,9 @@ class LlmAgentReasoner:
                 "index": index,
                 "claim": cr.claim,
                 "verdict": cr.verdict,
-                "evidence": self._critic_evidence(cr, grounded_quotes),
+                "evidence": self._critic_evidence(
+                    cr, grounded_quotes, packed_summaries[index] if index < len(packed_summaries) else (),
+                ),
             }
             for index, cr in checkable
         ]
@@ -1883,6 +1932,7 @@ class LlmAgentReasoner:
         retrieval_bundle: RetrievalBundle,
         fetched_bodies: dict[str, str] | None,
         grounded_quotes: set[GroundedQuote] | None = None,
+        summary_records: SummaryRecords | None = None,
     ) -> list[ClaimResult]:
         """Re-judge claims that the critic downgraded against the first eight hits.
 
@@ -1981,6 +2031,8 @@ class LlmAgentReasoner:
 
         if grounded_quotes is not None:
             grounded_quotes.update(self._match_packed_quotes(newly_cited, user_prompt, result_map))
+        if summary_records is not None:
+            summary_records.update(self._record_packed_summaries(newly_cited, user_prompt, result_map))
         if refined_count:
             emit_log(
                 stage_key="agent_synthesis",

@@ -507,6 +507,11 @@ def synthesize(ctx: ToolContext, state: AgentState) -> bool:
         should_stop=lambda: state.time_exhausted or (state.max_token_budget > 0 and state.token_usage.total_tokens >= state.max_token_budget),
         completion_fn=_build_completion_fn(ctx),
     )
+    state.packed_summaries = tuple(
+        row if before is after else ()
+        for row, before, after in zip(agent_synthesis.packed_summaries, agent_synthesis.verdict.claim_results,
+                                     state.verdict.claim_results, strict=False)
+    )
     state.per_claim_iterations += gap_iterations
     state.per_claim_searches += gap_iterations
     state.timeline = agent_synthesis.timeline
@@ -653,6 +658,8 @@ def re_judge_claims(ctx: ToolContext, state: AgentState) -> None:
             completion_fn=_build_completion_fn(ctx),
         )
         state.verdict = re_verdict
+        state.grounded_quotes = frozenset()
+        state.packed_summaries = ()
         emit_stage(
             stage_key="verdict_engine",
             title="Claim 重判",
@@ -693,6 +700,8 @@ def judge_claims(ctx: ToolContext, state: AgentState) -> None:
         completion_fn=_build_completion_fn(ctx),
     )
     state.verdict = verdict
+    state.grounded_quotes = frozenset()
+    state.packed_summaries = ()
     emit_stage(
         stage_key="verdict_engine",
         title="Claim 判定",

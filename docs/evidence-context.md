@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 来源与检索 | Provider Doctor 检查配置和本地依赖。能归到同一出处的转载只算一个独立来源。来源等级和排序影响候选，逐声明判定仍需要与主体、时间和范围相符的证据。 | [来源注册表](../backend/tests/test_source_registry.py)、[Provider Doctor](../backend/tests/test_source_doctor.py)、[检索去重](../backend/tests/test_retrieval_identity.py)、[报告来源](../backend/tests/test_report_sources.py) |
 | 深度综合与复判 | 结构化 `evidence` 和兼容的 `evidence_result_ids` 都按当次提示解析。综合和 Critic 降级后的局部复判只接受预算裁剪后仍有非空 L1 摘要或 L2 正文片段的来源，L0 来源索引用于导航。综合按各批次的排序取候选，局部复判只检查本批候选的前八条，两者都以各自顺序绑定重复编号中的首条记录。 | [提示裁剪、重复编号及重试](../backend/tests/test_evidence_context.py)、[批次隔离](../backend/tests/test_synthesis_batches.py)、[局部复判](../backend/tests/test_enrichment_and_refine.py)、[报告回放](../backend/tests/test_agent_replay.py) |
-| Critic 复核 | 同一来源、同一声明的引文只有逐字出现在实际打包的 L1/L2 时，才与立场一起进入 Critic。引文最多 400 字符，每条声明最多四条证据。旧编号引用保留有界搜索摘要，无可验证的结构化引文时仍按保守证据输入复核。 | [Critic 与共享序列化](../backend/tests/test_synthesis_critic.py) |
+| Critic 复核 | 同一来源、同一声明的引文只有逐字出现在实际打包的 L1/L2 时，才与立场一起进入 Critic。引文最多 400 字符，每条声明最多四条证据。兼容编号引用与不带引文的结构化引用只传该次判定实际保留的同源 L1 摘录，最多 400 字符。缺少对应摘录或结构化引文未通过核对时，只传来源元数据。单镜头和并行镜头使用同一规则。 | [Critic 与共享序列化](../backend/tests/test_synthesis_critic.py) |
 | 裁决与报告 | 逐声明证据需要实际引用。规则路径保留 `retrieval_hits` 供人工查阅，禁止仅凭来源等级把候选回填为核查点证据。缺少充分证据时保留「证据不足」。 | [裁决证据约束](../backend/tests/test_agent_grounded_verdict.py)、[规则回退](../backend/tests/test_rule_fallback_evidence_backfill.py) |
 | 原文与展示 | 引用编号先绑定来源。引文的精确定位另由留存原文验证，并区分网页正文和搜索摘要。前端复核偏移和文字再高亮，兼容缺少快照的旧报告。 | [后端快照](../backend/tests/test_evidence_snapshots.py)、[前端显示](../frontend/lib/__tests__/evidence-snapshot.test.ts) |
 
