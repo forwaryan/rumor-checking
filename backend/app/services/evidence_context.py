@@ -95,6 +95,7 @@ def build_evidence_prompt(
     *, context: dict[str, Any], hits: list[dict[str, Any]], fetched_bodies: dict[str, str],
     query: str, system_prompt: str, context_limit: int, output_reserve: int,
     playbooks: list[dict[str, Any]], layered: bool = True, instructions: str = _SYNTHESIS_INSTRUCTIONS,
+    extra_body_hit: dict[str, Any] | None = None,
 ) -> EvidencePrompt:
     shaped = dict(context)
     shaped.update(retrieval_hits=[], evidence_summaries=[], fetched_full_text=[], checking_playbooks=[])
@@ -120,6 +121,19 @@ def build_evidence_prompt(
         total = proposed
         return True
 
+    def index_entry(hit: dict[str, Any]) -> dict[str, Any]:
+        index = {key: value for key, value in hit.items() if key != "snippet"}
+        index["title"] = str(index.get("title", ""))[:180]
+        return index
+
+    def body_passages(result_id: str, *, limit: int) -> list[dict[str, Any]]:
+        body = fetched_bodies.get(result_id, "")
+        if not isinstance(body, str):
+            return []
+        if layered:
+            return select_passages(body, query, limit=limit)
+        return [{"start": 0, "end": min(2000, len(body)), "full_text": body[:2000]}] if body.strip() else []
+
     selected_hits = []
     seen_ids = set()
     for hit in hits:
@@ -127,9 +141,7 @@ def build_evidence_prompt(
         if not result_id or result_id in seen_ids:
             continue
         seen_ids.add(result_id)
-        index = {key: value for key, value in hit.items() if key != "snippet"}
-        index["title"] = str(index.get("title", ""))[:180]
-        if append_if_fits("retrieval_hits", index, "evidence_index"):
+        if append_if_fits("retrieval_hits", index_entry(hit), "evidence_index"):
             selected_hits.append(hit)
 
     for playbook in playbooks:
@@ -149,19 +161,29 @@ def build_evidence_prompt(
     candidates = []
     terms = _query_terms(query)
     for rank, hit in enumerate(selected_hits):
-        body = fetched_bodies.get(hit["result_id"], "")
-        if not isinstance(body, str):
-            continue
-        passages = select_passages(body, query, limit=2) if layered else (
-            [{"start": 0, "end": min(2000, len(body)), "full_text": body[:2000]}] if body.strip() else []
-        )
-        for passage_index, passage in enumerate(passages):
+        for passage_index, passage in enumerate(body_passages(hit["result_id"], limit=2)):
             candidates.append((
                 passage_index, -_passage_score(passage["full_text"], terms), rank,
                 {"result_id": hit["result_id"], **passage},
             ))
     for _, _, _, passage in sorted(candidates, key=lambda item: item[:3]):
         append_if_fits("fetched_full_text", passage, "evidence_passages")
+
+    # Admit the extra source only with a body passage, using the space left
+    # after the ordinary evidence was selected and budgeted.
+    if extra_body_hit:
+        extra_id = extra_body_hit["result_id"]
+        if extra_id not in seen_ids:
+            seen_ids.add(extra_id)
+            passages = body_passages(extra_id, limit=1)
+            total_before_extra = total
+            if passages and append_if_fits("retrieval_hits", index_entry(extra_body_hit), "evidence_index"):
+                if append_if_fits("fetched_full_text", {"result_id": extra_id, **passages[0]}, "evidence_passages"):
+                    selected_hits.append(extra_body_hit)
+                else:
+                    shaped["retrieval_hits"].pop()
+                    counts["evidence_index"] -= total - total_before_extra
+                    total = total_before_extra
 
     counts.update(
         total_estimated=total,

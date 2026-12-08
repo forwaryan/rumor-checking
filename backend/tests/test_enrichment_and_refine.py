@@ -142,6 +142,62 @@ def test_refinement_only_binds_citations_in_its_prompt(monkeypatch, structured, 
         assert revised == claims
 
 
+@pytest.mark.parametrize("layered", [True, False])
+def test_refinement_admits_one_late_fetched_body_without_displacing_evidence(monkeypatch, layered):
+    reasoner = _reasoner()
+    reasoner.settings = replace(reasoner.settings, agent_layered_context_enabled=layered)
+    results = tuple(_search_result(f"r{position}", snippet="展馆开放安排见公告。") for position in range(1, 13))
+    claims = [_claim("虚构展馆在周日开放主厅和分馆。", "insufficient")]
+    original_body = "虚构展馆主厅周日开放。"
+    extra_quote = "虚构展馆分馆周日开放。"
+    extra_body = extra_quote + "参观者请提前预约并在指定入口出示凭证。" * 16
+    bodies = {"r8": original_body, "r9": " \t", "r11": extra_body, "r12": "虚构展馆周日开放。"}
+    prompts = []
+
+    def complete(*, user_prompt, **kwargs):
+        prompts.append(user_prompt)
+        return json.dumps({"refined_claims": [{
+            "index": 0, "verdict": "supported", "confidence": "high", "evidence": [
+                {"result_id": "r8", "quote": original_body, "stance": "supports"},
+                {"result_id": "r11", "quote": extra_quote, "stance": "supports"},
+            ],
+        }]})
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    reasoner._refine_after_critic(claims, downgraded_indices={0}, retrieval_bundle=_bundle(*results),
+                                 fetched_bodies={"r8": original_body})
+    baseline = prompts.pop()
+    baseline_context = _refine_context(baseline)
+    revised = reasoner._refine_after_critic(claims, downgraded_indices={0}, retrieval_bundle=_bundle(*results),
+                                           fetched_bodies=bodies)
+    expanded = prompts.pop()
+    expanded_context = _refine_context(expanded)
+    assert expanded_context["retrieval_hits"][:-1] == baseline_context["retrieval_hits"]
+    assert expanded_context["evidence_summaries"] == baseline_context["evidence_summaries"]
+    assert expanded_context["fetched_full_text"][:-1] == baseline_context["fetched_full_text"]
+    assert expanded_context["retrieval_hits"][-1]["result_id"] == "r11"
+    assert expanded_context["fetched_full_text"][-1] == {
+        "result_id": "r11", "start": 0, "end": len(extra_body), "full_text": extra_body,
+    }
+    assert revised[0].verdict == "supported"
+    assert [item.url for item in revised[0].evidence] == [results[7].url, results[10].url]
+
+    # Leave room for the extra index entry alone. Neither it nor the truncated
+    # body may be exposed, and all earlier evidence must still be present.
+    index_cost = expanded.context_counts["evidence_index"] - baseline.context_counts["evidence_index"]
+    reasoner.settings = replace(reasoner.settings, agent_context_max_tokens=baseline.context_counts["total_estimated"] + index_cost)
+    reasoner._refine_after_critic(claims, downgraded_indices={0}, retrieval_bundle=_bundle(*results),
+                                 fetched_bodies={"r8": original_body})
+    limited_baseline = prompts.pop()
+    revised = reasoner._refine_after_critic(claims, downgraded_indices={0}, retrieval_bundle=_bundle(*results),
+                                           fetched_bodies=bodies)
+    limited = prompts.pop()
+    assert limited == limited_baseline
+    assert limited.citable_result_ids == limited_baseline.citable_result_ids
+    assert limited.context_counts["total_estimated"] == limited_baseline.context_counts["total_estimated"]
+    assert [item.url for item in revised[0].evidence] == [results[7].url]
+
+
 @pytest.mark.parametrize("layer", ["evidence_summaries", "fetched_full_text"])
 @pytest.mark.parametrize("structured", [True, False])
 @pytest.mark.parametrize("trimmed", [False, True])
