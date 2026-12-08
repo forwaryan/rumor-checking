@@ -189,7 +189,7 @@ class CriticAgent:
         )
 
         try:
-            all_votes = self._collect_diverse_votes(reasoner, claim_results, lenses, ctx=ctx)
+            all_votes = self._collect_diverse_votes(reasoner, claim_results, lenses, ctx=ctx, grounded_quotes=state.grounded_quotes)
         except Exception as exc:
             logger.warning("critic_llm_failed error=%s", exc)
             return None
@@ -224,15 +224,16 @@ class CriticAgent:
         return isinstance(confidence, (int, float)) and confidence >= 0.8
 
     @staticmethod
-    def _collect_diverse_votes(reasoner, claim_results, lenses: list, *, ctx=None) -> list[set[int]]:
+    def _collect_diverse_votes(reasoner, claim_results, lenses: list, *, ctx=None, grounded_quotes=frozenset()) -> list[set[int]]:
         """Run each lens in parallel and return per-lens sets of flagged indices.
 
         When `ctx.trace_exporter` is present, each lens's runtime becomes its own
         child span under whatever `agent.critic` span is currently active, so the
         Gantt shows which lens is the bottleneck instead of one opaque critic bar.
         """
+        quote_context = {"grounded_quotes": grounded_quotes} if grounded_quotes else {}
         if len(lenses) == 1:
-            _, downgraded = reasoner.critique_claims(claim_results)
+            _, downgraded = reasoner.critique_claims(claim_results, **quote_context)
             return [set(downgraded)]
 
         parent_callback = get_progress_callback()
@@ -253,7 +254,7 @@ class CriticAgent:
             error_message: str | None = None
             try:
                 _, downgraded = reasoner.critique_claims(
-                    claim_results, lens_instruction=lens.get("instruction")
+                    claim_results, lens_instruction=lens.get("instruction"), **quote_context
                 )
                 return set(downgraded)
             except Exception as exc:

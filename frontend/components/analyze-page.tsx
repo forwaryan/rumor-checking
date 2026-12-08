@@ -446,7 +446,16 @@ export function AnalyzePage() {
         {report && runState?.status === "completed" && <RecheckPanel key={runId} report={report} disabled={isStreaming} onSubmit={handleRecheck} />}
         {report && <EvidenceList evidence={evidence} isOpen={evidenceOpen} onToggle={() => setEvidenceOpen(!evidenceOpen)} report={report} onRevealClaim={revealClaim} />}
         {report && <RetrievalHitsList hits={retrievalOnlyHits} snapshots={report.evidence_snapshots} isOpen={retrievalHitsOpen} onToggle={() => setRetrievalHitsOpen(!retrievalHitsOpen)} />}
-        {report && <TimelineSection timeline={report.timeline} isOpen={timelineOpen} onToggle={() => setTimelineOpen(!timelineOpen)} />}
+        {report && (
+          <TimelineSection
+            timeline={report.timeline}
+            omission={report.pipeline_trace?.steps.find((step) =>
+              step.stage_key === "timeline_building" && step.details?.includes("enrichment_budget_limited"),
+            )?.summary}
+            isOpen={timelineOpen}
+            onToggle={() => setTimelineOpen(!timelineOpen)}
+          />
+        )}
         {runMetrics && <RunMetricsPanel metrics={runMetrics} isOpen={metricsOpen} onToggle={() => setMetricsOpen(!metricsOpen)} />}
         {runId && !isStreaming && (report || (runState && ["completed", "failed", "cancelled", "interrupted"].includes(runState.status))) && <AgentSpanTree key={`${runId}:${runState?.status ?? "report"}`} runId={runId} isOpen={agentSpanTreeOpen} onToggle={() => setAgentSpanTreeOpen(!agentSpanTreeOpen)} />}
         <TraceTimeline traceSteps={traceSteps} isStreaming={currentStage} traceOpen={traceOpen} onToggleTrace={() => setTraceOpen(!traceOpen)} />

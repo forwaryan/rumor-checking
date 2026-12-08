@@ -9,6 +9,8 @@ from typing import Any
 
 from backend.app.agent.context_window import estimate_tokens
 
+GroundedQuote = tuple[str, str, str, str]  # claim, source URL, verbatim quote, stance
+
 
 class ContextBudgetExceeded(ValueError):
     pass
@@ -18,13 +20,15 @@ class EvidencePrompt(str):
     context_counts: Mapping[str, int]
     visible_result_ids: tuple[str, ...]
     citable_result_ids: tuple[str, ...]
+    retained_excerpts: Mapping[str, tuple[str, ...]]
 
     def __new__(cls, text: str, counts: dict[str, int], visible_result_ids: tuple[str, ...],
-                citable_result_ids: tuple[str, ...]) -> EvidencePrompt:
+                retained_excerpts: dict[str, list[str]]) -> EvidencePrompt:
         instance = super().__new__(cls, text)
         instance.context_counts = MappingProxyType(dict(counts))
         instance.visible_result_ids = visible_result_ids
-        instance.citable_result_ids = citable_result_ids
+        instance.retained_excerpts = MappingProxyType({key: tuple(texts) for key, texts in retained_excerpts.items()})
+        instance.citable_result_ids = tuple(key for key in visible_result_ids if key in retained_excerpts)
         return instance
 
 
@@ -212,11 +216,9 @@ def build_evidence_prompt(
         passages_selected=len(shaped["fetched_full_text"]),
     )
     visible_result_ids = tuple(hit["result_id"] for hit in shaped["retrieval_hits"])
-    text_result_ids = {
-        item["result_id"]
-        for key in ("evidence_summaries", "fetched_full_text")
-        for item in shaped[key]
-        if (item.get("snippet") or item.get("full_text") or "").strip()
-    }
-    citable_result_ids = tuple(result_id for result_id in visible_result_ids if result_id in text_result_ids)
-    return EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, citable_result_ids)
+    retained_excerpts: dict[str, list[str]] = {}
+    for layer, text_key in (("evidence_summaries", "snippet"), ("fetched_full_text", "full_text")):
+        for item in shaped[layer]:
+            if item[text_key].strip():
+                retained_excerpts.setdefault(item["result_id"], []).append(item[text_key])
+    return EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, retained_excerpts)

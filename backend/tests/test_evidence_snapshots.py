@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from backend.app.models.schemas import ClaimResult, Event, EvidenceItem, Report
 from backend.app.services.evidence_snapshots import (
+    anchorable_claim_quotes,
     capture_evidence_text,
     evidence_capture,
 )
@@ -45,6 +46,21 @@ def test_exact_quote_uses_captured_body_and_unicode_offsets():
     assert original.evidence_snapshots == []
     assert original.sources[0].snapshot_id is None
     assert Report.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.parametrize("report_chars", [0, 100])
+def test_anchorable_claim_quotes_follow_report_snapshot_capacity(monkeypatch, report_chars):
+    item = evidence("展馆免费开放。")
+    original = report_with(item)
+    monkeypatch.setattr("backend.app.services.evidence_snapshots._MAX_REPORT_CHARS", report_chars)
+    assert not anchorable_claim_quotes(original.claim_results)
+    with evidence_capture() as capture:
+        capture_evidence_text(url=item.url, text=item.stance_quote, kind="page_text",
+                              acquisition="fetched", extractor="article-v1")
+        expected = {(item.url, item.stance_quote)} if report_chars else set()
+        assert anchorable_claim_quotes(original.claim_results) == expected
+        bound = capture.bind_report(original).claim_results[0].evidence[0]
+    assert (bound.quote_status == "matched") == bool(expected)
 
 
 def test_generated_snippet_cannot_validate_a_quote():

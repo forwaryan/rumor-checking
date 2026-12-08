@@ -499,6 +499,7 @@ def synthesize(ctx: ToolContext, state: AgentState) -> bool:
     state.provider_claims = agent_synthesis.claim_extraction.claims
     state.claim_extraction = agent_synthesis.claim_extraction
     state.verdict = agent_synthesis.verdict
+    state.grounded_quotes = agent_synthesis.grounded_quotes
     state.retrieval_bundle, state.verdict, gap_iterations = refine_evidence_gaps(
         request=state.request, event=state.final_event, verdict=state.verdict, bundle=state.retrieval_bundle,
         retriever=ctx.retriever, verdict_engine=ctx.verdict_engine,

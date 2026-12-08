@@ -29,6 +29,7 @@ class TimelineBuild:
     source: TimelineSourceType
     completeness: int = 0
     confidence: int = 0
+    enrichment_budget_limited: bool = False
 
 
 class TimelineBuilder:
