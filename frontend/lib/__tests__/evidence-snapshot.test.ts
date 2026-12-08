@@ -308,6 +308,18 @@ describe("evidence snapshot rendering", () => {
     expect(markup).not.toContain("<mark");
   });
 
+  it("opens retained candidate page text without a claim stance or quote highlight", () => {
+    const markup = renderToStaticMarkup(createElement(RetrievalHitsList, {
+      hits: [evidence], snapshots: [snapshot], isOpen: true, onToggle: () => {},
+    }));
+    expect(markup).toContain("检索命中（未被采信）");
+    expect(markup).toContain("查看留存文本 · 网页正文（提取文本）");
+    expect(markup).toContain(snapshot.text);
+    expect(markup).not.toContain("引用于核查点");
+    expect(markup).not.toContain("立场：");
+    expect(markup).not.toContain("<mark");
+  });
+
   it.each(["supported", "conflicting"] as const)("passes publication dates and snapshots through %s claim evidence cards", (verdict) => {
     const datedEvidence = { ...evidence, published_at: "2021-03-01T00:00:00.123456Z" };
     const claim: ClaimResult = { claim: "事项", verdict, claim_type: "fact", confidence: "high", notes: "",

@@ -131,11 +131,26 @@ class EvidenceCapture:
             return item.model_copy(update={key: getattr(reference, key) for key in
                                            ("snapshot_id", "quote_status", "quote_start", "quote_end")})
 
+        # Candidate text is for manual review. Spend only the capacity left
+        # after retaining the existing citation snapshots and their page bodies.
+        page_by_url = {snapshot.url: snapshot for snapshot in captured if snapshot.kind == "page_text"}
+
+        def bind_hit(item: EvidenceItem) -> EvidenceItem:
+            if item.url in candidates_by_url:
+                return bind(item)
+            snapshot = page_by_url.get(item.url)
+            if snapshot is None or not retain(snapshot):
+                return bind(item)
+            return item.model_copy(update={
+                "snapshot_id": snapshot.snapshot_id, "stance": None, "stance_quote": None,
+                "quote_status": "not_provided", "quote_start": None, "quote_end": None,
+            })
+
         return report.model_copy(update={
             "claim_results": [claim.model_copy(update={"evidence": [bind(item) for item in claim.evidence]})
                               for claim in report.claim_results],
             "sources": [bind(item) for item in report.sources],
-            "retrieval_hits": [bind(item) for item in report.retrieval_hits],
+            "retrieval_hits": [bind_hit(item) for item in report.retrieval_hits],
             "evidence_snapshots": list(selected.values()),
         })
 
