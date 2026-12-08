@@ -36,7 +36,7 @@ function SnapshotDetails({ item, snapshots, sourceOnly = false }: { item: Eviden
       {snapshot.acquisition === "restored" && <p className="evidence-snapshot__notice">从已留存状态恢复，并非本轮重新抓取。旧检查点可能没有原始提取器元信息。</p>}
       {snapshot.truncated && <p className="evidence-snapshot__warning">文本已截断，仅保留部分内容；未出现不能据此判断原网页没有。</p>}
       {warning && <p className="evidence-snapshot__warning" role="note">{warning}</p>}
-      <p className="evidence-snapshot__notice">{highlight ? "引文已在留存文本中精确匹配。" : "留存文本供核对引用。"}文字存在不等于支持该声明。</p>
+      <p className="evidence-snapshot__notice">{highlight ? "引文已在留存文本中精确匹配。" : "留存文本供人工复核。"}文字存在不等于支持该声明。</p>
       <div className="evidence-snapshot__text" tabIndex={0} role="region" aria-label={`${item.source_name}留存文本`}>
         {highlight ? <>{highlight.before}<mark className="evidence-snapshot__quote">{highlight.quote}</mark>{highlight.after}</> : snapshot.text}
       </div>
@@ -123,12 +123,13 @@ export interface EvidenceCardProps {
   snapshots?: EvidenceSnapshot[];
   claimAccents?: ClaimAccent[];
   hideClaimBacklink?: boolean;
+  retrievalOnly?: boolean;
   // Only the overview passes this; an empty map means it has no claim attribution.
   citations?: ClaimCitations;
   onRevealClaim?: (ordinal: number) => void;
 }
 
-export function EvidenceCard({ item, snapshots, claimAccents = [], hideClaimBacklink = false, citations, onRevealClaim }: EvidenceCardProps) {
+export function EvidenceCard({ item, snapshots, claimAccents = [], hideClaimBacklink = false, retrievalOnly = false, citations, onRevealClaim }: EvidenceCardProps) {
   const tier = getSourceTierMeta(item.source_tier);
   const publishedDate = formatPublishedDate(item.published_at);
   return (
@@ -177,7 +178,7 @@ export function EvidenceCard({ item, snapshots, claimAccents = [], hideClaimBack
           ))}
         </ul>
       ) : <p className="evidence-snapshot__notice">未提供核查点引用。</p>)}
-      <SnapshotDetails item={item} snapshots={snapshots} sourceOnly={Boolean(citations)} />
+      {(!retrievalOnly || item.snapshot_id) && <SnapshotDetails item={item} snapshots={snapshots} sourceOnly={retrievalOnly || Boolean(citations)} />}
     </div>
   );
 }
@@ -214,11 +215,12 @@ export function EvidenceList({ evidence, isOpen, onToggle, report, onRevealClaim
 
 export interface RetrievalHitsListProps {
   hits: Evidence[];
+  snapshots?: EvidenceSnapshot[];
   isOpen: boolean;
   onToggle: () => void;
 }
 
-export function RetrievalHitsList({ hits, isOpen, onToggle }: RetrievalHitsListProps) {
+export function RetrievalHitsList({ hits, snapshots, isOpen, onToggle }: RetrievalHitsListProps) {
   if (hits.length === 0) return null;
 
   return (
@@ -228,7 +230,7 @@ export function RetrievalHitsList({ hits, isOpen, onToggle }: RetrievalHitsListP
         {isOpen && <>
           <div className="section-card__hint">这些是检索到、但没有被任何核查点当作判定证据的结果，仅供参考。</div>
           {hits.map((item, i) => (
-            <EvidenceCard key={`${item.url}-${i}`} item={item} />
+            <EvidenceCard key={`${item.url}-${i}`} item={item} snapshots={snapshots} retrievalOnly />
           ))}
         </>}
       </div>

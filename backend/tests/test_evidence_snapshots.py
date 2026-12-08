@@ -86,7 +86,7 @@ def test_content_identity_ignores_capture_time_but_tracks_content_and_url():
     assert len({snapshot.snapshot_id for snapshot in snapshots}) == 3
 
 
-def test_capture_is_bounded_and_excludes_uncited_or_private_sources():
+def test_capture_is_bounded_and_excludes_unlisted_or_private_sources():
     with evidence_capture() as capture:
         capture_evidence_text(url="https://example.org/unused", text="无引用的网页", kind="page_text",
                               acquisition="fetched", extractor="article-v1")
@@ -98,6 +98,43 @@ def test_capture_is_bounded_and_excludes_uncited_or_private_sources():
     assert len(result.evidence_snapshots) == 1
     assert len(result.evidence_snapshots[0].text) == 24000
     assert result.evidence_snapshots[0].truncated
+
+
+@pytest.mark.parametrize("remaining_chars", [0, 100])
+def test_retains_listed_candidate_body_after_cited_text(monkeypatch, remaining_chars):
+    cited = evidence("展馆周三开放。")
+    hit = evidence(url="https://example.org/rates")
+    summary_only = evidence(url="https://example.org/summary")
+    private = evidence(url="http://127.0.0.1/private")
+    original = report_with(cited).model_copy(update={"retrieval_hits": [hit, summary_only, private]})
+    candidate_text = "展馆周三需购买门票。"
+    cited_text = "展馆周三开放。入场请预约。"
+    monkeypatch.setattr("backend.app.services.evidence_snapshots._MAX_REPORT_CHARS", len(cited_text) + remaining_chars)
+
+    with evidence_capture() as capture:
+        for url, text in [(hit.url, candidate_text), (private.url, "内部正文"), (cited.url, cited_text)]:
+            capture_evidence_text(url=url, text=text, kind="page_text", acquisition="fetched", extractor="article-v1")
+        capture_evidence_text(url=summary_only.url, text="原始搜索摘要", kind="search_snippet",
+                              acquisition="retrieved", extractor="search-snippet-v1")
+        baseline = capture.bind_report(original.model_copy(update={"retrieval_hits": []}))
+        result = capture.bind_report(original)
+        assert capture.bind_report(result) == result
+
+    assert result.claim_results == baseline.claim_results
+    assert result.sources == baseline.sources
+    assert result.evidence_snapshots[0] == baseline.evidence_snapshots[0]
+    candidate, *other_hits = result.retrieval_hits
+    assert other_hits == [summary_only.model_copy(update={"quote_status": "not_provided"}),
+                          private.model_copy(update={"quote_status": "not_provided"})]
+    assert candidate.stance is None and candidate.stance_quote is None and candidate.quote_status == "not_provided"
+    assert candidate.quote_start is None and candidate.quote_end is None
+    if remaining_chars:
+        _, review = result.evidence_snapshots
+        assert (review.url, review.kind, review.text) == (hit.url, "page_text", candidate_text)
+        assert candidate.snapshot_id == review.snapshot_id
+    else:
+        assert result.evidence_snapshots == baseline.evidence_snapshots
+        assert candidate.snapshot_id is None
 
 
 def test_capture_context_isolated_and_shared_across_copied_threads():

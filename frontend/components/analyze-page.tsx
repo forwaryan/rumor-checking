@@ -445,7 +445,7 @@ export function AnalyzePage() {
         {report && <details className="result-method"><summary>核查方法与评分细节</summary><CredibilityHeader report={report} reportProvenance={reportProvenance} />{report.risks.length > 1 && <ul className="result-method__risks">{report.risks.slice(1).map((risk, i) => <li key={`${risk}-${i}`}>{risk}</li>)}</ul>}</details>}
         {report && runState?.status === "completed" && <RecheckPanel key={runId} report={report} disabled={isStreaming} onSubmit={handleRecheck} />}
         {report && <EvidenceList evidence={evidence} isOpen={evidenceOpen} onToggle={() => setEvidenceOpen(!evidenceOpen)} report={report} onRevealClaim={revealClaim} />}
-        {report && <RetrievalHitsList hits={retrievalOnlyHits} isOpen={retrievalHitsOpen} onToggle={() => setRetrievalHitsOpen(!retrievalHitsOpen)} />}
+        {report && <RetrievalHitsList hits={retrievalOnlyHits} snapshots={report.evidence_snapshots} isOpen={retrievalHitsOpen} onToggle={() => setRetrievalHitsOpen(!retrievalHitsOpen)} />}
         {report && <TimelineSection timeline={report.timeline} isOpen={timelineOpen} onToggle={() => setTimelineOpen(!timelineOpen)} />}
         {runMetrics && <RunMetricsPanel metrics={runMetrics} isOpen={metricsOpen} onToggle={() => setMetricsOpen(!metricsOpen)} />}
         {runId && !isStreaming && (report || (runState && ["completed", "failed", "cancelled", "interrupted"].includes(runState.status))) && <AgentSpanTree key={`${runId}:${runState?.status ?? "report"}`} runId={runId} isOpen={agentSpanTreeOpen} onToggle={() => setAgentSpanTreeOpen(!agentSpanTreeOpen)} />}
