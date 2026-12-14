@@ -530,6 +530,43 @@ export interface AnalysisRun {
   stop_reason: string | null;
 }
 
+export interface EvidenceHitObservation {
+  index: number;
+  fetch: "not_run" | "completed" | "failed" | "unknown";
+  packing: "not_run" | "summary" | "body" | "both" | "index_only" | "over_budget" | "mixed" | "unknown";
+  accepted: number | null;
+  rejected: number | null;
+  citation: "cited" | "not_cited" | "unknown";
+}
+
+export interface EvidenceObservation {
+  first_issue: "retrieval_failed" | "retrieval_partial" | "retrieval_empty" | "fetch_failed" | "pack_over_budget" | "id_rejected" | "synthesis_warning" | "quote_unmatched" | "quote_unavailable" | "run_failed" | "budget_exhausted" | null;
+  retrieval: "not_run" | "completed" | "empty" | "failed" | "partial" | "unknown";
+  raw_results: number | null;
+  canonical_results: number | null;
+  initial_retrieval_ms: number | null;
+  fetch_ms: number | null;
+  synthesis_ms: number | null;
+  fetches: number;
+  fetch_failures: number;
+  packs: number;
+  blocked_packs: number;
+  rejected_ids: number;
+  matched_quotes: number | null;
+  unmatched_quotes: number | null;
+  unavailable_quotes: number | null;
+  verdicts: Verdict[] | null;
+  hits: EvidenceHitObservation[] | null;
+}
+
+export interface AnalysisRunDiagnostics {
+  status: AnalysisRun["status"];
+  stop_reason: "user_cancelled" | "call_budget_exhausted" | "token_budget_exhausted" | "deadline_exceeded" | "unknown" | null;
+  llm_calls: number;
+  reserved_tokens: number;
+  observation: EvidenceObservation | null;
+}
+
 export interface AnalysisRecheckRequest {
   claim_indices: number[];
   source_urls: string[];

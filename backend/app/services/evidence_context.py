@@ -22,6 +22,7 @@ class EvidencePrompt(str):
     context_counts: Mapping[str, int]
     visible_result_ids: tuple[str, ...]
     citable_result_ids: tuple[str, ...]
+    budget_omissions: frozenset[str] = frozenset()
     retained_excerpts: Mapping[str, tuple[str, ...]]
     retained_summaries: Mapping[str, str]
 
@@ -226,4 +227,10 @@ def build_evidence_prompt(
             if item[text_key].strip():
                 retained_excerpts.setdefault(item["result_id"], []).append(item[text_key])
     retained_summaries = {entry["result_id"]: entry["snippet"] for entry in shaped["evidence_summaries"]}
-    return EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, retained_excerpts, retained_summaries)
+    prompt = EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, retained_excerpts, retained_summaries)
+    # Deferred excerpts can be recovered above. Only report actual budget omissions.
+    prompt.budget_omissions = frozenset(
+        (seen_ids - set(visible_result_ids))
+        | {item["result_id"] for item in (*deferred_summaries, *deferred_passages) if item["result_id"] not in retained_excerpts}
+    )
+    return prompt

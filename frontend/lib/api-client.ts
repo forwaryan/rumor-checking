@@ -1,6 +1,7 @@
 import type {
   AnalyzeRequest,
   AnalysisRun,
+  AnalysisRunDiagnostics,
   AnalysisRunHistory,
   AnalysisRunComparison,
   AnalysisRecheckRequest,
@@ -840,6 +841,53 @@ async function requestRunDetails(runId: string, resource: string, signal?: Abort
   const response = await fetch(`${getApiBase()}/api/v1/analysis-runs/${encodeURIComponent(runId)}/${resource}`, { cache: "no-store", signal });
   if (!response.ok) throw new ApiClientError("暂时无法读取核查版本，请稍后重试。", response.status);
   return response.json();
+}
+
+export async function getRunDiagnostics(runId: string, signal?: AbortSignal): Promise<AnalysisRunDiagnostics> {
+  const value = await requestRunDetails(runId, "diagnostics", signal);
+  const invalid = () => new ApiClientError("诊断记录格式无效。");
+  const count = (v: unknown) => {
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) throw invalid();
+    return v;
+  };
+  const optional = (v: unknown) => v === null ? null : count(v);
+  if (!isObject(value)) throw invalid();
+  const status = ensureLiteral(value.status, ["queued", "running", "completed", "failed", "interrupted", "cancelled"] as const);
+  if (!status) throw invalid();
+  const result: AnalysisRunDiagnostics = {
+    status, llm_calls: count(value.llm_calls), reserved_tokens: count(value.reserved_tokens), observation: null,
+    stop_reason: value.stop_reason === null ? null : ensureLiteral(value.stop_reason, ["user_cancelled", "call_budget_exhausted", "token_budget_exhausted", "deadline_exceeded"] as const) ?? "unknown",
+  };
+  const o = value.observation;
+  if (o === null) return result;
+  if (!isObject(o) || !(o.hits === null || (Array.isArray(o.hits) && o.hits.length <= 8)) || !(o.verdicts === null || Array.isArray(o.verdicts))) throw invalid();
+  const issue = ensureLiteral(o.first_issue, ["retrieval_failed", "retrieval_partial", "retrieval_empty", "fetch_failed", "pack_over_budget", "id_rejected", "synthesis_warning", "quote_unmatched", "quote_unavailable", "run_failed", "budget_exhausted"] as const);
+  if (o.first_issue !== null && !issue) throw invalid();
+  result.observation = {
+    first_issue: issue,
+    retrieval: ensureLiteral(o.retrieval, ["not_run", "completed", "empty", "failed", "partial"] as const) ?? "unknown",
+    raw_results: optional(o.raw_results), canonical_results: optional(o.canonical_results),
+    initial_retrieval_ms: optional(o.initial_retrieval_ms), fetch_ms: optional(o.fetch_ms), synthesis_ms: optional(o.synthesis_ms),
+    fetches: count(o.fetches), fetch_failures: count(o.fetch_failures), packs: count(o.packs), blocked_packs: count(o.blocked_packs),
+    rejected_ids: count(o.rejected_ids), matched_quotes: optional(o.matched_quotes), unmatched_quotes: optional(o.unmatched_quotes),
+    unavailable_quotes: optional(o.unavailable_quotes),
+    verdicts: o.verdicts?.map(v => {
+      const verdict = ensureLiteral(v, ["supported", "refuted", "insufficient", "conflicting"] as const);
+      if (!verdict) throw invalid();
+      return verdict;
+    }) ?? null,
+    hits: o.hits?.map((hit, i) => {
+      if (!isObject(hit) || hit.index !== i + 1) throw invalid();
+      const citation = ensureLiteral(hit.citation, ["cited", "not_cited", "unknown"] as const);
+      if (!citation) throw invalid();
+      return {
+        index: i + 1, citation, accepted: optional(hit.accepted), rejected: optional(hit.rejected),
+        fetch: ensureLiteral(hit.fetch, ["not_run", "completed", "failed"] as const) ?? "unknown",
+        packing: ensureLiteral(hit.packing, ["not_run", "summary", "body", "both", "index_only", "over_budget", "mixed"] as const) ?? "unknown",
+      };
+    }) ?? null,
+  };
+  return result;
 }
 
 export async function getAnalysisRunHistory(runId: string, signal?: AbortSignal): Promise<AnalysisRunHistory> {

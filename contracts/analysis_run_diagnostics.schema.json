@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rumor-checking.local/contracts/analysis_run_diagnostics.schema.json",
+  "$defs": {
+    "EvidenceHitObservation": {
+      "properties": {
+        "index": {"maximum": 8, "minimum": 1, "title": "Index", "type": "integer"},
+        "fetch": {"enum": ["not_run", "completed", "failed", "unknown"], "title": "Fetch", "type": "string"},
+        "packing": {"enum": ["not_run", "summary", "body", "both", "index_only", "over_budget", "mixed", "unknown"], "title": "Packing", "type": "string"},
+        "accepted": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Accepted"},
+        "rejected": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Rejected"},
+        "citation": {"enum": ["cited", "not_cited", "unknown"], "title": "Citation", "type": "string"}
+      },
+      "required": ["index", "fetch", "packing", "accepted", "rejected", "citation"],
+      "title": "EvidenceHitObservation",
+      "type": "object"
+    },
+    "EvidenceObservation": {
+      "properties": {
+        "first_issue": {"anyOf": [{"enum": ["retrieval_failed", "retrieval_partial", "retrieval_empty", "fetch_failed", "pack_over_budget", "id_rejected", "synthesis_warning", "quote_unmatched", "quote_unavailable", "run_failed", "budget_exhausted"], "type": "string"}, {"type": "null"}], "title": "First Issue"},
+        "retrieval": {"enum": ["not_run", "completed", "empty", "failed", "partial", "unknown"], "title": "Retrieval", "type": "string"},
+        "raw_results": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Raw Results"},
+        "canonical_results": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Canonical Results"},
+        "initial_retrieval_ms": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Initial Retrieval Ms"},
+        "fetch_ms": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Fetch Ms"},
+        "synthesis_ms": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Synthesis Ms"},
+        "fetches": {"minimum": 0, "title": "Fetches", "type": "integer"},
+        "fetch_failures": {"minimum": 0, "title": "Fetch Failures", "type": "integer"},
+        "packs": {"minimum": 0, "title": "Packs", "type": "integer"},
+        "blocked_packs": {"minimum": 0, "title": "Blocked Packs", "type": "integer"},
+        "rejected_ids": {"minimum": 0, "title": "Rejected Ids", "type": "integer"},
+        "matched_quotes": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Matched Quotes"},
+        "unmatched_quotes": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Unmatched Quotes"},
+        "unavailable_quotes": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Unavailable Quotes"},
+        "verdicts": {"anyOf": [{"items": {"enum": ["supported", "refuted", "insufficient", "conflicting"], "type": "string"}, "type": "array"}, {"type": "null"}], "title": "Verdicts"},
+        "hits": {"anyOf": [{"items": {"$ref": "#/$defs/EvidenceHitObservation"}, "maxItems": 8, "type": "array"}, {"type": "null"}], "title": "Hits"}
+      },
+      "required": ["first_issue", "retrieval", "raw_results", "canonical_results", "initial_retrieval_ms", "fetch_ms", "synthesis_ms", "fetches", "fetch_failures", "packs", "blocked_packs", "rejected_ids", "matched_quotes", "unmatched_quotes", "unavailable_quotes", "verdicts", "hits"],
+      "title": "EvidenceObservation",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "status": {"enum": ["queued", "running", "completed", "failed", "interrupted", "cancelled"], "title": "Status", "type": "string"},
+    "stop_reason": {"anyOf": [{"enum": ["user_cancelled", "call_budget_exhausted", "token_budget_exhausted", "deadline_exceeded", "unknown"], "type": "string"}, {"type": "null"}], "title": "Stop Reason"},
+    "llm_calls": {"minimum": 0, "title": "Llm Calls", "type": "integer"},
+    "reserved_tokens": {"minimum": 0, "title": "Reserved Tokens", "type": "integer"},
+    "observation": {"anyOf": [{"$ref": "#/$defs/EvidenceObservation"}, {"type": "null"}]}
+  },
+  "required": ["status", "stop_reason", "llm_calls", "reserved_tokens", "observation"],
+  "title": "AnalysisRunDiagnostics",
+  "type": "object"
+}

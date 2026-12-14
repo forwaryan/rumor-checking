@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { retrievalOnlyIndices } from "@/components/analyze-page";
+import { describeHit } from "@/components/run-diagnostics";
 import {
   createAnalysisRun,
   getAnalysisRun,
+  getRunDiagnostics,
   parseAnalysisRun,
   parseAnalysisRunEvent,
   resumeAnalysisRun,
@@ -23,6 +26,46 @@ const snapshot = {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("analysis run API", () => {
+  it("reads private diagnostics on demand and distinguishes a rejected index from no observed citation", async () => {
+    const hit = { index: 1, fetch: "not_run", packing: "index_only", accepted: 0, rejected: 1, citation: "not_cited" };
+    const response = { status: "completed", llm_calls: 1, reserved_tokens: 5, stop_reason: null, observation: {
+      first_issue: "id_rejected", retrieval: "completed", raw_results: 1, canonical_results: 1,
+      initial_retrieval_ms: 3, fetch_ms: null, synthesis_ms: 6, fetches: 0, fetch_failures: 0, packs: 1,
+      blocked_packs: 0, rejected_ids: 1, matched_quotes: 0, unmatched_quotes: 0, unavailable_quotes: 0,
+      verdicts: ["insufficient"], hits: [hit],
+    } };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...response, raw_input: "private" }))
+      .mockResolvedValueOnce(Response.json({ ...response, observation: null }))
+      .mockResolvedValueOnce(Response.json({ ...response, observation: { ...response.observation, first_issue: "private" } }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(getRunDiagnostics("invalid")).rejects.toThrow("编号无效");
+    const diagnostic = await getRunDiagnostics(runId);
+    expect(fetch.mock.calls[0]).toEqual([`/api/v1/analysis-runs/${runId}/diagnostics`, expect.objectContaining({ cache: "no-store" })]);
+    expect(diagnostic).toEqual(response);
+    const first = diagnostic.observation!.hits![0];
+    expect(describeHit(first)).toContain("只有索引，没有可引用摘录。编号校验 1 次，通过 0 次，拒绝 1 次");
+    expect(describeHit({ ...first, rejected: 0 })).toContain("未观察到编号校验");
+    expect(describeHit(first)).toContain("未观察到 Agent 正文抓取工具的结果");
+    expect(describeHit(first)).not.toContain("未执行正文抓取");
+    expect((await getRunDiagnostics(runId)).observation).toBeNull();
+    await expect(getRunDiagnostics(runId)).rejects.toThrow("诊断记录格式无效");
+    const ambiguous = { index: 1, fetch: "unknown", packing: "unknown", accepted: null, rejected: null, citation: "unknown" };
+    fetch.mockResolvedValueOnce(Response.json({ ...response, observation: { ...response.observation, hits: [ambiguous] } }));
+    const unknown = (await getRunDiagnostics(runId)).observation!.hits![0];
+    expect(unknown).toEqual(ambiguous);
+    expect(describeHit(unknown)).toContain("编号校验归属未知。核查点引用归属未知");
+    expect(describeHit(unknown)).not.toContain("未引用");
+  });
+
+  it("keeps the real uncited positions for hits sharing a URL or summary", () => {
+    const first = { url: "https://example.org/one", title: "甲", snippet: "摘要", published_at: "2026-09-04" };
+    const hits = [first, { ...first, title: "乙" }, { ...first, snippet: "" }, { ...first, published_at: "2026-09-03" }];
+    const report = parseReport({ retrieval_hits: hits, sources: [first], claim_results: [{ claim: "合成", evidence: [first] }] });
+    expect(retrievalOnlyIndices(report)).toEqual([1, 2, 3]);
+    expect(retrievalOnlyIndices({ ...report, sources: [], claim_results: [] })).toEqual([0, 1, 2, 3]);
+    expect(retrievalOnlyIndices(parseReport({ retrieval_hits: [first, first], claim_results: [{ claim: "合成", evidence: [first] }] }))).toEqual([]);
+  });
+
   it("preserves changed source URLs independently of verdict changes and defaults old comparisons", async () => {
     const comparison = { run_id: runId, parent_run_id: "b".repeat(32), changes: [], added_source_urls: [], removed_source_urls: [] };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ ...comparison, changed_source_urls: ["https://example.org/source", 123] }))
