@@ -461,7 +461,7 @@ export function AnalyzePage() {
         )}
         {runMetrics && <RunMetricsPanel metrics={runMetrics} isOpen={metricsOpen} onToggle={() => setMetricsOpen(!metricsOpen)} />}
         {runId && !isStreaming && (report || (runState && ["completed", "failed", "cancelled", "interrupted"].includes(runState.status))) && <AgentSpanTree key={`${runId}:${runState?.status ?? "report"}`} runId={runId} isOpen={agentSpanTreeOpen} onToggle={() => setAgentSpanTreeOpen(!agentSpanTreeOpen)} />}
-        <TraceTimeline traceSteps={traceSteps} isStreaming={currentStage} traceOpen={traceOpen} onToggleTrace={() => setTraceOpen(!traceOpen)} />
+        <TraceTimeline traceSteps={traceSteps} pipelineTrace={report?.pipeline_trace} isStreaming={currentStage} traceOpen={traceOpen} onToggleTrace={() => setTraceOpen(!traceOpen)} />
       </div>
     </main>
   );

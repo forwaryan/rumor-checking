@@ -118,10 +118,10 @@ export interface TraceStep {
   note: string | null;
   llmCalls: TraceLlmCall[];
   subEvents: TraceSubEvent[];
-  startedAt: string;
+  startedAt: string | null;
   endedAt: string | null;
   durationMs: number | null;
-  offsetMs: number;
+  offsetMs: number | null;
   parentKey: string | null;
   children: TraceStep[];
   isParallelGroup: boolean;

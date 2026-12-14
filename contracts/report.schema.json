@@ -314,7 +314,13 @@
                 "items": {
                   "type": "string"
                 }
-              }
+              },
+              "started_at": { "type": ["string", "null"] },
+              "ended_at": { "type": ["string", "null"] },
+              "duration_ms": { "type": ["integer", "null"] },
+              "offset_ms": { "type": ["integer", "null"] },
+              "is_parallel_group": { "type": "boolean", "default": false },
+              "parent_stage_key": { "type": ["string", "null"] }
             }
           }
         }

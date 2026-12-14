@@ -1,4 +1,9 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { TraceTimeline } from "@/components/trace-timeline";
+import { parseAnalysisRun, parseAnalysisRunEvent, parseReport } from "@/lib/api-client";
+import { buildAnalysisRequest, createRunSession } from "@/lib/run-session";
 import {
   applyBackendTiming,
   deriveTraceSteps,
@@ -489,6 +494,176 @@ describe("deriveTraceSteps · parallel group synthesis", () => {
     const steps = deriveTraceSteps(events);
     expect(steps[0].status).toBe("running");
     expect(steps[0].durationMs).toBe(null);
+  });
+});
+
+describe("initial retrieval timing", () => {
+  const start = "2026-03-20T00:00:00.013Z";
+  const end = "2026-03-20T00:00:00.053Z";
+  const live = [
+    stage("retrieval_initial", "running", "首轮", [], start),
+    stage("retrieval_initial", "warning", "已检索", [], end),
+    retrieval("retrieval_initial", "late log", "不计入耗时"),
+    stage("retrieval_follow_up", "running", "追加", [], end),
+    stage("retrieval_follow_up", "completed", "追加返回", [], "2026-03-20T00:00:01Z"),
+    complete(),
+  ];
+
+  it.each(["retrieval_initial", "initial_retrieval"])("renders saved %s with or without a live subscription", (stage_key) => {
+    for (const duration_ms of [0, 40]) {
+      const pipelineTrace = parseReport({ pipeline_trace: { steps: [{
+        stage_key, status: "warning", started_at: start, ended_at: duration_ms === 0 ? start : end, duration_ms, offset_ms: 13,
+      }] } }).pipeline_trace;
+      for (const events of [live, [], [live[3], live[4]]]) {
+        const traceSteps = applyBackendTiming(deriveTraceSteps(events), pipelineTrace);
+        const html = renderToStaticMarkup(createElement(TraceTimeline, {
+          traceSteps, pipelineTrace, traceOpen: true, isStreaming: false, onToggleTrace: () => {},
+        }));
+        expect(html.match(/首轮检索/g)).toHaveLength(1);
+        expect(html).toContain(`耗时 ${duration_ms}ms`);
+        expect(html).toContain("开始 +13ms");
+      }
+    }
+  });
+
+  function render(events: AnalysisLiveEvent[], report?: ReturnType<typeof parseReport>) {
+    const pipelineTrace = report?.pipeline_trace;
+    const traceSteps = applyBackendTiming(deriveTraceSteps(events), pipelineTrace);
+    return renderToStaticMarkup(createElement(TraceTimeline, {
+      traceSteps, pipelineTrace, traceOpen: true, isStreaming: !report, onToggleTrace: () => {},
+    }));
+  }
+
+  it.each([
+    ["fast", "completed", 63], ["fast", "warning", 63], ["deep", "completed", 171], ["deep", "warning", 171],
+  ] as const)("%s stops ticking on the final GET with %s", async (mode, status, duration_ms) => {
+    const run_id = "a".repeat(32);
+    const running = parseAnalysisRun({ run_id, mode, status: "running" });
+    const done = parseAnalysisRun({ run_id, mode, status: "completed", last_event_id: 4, report: {
+      pipeline_trace: { steps: [{ stage_key: "initial_retrieval", status, summary: "检索结束", started_at: start,
+        ended_at: new Date(Date.parse(start) + duration_ms).toISOString(), offset_ms: 13, duration_ms }] },
+    } });
+    const events: AnalysisLiveEvent[] = [];
+    const calls: string[] = [];
+    const session = createRunSession({ request: buildAnalysisRequest("合成查询", mode) }, {
+      create: async () => { calls.push("create"); return running; },
+      get: async () => { calls.push("get"); return done; },
+      stream: async (_, after, receive) => { calls.push(`stream:${after}`); receive(1, live[0]); },
+      resume: async () => { throw Error("unexpected resume"); },
+      wait: async () => { throw Error("unexpected retry"); },
+    });
+    const run = await session.watch({
+      onRun() {}, onConnection() {}, onEvent(event) { events.push(event); },
+    }, new AbortController().signal);
+    expect(calls).toEqual(["create", "stream:0", "get"]);
+    expect(render(events)).toContain("已运行");
+    for (const input of [events, []]) {
+      const html = render(input, run.report!);
+      expect(html).not.toMatch(/进行中|已运行/);
+      expect(html).toContain(status === "completed" ? "完成" : "降级");
+      expect(html).toContain(`耗时 ${duration_ms}ms`);
+    }
+  });
+
+  const session: AnalysisLiveEvent = { type: "session", run_id: "r", trace_id: "", input_type: "auto",
+    preview: "", summary: "", emitted_at: start };
+  const previous = [session, stage("normalize_input", "completed", ""),
+    stage("retrieval_initial", "running", "", [], "2026-03-20T00:00:00.035Z"),
+    stage("retrieval_initial", "completed", "", [], "2026-03-20T00:00:00.117Z")];
+  const restarted = [...previous, session, stage("normalize_input", "running", "", [], "2026-03-20T00:00:01Z"),
+    stage("normalize_input", "completed", "", [], "2026-03-20T00:00:01.060Z")];
+  const newStart = "2026-03-20T00:00:01.091Z";
+  const partial = [...restarted, stage("initial_retrieval", "running", "", [], newStart)];
+
+  it.each([null, 0, 33, "absent"])("never borrows the previous search after resume with %s", (measurement) => {
+    const measured = typeof measurement === "number";
+    const absent = measurement === "absent";
+    const report = parseReport({ pipeline_trace: { steps: [{ stage_key: "initial_retrieval",
+      status: absent ? "skipped" : "completed", started_at: absent ? null : newStart,
+      ended_at: measured ? new Date(Date.parse(newStart) + measurement).toISOString() : null,
+      duration_ms: measured ? measurement : null, offset_ms: absent ? null : 91 }] } });
+    for (const prefix of [previous, absent ? restarted : partial, []]) {
+      const row = render(prefix, report).split("首轮检索")[1].split("</button>")[0];
+      expect(row).not.toMatch(/耗时 82ms|开始 \+35ms|已运行/);
+      expect(row).toContain(measured ? `耗时 ${measurement}ms` : "耗时 —");
+      expect(row).toContain(absent ? "跳过" : "开始 +91ms");
+      if (absent) expect(row).not.toContain("开始 +");
+    }
+  });
+
+  it("retains a confirmed zero at the input anchor even if the previous clock was ahead", () => {
+    const instant = "2026-03-20T00:00:00Z";
+    const steps = ["input_received", "initial_retrieval"].map(stage_key => ({
+      stage_key, status: "completed", started_at: instant, ended_at: instant, duration_ms: 0, offset_ms: 0,
+    }));
+    const report = parseReport({ pipeline_trace: { steps } });
+    for (const prefix of [previous, []]) {
+      const row = render(prefix, report).split("首轮检索")[1];
+      expect(row).toContain("开始 +0ms");
+      expect(row).toContain("耗时 0ms");
+    }
+  });
+
+  it("uses only the latest session for a live offset", () => {
+    expect(deriveTraceSteps(partial).find(s => s.stageKey === "retrieval_initial")?.offsetMs).toBe(91);
+    expect(deriveTraceSteps(restarted).find(s => s.stageKey === "retrieval_initial")?.offsetMs ?? null).toBeNull();
+  });
+
+  it.each([live[1], live[2], log("retrieval_initial", "info", "迟到"),
+    stage("retrieval_initial", "running", "", [], "bad"),
+    stage("retrieval_initial", "running", "", [], "2026-03-20T00:00:00"),
+    parseAnalysisRunEvent({ event_id: 1, event: { type: "stage", stage_key: "retrieval_initial", status: "running" } })!.event!,
+  ])("does not infer a start from $type at $emitted_at", (event) => {
+    const [step] = deriveTraceSteps([event, complete()]);
+    expect(step.offsetMs).toBeNull();
+    expect(step.durationMs).toBeNull();
+    expect(render([event, complete()], parseReport({}))).not.toContain("开始 +");
+  });
+
+  it.each([
+    ["completed", "00.011990", "00.047970", "00.111220", 63],
+    ["warning", "00.963995", "00.999990", "01.000020", 0],
+  ] as const)("truncates the %s span only after subtraction, including before the report", (status, base, from, to, duration_ms) => {
+    const started_at = `2026-03-20T00:00:${from}Z`;
+    const ended_at = `2026-03-20T00:00:${to}+00:00`;
+    const events = [stage("normalize_input", "running", "", [], `2026-03-20T08:00:${base}+08:00`),
+      stage("retrieval_initial", "running", "", [], started_at), stage("retrieval_initial", status, "", [], ended_at)];
+    const later = [...events, stage("retrieval_follow_up", "running", "", [], "2026-03-20T00:00:01.250Z"),
+      stage("retrieval_follow_up", "completed", "", [], "2026-03-20T00:00:01.750Z"), log("retrieval_initial", "info", "迟到")];
+    const report = parseReport({ pipeline_trace: { steps: [{ stage_key: "initial_retrieval", status,
+      started_at, ended_at, duration_ms, offset_ms: 35 }] } });
+    expect(render(events.slice(0, 2))).toContain("已运行");
+    for (const html of [render(events), render(later), render(later, report), render([], report)]) {
+      const row = html.split("首轮检索")[1].split("</button>")[0];
+      expect(row).toContain(`耗时 ${duration_ms}ms`);
+      expect(row).toContain("开始 +35ms");
+    }
+  });
+
+  it("rejects a reversed pair even within a single millisecond", () => {
+    const steps = deriveTraceSteps([stage("retrieval_initial", "running", "", [], "2026-03-20T00:00:00.041091Z"),
+      stage("retrieval_initial", "completed", "", [], "2026-03-20T00:00:00.041090Z")]);
+    expect(steps[0].durationMs).toBeNull();
+  });
+
+  it("compares absolute instants and rejects a terminal without a time zone", () => {
+    const anchor = stage("normalize_input", "running", "", [], "2026-03-20T08:00:00+08:00");
+    const naiveEnd = stage("retrieval_initial", "warning", "", [], end.slice(0, -1));
+    expect(deriveTraceSteps([anchor, live[0], naiveEnd])[1]).toMatchObject({ offsetMs: 13, durationMs: null });
+    const skew = stage("retrieval_initial", "completed", "", [], "2026-03-20T00:00:00.002Z");
+    expect(deriveTraceSteps([anchor, live[0], live[1], skew])[1].durationMs).toBe(40);
+  });
+
+  it("keeps real stage timing over an old anchor marker and ignores late provider events", () => {
+    const steps = deriveTraceSteps(live);
+    const marker = { started_at: start, ended_at: start, duration_ms: 0, offset_ms: 0 };
+    expect(applyBackendTiming(steps, { steps: [
+      { stage_key: "input_received", ...marker }, { stage_key: "initial_retrieval", ...marker },
+    ] })[0].durationMs).toBe(40);
+    expect(steps[1].durationMs).toBe(947);
+    for (const event of live.slice(0, 3)) {
+      expect(deriveTraceSteps([event, complete()])[0].durationMs).toBeNull();
+    }
   });
 });
 

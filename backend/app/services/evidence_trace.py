@@ -8,7 +8,7 @@ from threading import Lock, local
 
 from backend.app.models.schemas import EvidenceObservation, Report
 from backend.app.services.contract_utils import ensure_datetime_string_or_empty
-from backend.app.services.progress import get_progress_callback
+from backend.app.services.progress import get_progress_callback, stage_elapsed_ms, timing_stage_key
 
 
 def _hit_key(item) -> int:
@@ -49,7 +49,7 @@ class EvidenceTrace:
             self.canonical += counts["canonical_result_count"]
 
     def stage(self, event):
-        key = event.get("stage_key")
+        key = timing_stage_key(event.get("stage_key", ""))
         if event.get("type") != "stage" or key not in {"retrieval_initial", "investigation_fetch", "agent_synthesis"}:
             return
         status = event["status"]
@@ -57,9 +57,9 @@ class EvidenceTrace:
         if status == "running":
             self.starts.setdefault(key, timestamp)
         elif status in {"completed", "error", "warning"} and key in self.starts:
-            elapsed = (timestamp - self.starts[key]).total_seconds()
-            if elapsed >= 0:
-                self.durations[key] = int(1000 * elapsed)
+            elapsed = stage_elapsed_ms(self.starts[key], timestamp)
+            if elapsed is not None:
+                self.durations[key] = elapsed
         if key == "agent_synthesis" and status in {"warning", "error"}:
             self.issue("synthesis_warning")
 

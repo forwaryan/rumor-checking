@@ -516,7 +516,8 @@ function parseLiveEvent(value: unknown): AnalysisLiveEvent | null {
   }
 
   const type = ensureString(value.type);
-  const emittedAt = ensureTimestamp(value.emitted_at);
+  // A stage needs the recorded timestamp. Receipt time cannot establish its duration.
+  const emittedAt = type === "stage" ? ensureString(value.emitted_at) : ensureTimestamp(value.emitted_at);
 
   if (type === "session") {
     const event: AnalysisLiveSessionEvent = {

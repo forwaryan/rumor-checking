@@ -2,11 +2,16 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
-from datetime import datetime
 
 from backend.app.models.schemas import AnalyzeRequest, NormalizedEvent, PipelineTrace, PipelineTraceStep, Report
 from backend.app.services.claim_extractor import ClaimExtraction
-from backend.app.services.progress import StageTimingCollector, get_stage_timing_collector
+from backend.app.services.contract_utils import parse_stage_time
+from backend.app.services.progress import (
+    StageTimingCollector,
+    get_stage_timing_collector,
+    stage_elapsed_ms,
+    timing_stage_key,
+)
 from backend.app.services.question_intent import is_broad_trend_question
 from backend.app.services.question_resolver import QuestionResolution
 from backend.app.services.retrieval_models import RetrievalBundle, SearchResult
@@ -47,33 +52,26 @@ def _iter_top_results(bundle: RetrievalBundle | None, limit: int = 3) -> Iterabl
     return [_result_line(item) for item in ordered[:limit]]
 
 
-def _parse_iso(ts: str | None) -> datetime | None:
-    if not ts:
-        return None
-    try:
-        return datetime.fromisoformat(ts)
-    except (TypeError, ValueError):
-        return None
-
-
 def _apply_stage_timing(steps: list[PipelineTraceStep], collector: StageTimingCollector | None) -> None:
     """Attach started_at/ended_at/duration_ms/offset_ms to each step in place.
 
     The collector was recorded live as ``emit_stage`` calls fired during the
     run; we now project those timestamps onto the deterministic step order
-    produced by the builder. Steps that never emitted a stage event (e.g. the
-    synthetic input_received / normalization steps that describe pre-pipeline
-    state) receive a duration_ms of 0 and inherit the run's t=0 anchor so the
-    frontend renders them as instant markers instead of guessing.
+    produced by the builder. Synthetic markers like input_received inherit
+    the run's t=0 anchor. An unmeasured initial search stays unknown.
     """
     if collector is None:
         return
     anchor_str = collector.earliest_started_at()
-    anchor = _parse_iso(anchor_str)
+    anchor = parse_stage_time(anchor_str)
     if anchor is None:
         return
     for step in steps:
         entry = collector.get(step.stage_key)
+        if timing_stage_key(step.stage_key) == "retrieval_initial":
+            # A checkpoint or parallel path can supply results without a timed search.
+            if entry is None or step.duration_ms is not None:
+                continue
         if entry is None:
             # No stage event ever fired for this key. Anchor it at t=0 as an
             # instant marker so the row still renders.
@@ -84,12 +82,74 @@ def _apply_stage_timing(steps: list[PipelineTraceStep], collector: StageTimingCo
             continue
         step.started_at = entry.started_at
         step.ended_at = entry.ended_at
-        started = _parse_iso(entry.started_at)
-        ended = _parse_iso(entry.ended_at)
-        if started is not None:
-            step.offset_ms = max(0, int((started - anchor).total_seconds() * 1000))
-        if started is not None and ended is not None:
-            step.duration_ms = max(0, int((ended - started).total_seconds() * 1000))
+        started = parse_stage_time(entry.started_at)
+        ended = parse_stage_time(entry.ended_at)
+        step.offset_ms = stage_elapsed_ms(anchor, started)
+        step.duration_ms = stage_elapsed_ms(started, ended)
+
+
+def restore_initial_timing(trace: PipelineTrace, events: Iterable[dict]) -> PipelineTraceStep | None:
+    """Return the changed step, if any. Only the decoded response is updated."""
+    step = next((s for s in trace.steps if timing_stage_key(s.stage_key) == "retrieval_initial"), None)
+    if step is None:
+        return None
+    # The old builder pinned an unmatched report row to the synthetic input marker.
+    input_time = next((s.started_at for s in trace.steps if s.stage_key == "input_received"), None)
+    marker = (
+        step.stage_key == "initial_retrieval" and step.duration_ms == step.offset_ms == 0
+        and input_time is not None and step.started_at == step.ended_at == input_time
+    )
+    if marker:
+        step.started_at = step.ended_at = None
+        step.offset_ms = step.duration_ms = None
+    elif step.duration_ms is not None:
+        return None
+    elif step.started_at and step.ended_at:
+        step.duration_ms = stage_elapsed_ms(parse_stage_time(step.started_at), parse_stage_time(step.ended_at))
+        return step if step.duration_ms is not None else None
+
+    collector = StageTimingCollector()
+    observed = None
+    sessions = 0
+    for event in events:
+        if event["type"] == "session":
+            collector = StageTimingCollector()  # A resumed run retains earlier sessions under the same ID.
+            sessions += 1
+            observed = None
+        elif event["type"] == "complete":
+            observed = event["duration_ms"]
+        elif event["type"] == "stage" and isinstance(event.get("stage_key"), str) and isinstance(event.get("status"), str):
+            timestamp = event.get("emitted_at")
+            if parse_stage_time(timestamp) is not None:
+                collector.record(stage_key=event["stage_key"], status=event["status"], timestamp=timestamp)
+
+    entry = collector.get(step.stage_key)
+    if entry is not None:
+        # Merge sparse observations only when the overlapping bounds agree.
+        for saved, recorded in ((step.started_at, entry.started_at), (step.ended_at, entry.ended_at)):
+            if saved and recorded and parse_stage_time(saved) != parse_stage_time(recorded):
+                return None
+        started = parse_stage_time(entry.started_at)
+        # A different stage at the same instant proves a genuine zero offset.
+        # A lone search cannot serve as its own anchor in a sparse archive.
+        anchor = collector.earliest_started_at(exclude=entry.stage_key)
+        offset = stage_elapsed_ms(parse_stage_time(anchor), started)
+        if offset is None and sessions <= 1:
+            offset = stage_elapsed_ms(parse_stage_time(input_time), started)
+        if step.offset_ms is not None and offset is not None and step.offset_ms != offset:
+            return None
+        step.started_at = step.started_at or entry.started_at
+        step.ended_at = step.ended_at or entry.ended_at
+        if step.offset_ms is None:
+            step.offset_ms = offset
+        if step.ended_at is not None:
+            elapsed = stage_elapsed_ms(started, parse_stage_time(step.ended_at))
+            if observed is None or elapsed == observed:
+                step.duration_ms = elapsed
+            return step  # A diagnostic cannot turn conflicting endpoints into a measurement.
+    if observed is not None:
+        step.duration_ms = observed
+    return step if marker or entry is not None or observed is not None else None
 
 
 class PipelineTraceBuilder:
