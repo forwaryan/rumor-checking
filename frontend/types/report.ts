@@ -540,7 +540,7 @@ export interface EvidenceHitObservation {
 }
 
 export interface EvidenceObservation {
-  first_issue: "retrieval_failed" | "retrieval_partial" | "retrieval_empty" | "fetch_failed" | "pack_over_budget" | "id_rejected" | "synthesis_warning" | "quote_unmatched" | "quote_unavailable" | "run_failed" | "budget_exhausted" | null;
+  first_issue: "retrieval_failed" | "retrieval_partial" | "retrieval_empty" | "fetch_failed" | "pack_over_budget" | "id_rejected" | "synthesis_warning" | "quote_unmatched" | "quote_unavailable" | "run_failed" | "budget_exhausted" | "agent_timeout" | "deadline_exceeded" | null;
   retrieval: "not_run" | "completed" | "empty" | "failed" | "partial" | "unknown";
   raw_results: number | null;
   canonical_results: number | null;
@@ -561,7 +561,7 @@ export interface EvidenceObservation {
 
 export interface AnalysisRunDiagnostics {
   status: AnalysisRun["status"];
-  stop_reason: "user_cancelled" | "call_budget_exhausted" | "token_budget_exhausted" | "deadline_exceeded" | "unknown" | null;
+  stop_reason: "user_cancelled" | "call_budget_exhausted" | "token_budget_exhausted" | "deadline_exceeded" | "agent_timeout" | "unknown" | null;
   llm_calls: number;
   reserved_tokens: number;
   observation: EvidenceObservation | null;

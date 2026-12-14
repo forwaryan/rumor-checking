@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { retrievalOnlyIndices } from "@/components/analyze-page";
-import { describeHit } from "@/components/run-diagnostics";
+import { describeDiagnosticOutcome, describeHit } from "@/components/run-diagnostics";
 import {
   createAnalysisRun,
   getAnalysisRun,
@@ -55,6 +55,38 @@ describe("analysis run API", () => {
     expect(unknown).toEqual(ambiguous);
     expect(describeHit(unknown)).toContain("编号校验归属未知。核查点引用归属未知");
     expect(describeHit(unknown)).not.toContain("未引用");
+  });
+
+  it.each([
+    ["agent_timeout", "agent_timeout", "Agent 执行超时"],
+    ["agent_timeout", "retrieval_empty", "Agent 执行超时"],
+    ["agent_timeout", null, "Agent 执行超时"],
+    ["deadline_exceeded", "deadline_exceeded", "整轮时间上限"],
+    ["user_cancelled", null, "按请求停止"],
+    ["call_budget_exhausted", "budget_exhausted", "调用次数上限"],
+    ["token_budget_exhausted", "budget_exhausted", "文本处理额度不足"],
+    ["private detail", null, "原因未知"],
+    [null, null, "原因未知"],
+  ])("describes stop %s independently of first issue %s", async (reason, issue, message) => {
+    const response = { status: "cancelled", stop_reason: reason, llm_calls: 0, reserved_tokens: 0, observation: {
+      first_issue: issue, retrieval: "not_run", raw_results: null, canonical_results: null,
+      initial_retrieval_ms: null, fetch_ms: null, synthesis_ms: null, fetches: 0, fetch_failures: 0,
+      packs: 0, blocked_packs: 0, rejected_ids: 0, matched_quotes: null, unmatched_quotes: null,
+      unavailable_quotes: null, verdicts: null, hits: null,
+    } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(response))
+      .mockResolvedValueOnce(Response.json({ ...response, observation: null })));
+    const data = await getRunDiagnostics(runId);
+    expect(data.stop_reason).toBe(reason === "private detail" ? "unknown" : reason);
+    expect(data.observation?.first_issue).toBe(issue);
+    const summary = describeDiagnosticOutcome(data);
+    if (issue === "retrieval_empty") expect(summary).toContain("检索没有可用命中");
+    const legacy = describeDiagnosticOutcome(await getRunDiagnostics(runId));
+    expect(legacy).toContain("没有本次执行的完整诊断记录");
+    for (const text of [summary, legacy]) {
+      expect(text).toContain(message);
+      expect(text).not.toMatch(/未观察到异常|private/);
+    }
   });
 
   it("keeps the real uncited positions for hits sharing a URL or summary", () => {

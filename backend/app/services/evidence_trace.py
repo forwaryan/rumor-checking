@@ -138,6 +138,8 @@ class EvidenceTrace:
                 hits.append(dict(index=i, fetch=self.fetch.get(key, "not_run"), packing=packing,
                                  accepted=self.accepted_ids[key], rejected=self.rejected_ids[key],
                                  citation="cited" if key in cited else "not_cited"))
+        elif stopped in {"agent_timeout", "deadline_exceeded"}:
+            self.issue(stopped)
         elif stopped in {"call_budget_exhausted", "token_budget_exhausted"}:
             self.issue("budget_exhausted")
         elif not stopped:

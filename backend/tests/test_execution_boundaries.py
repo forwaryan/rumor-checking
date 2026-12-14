@@ -53,6 +53,11 @@ def test_timeout_is_published_before_worker_drains_and_lock_stays_held(tmp_path,
         assert stopped.status == "cancelled"
         assert stopped.stop_reason == "agent_timeout"
         assert stopped.report is None
+        complete = manager.event_page(started.run_id, 0)[0][-1]["event"]
+        assert complete["type"] == "complete" and complete["stop_reason"] == stopped.stop_reason
+        diagnostic = manager.diagnostics(started.run_id)
+        assert diagnostic.stop_reason == diagnostic.observation.first_issue == "agent_timeout"
+        assert diagnostic.llm_calls == diagnostic.reserved_tokens == 0
         assert manager._try_execution_lock(started.run_id) is None
         with pytest.raises(AppError) as error:
             manager.create(AnalyzeRequest(raw_input="清退前不得重用容量"))
@@ -69,6 +74,7 @@ def test_timeout_is_published_before_worker_drains_and_lock_stays_held(tmp_path,
     else:
         pytest.fail("worker did not release execution lock after draining")
     assert not late_effects
+    assert manager.diagnostics(started.run_id) == diagnostic
 
 
 @pytest.mark.parametrize("path", ["/api/v1/analyze", "/api/v1/analyze/stream"])

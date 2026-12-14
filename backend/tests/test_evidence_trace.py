@@ -14,7 +14,7 @@ from backend.app.models.schemas import AnalyzeRequest, MockFetchResult, Normaliz
 from backend.app.services.analysis_runs import AnalysisRunManager, get_analysis_run_manager
 from backend.app.services.evidence_trace import EvidenceTrace
 from backend.app.services.retrieval_observer import observe_retrieval
-from backend.app.services.run_control import reserve_llm_call
+from backend.app.services.run_control import get_run_control, reserve_llm_call
 from backend.app.services.supplemental_evidence import SupplementalUrlExtractor, merge_supplemental_evidence
 from backend.tests.test_agent_fetch_url import _branch_state, _Ctx, _FakeExtractor, _result
 from backend.tests.test_analysis_runs import sample_report, wait_for_terminal
@@ -221,6 +221,36 @@ def test_empty_retrieval_is_distinct_from_failure(tmp_path, failed):
     assert o.retrieval == ("failed" if failed else "empty")
     assert o.first_issue == ("retrieval_failed" if failed else "retrieval_empty")
     assert o.canonical_results == (None if failed else 0)
+
+
+@pytest.mark.parametrize(("reason", "first_issue"), [
+    ("agent_timeout", "retrieval_empty"), ("deadline_exceeded", "deadline_exceeded"),
+    ("token_budget_exhausted", "budget_exhausted"), ("user_cancelled", None), ("private detail", None),
+])
+def test_diagnostics_keep_the_final_stop_separate_from_earlier_issues(tmp_path, reason, first_issue):
+    def analyze(request):
+        if reason == "agent_timeout":
+            with observe_retrieval("round") as counts:
+                counts.update(status="empty", raw_result_count=0, canonical_result_count=0)
+        get_run_control().stop(reason)
+
+    manager = AnalysisRunManager(tmp_path, pipeline_factory=lambda: SimpleNamespace(analyze=analyze))
+    run = wait_for_terminal(manager, manager.create(AnalyzeRequest(raw_input="合成停止测试")).run_id)
+    app = create_app()
+    app.dependency_overrides[get_analysis_run_manager] = lambda: manager
+    with TestClient(app) as client:
+        path = f"{PATH}/{run.run_id}/diagnostics"
+        data = client.get(path).json()
+        assert data["status"] == "cancelled" and run.report is None
+        assert data["stop_reason"] == ("unknown" if reason == "private detail" else reason)
+        assert data["observation"]["first_issue"] == first_issue
+        assert data["llm_calls"] == data["reserved_tokens"] == 0
+        assert "private" not in json.dumps(data)
+        # Old completions may have no observation. The task still knows why it stopped.
+        with manager._transaction() as connection:
+            connection.execute("UPDATE events SET event_json=? WHERE run_id=? AND event_id=?",
+                               (json.dumps({"type": "complete", "run_id": run.run_id}), run.run_id, run.last_event_id))
+        assert client.get(path).json() == {**data, "observation": None}
 
 
 def test_budget_refusal_does_not_charge_an_extra_call(monkeypatch, tmp_path):

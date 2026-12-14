@@ -322,7 +322,8 @@ class AnalysisRunManager:
         if row is None:
             return None
         reason = row["stop_reason"]
-        if reason not in {None, "user_cancelled", "call_budget_exhausted", "token_budget_exhausted", "deadline_exceeded"}:
+        if reason not in {None, "user_cancelled", "call_budget_exhausted", "token_budget_exhausted",
+                          "deadline_exceeded", "agent_timeout"}:
             reason = "unknown"
         return AnalysisRunDiagnostics(
             status=row["status"], stop_reason=reason, llm_calls=row["llm_call_count"],

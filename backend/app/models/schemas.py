@@ -400,6 +400,7 @@ class EvidenceObservation(BaseModel):
     first_issue: Literal[
         "retrieval_failed", "retrieval_partial", "retrieval_empty", "fetch_failed", "pack_over_budget",
         "id_rejected", "synthesis_warning", "quote_unmatched", "quote_unavailable", "run_failed", "budget_exhausted",
+        "agent_timeout", "deadline_exceeded",
     ] | None
     retrieval: Literal["not_run", "completed", "empty", "failed", "partial", "unknown"]
     raw_results: TraceCount | None
@@ -421,7 +422,9 @@ class EvidenceObservation(BaseModel):
 
 class AnalysisRunDiagnostics(BaseModel):
     status: Literal["queued", "running", "completed", "failed", "interrupted", "cancelled"]
-    stop_reason: Literal["user_cancelled", "call_budget_exhausted", "token_budget_exhausted", "deadline_exceeded", "unknown"] | None
+    stop_reason: Literal[
+        "user_cancelled", "call_budget_exhausted", "token_budget_exhausted", "deadline_exceeded", "agent_timeout", "unknown",
+    ] | None
     llm_calls: TraceCount
     reserved_tokens: TraceCount
     observation: EvidenceObservation | None

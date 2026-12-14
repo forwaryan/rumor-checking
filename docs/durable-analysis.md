@@ -27,6 +27,7 @@
 以一条公告和一条空摘要目录为例，模型尝试同时引用两条时，目录可能显示 `index=2, fetch=not_run, packing=index_only, accepted=0, rejected=1, citation=not_cited`。这表示第 2 条只有目录信息，缺少可引用摘录，编号校验拒绝了一次。若 `accepted` 和 `rejected` 都为 0，只能说明校验器没检查到这个编号，无法推断模型动机。页面按原报告顺序，从检索命中中排除与报告来源或核查点证据相符的条目，再按剩余条目的实际位置标注未采信列表序号。同一网址可以有多个不同命中。
 
 - `status` 和 `stop_reason` 来自原任务。任务累计的 `llm_calls` 和 `reserved_tokens` 表示预算预留。拒绝派发不会增加预留。`observation=null` 表示本次没有可用记录，可能仍在运行、旧版本未记录、中断、外部取消或诊断异常。空值不能当作 0。
+- `stop_reason` 区分 Agent 执行超时 `agent_timeout`、整轮截止 `deadline_exceeded`、用户取消 `user_cancelled`、调用次数耗尽 `call_budget_exhausted` 和文本额度耗尽 `token_budget_exhausted`。其他停止原因只显示 `unknown`。超时或截止前已有异常时，保留该异常并单独显示停止原因。如果此前没有异常，超时或截止本身就是首次异常。旧记录缺少观测时仍可查看任务的停止原因。
 - `first_issue` 是本次执行最先观察到的异常或空结果，可能已恢复。检索 `empty` 表示一轮未得到可用结果，`failed` 表示该轮抛错，`partial` 表示下层失败或多轮状态不同。`raw_results` 与 `canonical_results` 是已返回轮次的累计数，跨轮可重复。耗时取已有阶段事件从首次开始至末次结束的跨度，可能包含等待或并行工作，不能直接相加。
 - `hits` 与报告 `retrieval_hits` 的前八条一一对应，从 1 开始。`fetch` 只观察 Agent 的 `fetch_url` 工具，包括缓存命中。`not_run` 表示本次没有该工具的完成观测。复核补证链接可以在工具之外读到正文，此时 Agent 抓取统计仍可能为 0。`failed` 仍可能使用摘要。综合及局部复判的 `summary`、`body`、`both` 表示实际保留的摘录层。`over_budget` 表示装包裁剪，`blocked_packs` 统计固定提示已超限的次数，`mixed` 代表多批观察不同，`unknown` 表示无法对应。规则判定、直接复用缓存时可能没有装包。
 - 编号通过与拒绝按实际查表次数累计，仅对应当批候选。`rejected_ids` 还可能包含无法关联到报告的无效编号。`citation` 以最终核查点证据为准。抓取、装包、校验和引用均按网址、标题、摘要、来源名称、来源级别和规范化发布时间关联，无需快照编号。如果多个命中或已观察的不同候选编号投影后无法区分，逐条抓取、装包和引用显示 `unknown`，`accepted`、`rejected` 返回 `null`，保留整体计数。`matched_quotes`、`unmatched_quotes`、`unavailable_quotes` 统计最终核查点引文与留存快照的核对结果，不证明引文支持某个立场。`verdicts` 按核查点顺序列出判定。

@@ -856,12 +856,12 @@ export async function getRunDiagnostics(runId: string, signal?: AbortSignal): Pr
   if (!status) throw invalid();
   const result: AnalysisRunDiagnostics = {
     status, llm_calls: count(value.llm_calls), reserved_tokens: count(value.reserved_tokens), observation: null,
-    stop_reason: value.stop_reason === null ? null : ensureLiteral(value.stop_reason, ["user_cancelled", "call_budget_exhausted", "token_budget_exhausted", "deadline_exceeded"] as const) ?? "unknown",
+    stop_reason: value.stop_reason === null ? null : ensureLiteral(value.stop_reason, ["user_cancelled", "call_budget_exhausted", "token_budget_exhausted", "deadline_exceeded", "agent_timeout"] as const) ?? "unknown",
   };
   const o = value.observation;
   if (o === null) return result;
   if (!isObject(o) || !(o.hits === null || (Array.isArray(o.hits) && o.hits.length <= 8)) || !(o.verdicts === null || Array.isArray(o.verdicts))) throw invalid();
-  const issue = ensureLiteral(o.first_issue, ["retrieval_failed", "retrieval_partial", "retrieval_empty", "fetch_failed", "pack_over_budget", "id_rejected", "synthesis_warning", "quote_unmatched", "quote_unavailable", "run_failed", "budget_exhausted"] as const);
+  const issue = ensureLiteral(o.first_issue, ["retrieval_failed", "retrieval_partial", "retrieval_empty", "fetch_failed", "pack_over_budget", "id_rejected", "synthesis_warning", "quote_unmatched", "quote_unavailable", "run_failed", "budget_exhausted", "agent_timeout", "deadline_exceeded"] as const);
   if (o.first_issue !== null && !issue) throw invalid();
   result.observation = {
     first_issue: issue,

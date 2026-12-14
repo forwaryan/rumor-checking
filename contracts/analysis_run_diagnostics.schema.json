@@ -17,7 +17,7 @@
     },
     "EvidenceObservation": {
       "properties": {
-        "first_issue": {"anyOf": [{"enum": ["retrieval_failed", "retrieval_partial", "retrieval_empty", "fetch_failed", "pack_over_budget", "id_rejected", "synthesis_warning", "quote_unmatched", "quote_unavailable", "run_failed", "budget_exhausted"], "type": "string"}, {"type": "null"}], "title": "First Issue"},
+        "first_issue": {"anyOf": [{"enum": ["retrieval_failed", "retrieval_partial", "retrieval_empty", "fetch_failed", "pack_over_budget", "id_rejected", "synthesis_warning", "quote_unmatched", "quote_unavailable", "run_failed", "budget_exhausted", "agent_timeout", "deadline_exceeded"], "type": "string"}, {"type": "null"}], "title": "First Issue"},
         "retrieval": {"enum": ["not_run", "completed", "empty", "failed", "partial", "unknown"], "title": "Retrieval", "type": "string"},
         "raw_results": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Raw Results"},
         "canonical_results": {"anyOf": [{"minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Canonical Results"},
@@ -42,7 +42,7 @@
   },
   "properties": {
     "status": {"enum": ["queued", "running", "completed", "failed", "interrupted", "cancelled"], "title": "Status", "type": "string"},
-    "stop_reason": {"anyOf": [{"enum": ["user_cancelled", "call_budget_exhausted", "token_budget_exhausted", "deadline_exceeded", "unknown"], "type": "string"}, {"type": "null"}], "title": "Stop Reason"},
+    "stop_reason": {"anyOf": [{"enum": ["user_cancelled", "call_budget_exhausted", "token_budget_exhausted", "deadline_exceeded", "agent_timeout", "unknown"], "type": "string"}, {"type": "null"}], "title": "Stop Reason"},
     "llm_calls": {"minimum": 0, "title": "Llm Calls", "type": "integer"},
     "reserved_tokens": {"minimum": 0, "title": "Reserved Tokens", "type": "integer"},
     "observation": {"anyOf": [{"$ref": "#/$defs/EvidenceObservation"}, {"type": "null"}]}

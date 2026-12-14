@@ -18,7 +18,7 @@ import { PossibleAnswers, PossibilitiesDistribution } from "@/components/possibi
 import { TimelineSection } from "@/components/timeline-section";
 import { TraceTimeline } from "@/components/trace-timeline";
 import { RunMetricsPanel } from "@/components/run-metrics-panel";
-import { RunDiagnostics } from "@/components/run-diagnostics";
+import { describeRunStop, RunDiagnostics } from "@/components/run-diagnostics";
 import { AgentSpanTree } from "@/components/agent-span-tree";
 import { RecheckPanel, RunVersions } from "@/components/recheck-panel";
 
@@ -40,18 +40,7 @@ function buildReportProvenance(report: Report): ReportProvenanceState {
 export function getStoppedRunMessage(run: Pick<AnalysisRun, "status" | "stop_reason" | "report"> | null): string | null {
   if (run?.status !== "cancelled") return null;
 
-  let reason = "核查已停止。";
-  switch (run.stop_reason) {
-    case "user_cancelled":
-      reason = "核查已按请求停止。";
-      break;
-    case "call_budget_exhausted":
-      reason = "本次核查达到模型调用次数上限，已停止。";
-      break;
-    case "token_budget_exhausted":
-      reason = "本次核查因模型文本处理额度不足而停止。";
-      break;
-  }
+  const reason = describeRunStop(run.stop_reason) ?? "核查已停止。";
   const availability = run.report ? "本次有可查看的核查报告。" : "本次没有可查看的核查报告。";
   return `${reason}${availability}传闻真假仍需依据证据判断。`;
 }
