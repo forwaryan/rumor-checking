@@ -11,6 +11,16 @@ from backend.app.models.schemas import InternalInputType
 SHANGHAI_TZ = timezone(timedelta(hours=8))
 
 
+def parse_stage_time(value: str | None) -> datetime | None:
+    """Parse a recorded clock reading without inventing a time zone or a fallback timestamp."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
 def repair_unescaped_inner_quotes(json_text: str) -> str:
     """Escape stray ASCII double-quotes that appear *inside* a JSON string value.
 

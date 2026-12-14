@@ -3,8 +3,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from backend.app.services.contract_utils import parse_stage_time
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 
@@ -15,6 +17,17 @@ _progress_callback: ContextVar[ProgressCallback | None] = ContextVar("progress_c
 # otherwise every provider event lands in a hardcoded "retrieval_initial" card
 # regardless of whether it was the initial, follow-up, or investigation round.
 _retrieval_stage_key: ContextVar[str | None] = ContextVar("retrieval_stage_key", default=None)
+
+
+def timing_stage_key(key: str) -> str:
+    # Keep public event and report names stable. Only their timing is shared.
+    return "retrieval_initial" if key == "initial_retrieval" else key
+
+
+def stage_elapsed_ms(start: datetime | None, end: datetime | None) -> int | None:
+    if start is None or end is None or start.tzinfo is None or end.tzinfo is None or end < start:
+        return None
+    return (end - start) // timedelta(milliseconds=1)
 
 
 @dataclass
@@ -56,7 +69,15 @@ class StageTimingCollector:
         self._next_ordinal = 0
 
     def record(self, *, stage_key: str, status: str, timestamp: str) -> None:
+        stage_key = timing_stage_key(stage_key)
         entry = self._by_stage.get(stage_key)
+        if stage_key == "retrieval_initial" and status != self._RUNNING:
+            # A terminal marker alone cannot establish that a search took 0 ms.
+            if status == "skipped" or entry is None or entry.started_at is None:
+                return
+            # A later clock reset must not displace a measured end retained by diagnostics.
+            if entry.ended_at and stage_elapsed_ms(parse_stage_time(entry.started_at), parse_stage_time(timestamp)) is None:
+                return
         if entry is None:
             entry = StageTiming(stage_key=stage_key, ordinal=self._next_ordinal)
             self._next_ordinal += 1
@@ -73,18 +94,17 @@ class StageTimingCollector:
                 entry.started_at = timestamp
 
     def get(self, stage_key: str) -> StageTiming | None:
-        return self._by_stage.get(stage_key)
+        return self._by_stage.get(timing_stage_key(stage_key))
 
     def as_dict(self) -> dict[str, StageTiming]:
         return dict(self._by_stage)
 
-    def earliest_started_at(self) -> str | None:
-        """The first `running` timestamp across all recorded stages.
-
-        Used as the run's t=0 anchor when computing per-stage ``offset_ms``.
-        """
-        starts = [t.started_at for t in self._by_stage.values() if t.started_at]
-        return min(starts) if starts else None
+    def earliest_started_at(self, *, exclude: str | None = None) -> str | None:
+        """Find t=0, optionally requiring a stage independent of the one being recovered."""
+        # Compare absolute instants, retaining the original representation for the trace.
+        starts = ((parse_stage_time(t.started_at), t.started_at) for t in self._by_stage.values() if t.stage_key != exclude)
+        aware = ((instant, raw) for instant, raw in starts if instant is not None and instant.tzinfo is not None)
+        return min(aware, key=lambda pair: pair[0], default=(None, None))[1]
 
 
 _stage_timing_collector: ContextVar[StageTimingCollector | None] = ContextVar(
@@ -135,12 +155,9 @@ def emit_progress(event_type: str, **payload: Any) -> None:
     callback = _progress_callback.get()
     if callback is None:
         return
-    event = {
-        "type": event_type,
-        "emitted_at": datetime.now(UTC).isoformat(),
-        **payload,
-    }
-    callback(event)
+    if "emitted_at" not in payload:
+        payload["emitted_at"] = datetime.now(UTC).isoformat()
+    callback({"type": event_type, **payload})
 
 
 def emit_stage(
@@ -157,6 +174,7 @@ def emit_stage(
         collector.record(stage_key=stage_key, status=status, timestamp=timestamp)
     emit_progress(
         "stage",
+        emitted_at=timestamp,
         stage_key=stage_key,
         title=title,
         status=status,

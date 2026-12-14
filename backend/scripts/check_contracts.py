@@ -28,6 +28,7 @@ from backend.app.models.schemas import (  # noqa: E402
     EvidenceItem,
     EvidenceSnapshot,
     MockFetchResult,
+    PipelineTraceStep,
     Report,
     TimelineNode,
 )
@@ -75,6 +76,11 @@ def find_contract_drift() -> list[str]:
         payload = json.loads((contracts_dir / filename).read_text(encoding="utf-8"))
         if payload.get("title") != schema_title:
             failures.append(f"{filename}: title must be {schema_title!r}")
+
+        if model is Report:
+            trace = payload["properties"]["pipeline_trace"]["properties"]["steps"]["items"]
+            if not set(trace["properties"]) == set(PipelineTraceStep.model_fields) == _typescript_fields(typescript, "PipelineTraceStep"):
+                failures.append(f"{filename}: PipelineTraceStep fields differ across schema, backend and frontend")
 
         schema_fields = set(payload.get("properties", {}))
         backend_fields = set(model.model_fields)

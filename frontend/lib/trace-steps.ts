@@ -1,6 +1,7 @@
 import type {
   AnalysisLiveEvent,
   AnalysisLiveStatus,
+  PipelineTraceStep,
   TraceKeyValue,
   TraceLlmCall,
   TraceStep,
@@ -42,7 +43,7 @@ export function elapsedSince(startedAtIso: string, nowMs: number): number {
 export function parallelWallClockMs(children: TraceStep[]): number | null {
   if (children.length === 0) return null;
   if (children.some((c) => c.endedAt === null)) return null;
-  const starts = children.map((c) => new Date(c.startedAt).getTime()).filter(Number.isFinite);
+  const starts = children.map((c) => Date.parse(c.startedAt ?? "")).filter(Number.isFinite);
   const ends = children.map((c) => new Date(c.endedAt as string).getTime()).filter(Number.isFinite);
   if (starts.length === 0 || ends.length === 0) return null;
   return Math.max(...ends) - Math.min(...starts);
@@ -299,9 +300,25 @@ function detailOf(details: string[], key: string): string | null {
   return null;
 }
 
+type StageInstant = { iso: string; us: number };
+
+// Date.parse drops sub-millisecond precision. Parse the zoned whole second
+// separately so that only the elapsed interval is truncated, as on the server.
+function stageInstant(iso: string): StageInstant | null {
+  const parts = /^(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:?\d\d)$/.exec(iso);
+  if (!parts) return null;
+  const fraction = (parts[2] ?? "").slice(0, 6).padEnd(6, "0");
+  const us = Date.parse(parts[1] + parts[3]) * 1000 + Number(fraction);
+  return Number.isSafeInteger(us) ? { iso, us } : null;
+}
+
+function timingKey(key: string): string {
+  return key === "initial_retrieval" ? "retrieval_initial" : key;
+}
+
 function stageKeyOf(event: AnalysisLiveEvent): string {
   if ("stage_key" in event && typeof event.stage_key === "string") {
-    return event.stage_key;
+    return timingKey(event.stage_key);
   }
   return "";
 }
@@ -423,14 +440,24 @@ export function deriveTraceSteps(events: AnalysisLiveEvent[]): TraceStep[] {
     }
   };
 
-  for (const event of events) {
+  const latestSession = events.findLastIndex(event => event.type === "session");
+  let anchorUs = Infinity;
+  let initialStart: StageInstant | null = null;
+  let initialEnd: StageInstant | null = null;
+  for (const [index, event] of events.entries()) {
     const stageKey = stageKeyOf(event);
-    if (!stageKey) {
-      continue;
-    }
+    if (!stageKey || (stageKey === "retrieval_initial" && index < latestSession)) continue;
 
     if (event.type === "stage") {
       const step = ensure(stageKey, event.emitted_at);
+      if (stageKey === "retrieval_initial") {
+        const time = stageInstant(event.emitted_at);
+        if (event.status === "running") initialStart ??= time;
+        else if (initialStart && time && event.status !== "skipped" && time.us >= initialStart.us) initialEnd = time;
+      } else if (index >= latestSession && !initialStart) {
+        const time = stageInstant(event.emitted_at);
+        if (time) anchorUs = Math.min(anchorUs, time.us);
+      }
       step.status = event.status;
       if (event.summary) {
         step.did = event.summary;
@@ -531,6 +558,14 @@ export function deriveTraceSteps(events: AnalysisLiveEvent[]): TraceStep[] {
       const lastSub = step.subEvents[step.subEvents.length - 1];
       step.endedAt = lastSub?.emittedAt ?? step.startedAt;
     }
+    if (step.stageKey === "retrieval_initial") {
+      // Provider logs can precede the stage or arrive during later searches.
+      step.startedAt = initialStart?.iso ?? null;
+      step.endedAt = initialEnd?.iso ?? null;
+      step.offsetMs = initialStart && initialStart.us >= anchorUs ? Math.floor((initialStart.us - anchorUs) / 1000) : null;
+      step.durationMs = initialStart && initialEnd ? Math.floor((initialEnd.us - initialStart.us) / 1000) : null;
+      continue;
+    }
     // If a step has sub-events later than its own endedAt (e.g. retrieval events
     // that ran after the terminal stage event), extend endedAt so the timing
     // reflects actual work — otherwise `durationMs` under-reports parallel work.
@@ -557,7 +592,7 @@ export function deriveTraceSteps(events: AnalysisLiveEvent[]): TraceStep[] {
     if (byStage.has(spec.parent)) continue;
 
     const earliestStart = childSteps.reduce(
-      (acc, s) => (s.startedAt < acc ? s.startedAt : acc),
+      (acc, s) => (s.startedAt && (!acc || s.startedAt < acc) ? s.startedAt : acc),
       childSteps[0].startedAt,
     );
     // If any child hasn't ended yet, the parent's wall-clock is unknown — leave
@@ -637,15 +672,12 @@ export function deriveTraceSteps(events: AnalysisLiveEvent[]): TraceStep[] {
 
   if (allStepsFlat.length === 0) return topLevel;
 
-  const t0 = allStepsFlat.reduce(
-    (acc, s) => (s.startedAt < acc ? s.startedAt : acc),
-    allStepsFlat[0].startedAt,
-  );
-  const t0Ms = new Date(t0).getTime();
+  const t0Ms = Math.min(...allStepsFlat.map(s => Date.parse(s.startedAt ?? "")).filter(Number.isFinite));
 
   for (const step of allStepsFlat) {
-    const startMs = new Date(step.startedAt).getTime();
-    step.offsetMs = Number.isFinite(startMs) && Number.isFinite(t0Ms) ? Math.max(0, startMs - t0Ms) : 0;
+    if (step.stageKey === "retrieval_initial") continue; // Already measured from the precise stage timestamps.
+    const startMs = Date.parse(step.startedAt ?? "");
+    step.offsetMs = startMs >= t0Ms ? startMs - t0Ms : null;
     if (step.endedAt) {
       const endMs = new Date(step.endedAt).getTime();
       if (Number.isFinite(endMs) && Number.isFinite(startMs) && endMs >= startMs) {
@@ -655,6 +687,13 @@ export function deriveTraceSteps(events: AnalysisLiveEvent[]): TraceStep[] {
   }
 
   return topLevel;
+}
+
+type TimingRow = Pick<PipelineTraceStep, "stage_key" | "started_at" | "ended_at" | "duration_ms" | "offset_ms">
+  & Partial<Pick<PipelineTraceStep, "status" | "summary">>;
+
+export function initialRetrievalTiming(steps: TimingRow[]): TimingRow | undefined {
+  return steps.find(s => s.stage_key === "retrieval_initial") ?? steps.find(s => s.stage_key === "initial_retrieval");
 }
 
 /**
@@ -670,12 +709,30 @@ export function deriveTraceSteps(events: AnalysisLiveEvent[]): TraceStep[] {
  */
 export function applyBackendTiming(
   steps: TraceStep[],
-  pipelineTrace: { steps: { stage_key: string; started_at?: string | null; ended_at?: string | null; duration_ms?: number | null; offset_ms?: number | null }[] } | null | undefined,
+  pipelineTrace: { steps: TimingRow[] } | null | undefined,
 ): TraceStep[] {
   if (!pipelineTrace?.steps?.length) return steps;
-  const byKey = new Map<string, (typeof pipelineTrace.steps)[number]>();
-  for (const s of pipelineTrace.steps) byKey.set(s.stage_key, s);
+  const byKey = new Map(pipelineTrace.steps.map(s => [s.stage_key, s]));
+  const initial = initialRetrievalTiming(pipelineTrace.steps);
+  const anchor = byKey.get("input_received")?.started_at;
+  // A timing-only projection can still carry a legacy input marker. Completed
+  // reports have already resolved that ambiguity against the persisted events.
+  const marker = initial?.stage_key === "initial_retrieval" && !initial.status && anchor &&
+    initial.started_at === anchor && initial.ended_at === anchor && initial.duration_ms === 0 && initial.offset_ms === 0;
   const walk = (list: TraceStep[]): TraceStep[] => list.map((step) => {
+    if (step.stageKey === "retrieval_initial" && initial && !marker) {
+      // The stream may have stopped at running or even in the previous session.
+      // A null in the completed snapshot also supersedes the live value.
+      return {
+        ...step,
+        status: initial.status ?? step.status,
+        did: initial.summary ?? step.did,
+        startedAt: initial.started_at ?? null,
+        endedAt: initial.ended_at ?? null,
+        durationMs: initial.duration_ms ?? null,
+        offsetMs: initial.offset_ms ?? null,
+      };
+    }
     const src = byKey.get(step.stageKey);
     const merged: TraceStep = {
       ...step,

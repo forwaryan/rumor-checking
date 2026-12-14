@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import type { TraceStep } from "@/types/report";
+import React, { useEffect, useState } from "react";
+import type { PipelineTrace, TraceStep } from "@/types/report";
 import {
   elapsedSince,
   formatDuration,
   formatLlmText,
   humanizeLlmText,
+  initialRetrievalTiming,
   parallelWallClockMs,
   sumChildDurationsMs,
 } from "@/lib/trace-steps";
@@ -96,7 +97,7 @@ function computeTotalMs(steps: TraceStep[]): number | null {
   let latestEnd = -Infinity;
   let anyRunning = false;
   const walk = (s: TraceStep) => {
-    const start = new Date(s.startedAt).getTime();
+    const start = Date.parse(s.startedAt ?? "");
     if (Number.isFinite(start)) earliestStart = Math.min(earliestStart, start);
     if (s.endedAt) {
       const end = new Date(s.endedAt).getTime();
@@ -110,6 +111,8 @@ function computeTotalMs(steps: TraceStep[]): number | null {
   const total = anyRunning || earliestStart === Infinity || latestEnd === -Infinity ? null : latestEnd - earliestStart;
   return total;
 }
+
+const statusLabels = { running: "进行中", completed: "完成", warning: "降级", skipped: "跳过", error: "出错" };
 
 /** Render a step with its start offset, duration, and expandable details. */
 function GanttRow({
@@ -131,7 +134,7 @@ function GanttRow({
 }) {
   // Duration for display. If the step hasn't ended yet, either count from
   // startedAt to now (live tick) or show "—".
-  const liveMs = step.durationMs ?? (step.status === "running" ? elapsedSince(step.startedAt, nowMs) : null);
+  const liveMs = step.durationMs ?? (step.status === "running" && step.startedAt ? elapsedSince(step.startedAt, nowMs) : null);
   const durationLabel = formatDuration(liveMs);
 
   const isParallelParent = step.isParallelGroup && step.children.length > 0;
@@ -153,20 +156,12 @@ function GanttRow({
           <span className={`gantt-row__caret${expanded ? " gantt-row__caret--open" : ""}`} aria-hidden="true">▸</span>
           <span className="gantt-row__label">{step.label}</span>
           <span className={`gantt-row__status gantt-row__status--${step.status}`}>
-            {step.status === "running"
-              ? "进行中"
-              : step.status === "completed"
-                ? "完成"
-                : step.status === "warning"
-                  ? "降级"
-                  : step.status === "skipped"
-                    ? "跳过"
-                    : "出错"}
+            {statusLabels[step.status]}
           </span>
           {speedMark && <span className={`gantt-mark ${speedMark.cls}`}>{speedMark.label}</span>}
         </span>
         <span className="gantt-row__timing">
-          <span className="gantt-row__offset">开始 +{formatDuration(step.offsetMs)}</span>
+          {step.offsetMs != null && <span className="gantt-row__offset">开始 +{formatDuration(step.offsetMs)}</span>}
           <span className="gantt-row__duration">{step.status === "running" ? "已运行 " : "耗时 "}{durationLabel}</span>
         </span>
       </button>
@@ -259,12 +254,13 @@ function GanttRow({
 
 export interface TraceTimelineProps {
   traceSteps: TraceStep[];
+  pipelineTrace?: PipelineTrace | null;
   isStreaming: boolean;
   traceOpen: boolean;
   onToggleTrace: () => void;
 }
 
-export function TraceTimeline({ traceSteps, isStreaming, traceOpen, onToggleTrace }: TraceTimelineProps) {
+export function TraceTimeline({ traceSteps, pipelineTrace, isStreaming, traceOpen, onToggleTrace }: TraceTimelineProps) {
   // Refresh elapsed time while the run is streaming.
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
@@ -287,13 +283,21 @@ export function TraceTimeline({ traceSteps, isStreaming, traceOpen, onToggleTrac
     }));
   };
 
-  if (traceSteps.length === 0) return null;
+  // Opening a completed run returns the report without subscribing to events.
+  const initial = initialRetrievalTiming(pipelineTrace?.steps ?? []);
+  const savedTiming = initial && !traceSteps.some(step => step.stageKey === "retrieval_initial") ? (
+    <div className="trace-section">
+      首轮检索{initial.status && ` · ${statusLabels[initial.status]}`}
+      {initial.offset_ms != null && ` · 开始 +${formatDuration(initial.offset_ms)}`} · 耗时 {formatDuration(initial.duration_ms ?? null)}
+    </div>
+  ) : null;
+  if (traceSteps.length === 0) return savedTiming;
 
   const totalMs = computeTotalMs(traceSteps);
   let effectiveTotal = totalMs;
-  if (effectiveTotal === null) {
+  if (effectiveTotal === null && isStreaming) {
     const earliestStart = Math.min(
-      ...traceSteps.map((s) => new Date(s.startedAt).getTime()).filter(Number.isFinite),
+      ...traceSteps.map((s) => Date.parse(s.startedAt ?? "")).filter(Number.isFinite),
     );
     if (Number.isFinite(earliestStart)) {
       effectiveTotal = Math.max(1, nowMs - earliestStart);
@@ -307,6 +311,7 @@ export function TraceTimeline({ traceSteps, isStreaming, traceOpen, onToggleTrac
 
   return (
     <div className="trace-section">
+      {savedTiming}
       <button type="button" className="trace-toggle" onClick={onToggleTrace} aria-expanded={traceOpen}>
         <span aria-hidden="true">{traceOpen ? "▼" : "▶"}</span>
         <span>

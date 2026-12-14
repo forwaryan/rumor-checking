@@ -26,11 +26,13 @@ from backend.app.models.schemas import (
     AnalysisRunHistory,
     AnalysisRunSummary,
     AnalyzeRequest,
+    PipelineTrace,
     Report,
 )
 from backend.app.services.analyze_pipeline import AnalyzePipeline
 from backend.app.services.checking_playbooks import record_checking_experience
 from backend.app.services.evidence_trace import EvidenceTrace, completion_fields, observe, read_observation
+from backend.app.services.pipeline_trace_builder import restore_initial_timing
 from backend.app.services.progress import reset_progress_callback, set_progress_callback
 from backend.app.services.report_revisions import compare_reports
 from backend.app.services.run_control import (
@@ -234,10 +236,32 @@ class AnalysisRunManager:
             raise AppError(status_code=404, code="run_not_found", message="Analysis run was not found or expired.")
         return row
 
-    @staticmethod
-    def _view(row: sqlite3.Row) -> AnalysisRun:
+    def _timing_events(self, run_id: str, last_event_id: int) -> Iterator[dict]:
+        # Lazy: only legacy reports with a missing measurement need event history.
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT event_id, event_json FROM events WHERE run_id=? AND event_id<=? "
+                "AND CASE WHEN json_valid(event_json) THEN json_extract(event_json, '$.type') END "
+                "IN ('session', 'stage', 'complete') ORDER BY event_id", (run_id, last_event_id),
+            )
+            for row in rows:
+                event = json.loads(row["event_json"])
+                if event.get("run_id", run_id) != run_id:
+                    continue
+                if event["type"] == "complete":
+                    if row["event_id"] == last_event_id:
+                        observation = read_observation(row["event_json"], run_id)
+                        if observation is not None:
+                            yield {"type": "complete", "duration_ms": observation.initial_retrieval_ms}
+                else:
+                    yield event
+
+    def _view(self, row: sqlite3.Row) -> AnalysisRun:
         request = json.loads(row["request_json"])
         context = request.get("request_context", {})
+        report = Report.model_validate_json(row["report_json"]) if row["report_json"] else None
+        if report and report.pipeline_trace and row["status"] == "completed":
+            restore_initial_timing(report.pipeline_trace, self._timing_events(row["run_id"], row["last_event_id"]))
         return AnalysisRun(
             run_id=row["run_id"],
             status=row["status"],
@@ -247,7 +271,7 @@ class AnalysisRunManager:
             mode=row["mode"],
             input_preview=row["input_preview"],
             raw_input=request["raw_input"],
-            report=Report.model_validate_json(row["report_json"]) if row["report_json"] else None,
+            report=report,
             error=row["error"],
             resumable=row["status"] == "interrupted",
             parent_run_id=row["parent_run_id"],
@@ -640,12 +664,30 @@ class AnalysisRunManager:
     ) -> tuple[list[dict[str, Any]], sqlite3.Row]:
         self._sweep_if_due()
         with self._connection() as connection:
+            # One WAL snapshot for status, cursor and rows. Release it before decoding or yielding.
+            connection.execute("BEGIN")
             state = self._row(connection, run_id, event_state_only=event_state_only)
             rows = connection.execute(
                 "SELECT event_id,event_json FROM events WHERE run_id=? AND event_id>? ORDER BY event_id LIMIT 200",
                 (run_id, after),
             ).fetchall()
-        return [{"event_id": row["event_id"], "event": json.loads(row["event_json"])} for row in rows], state
+        page = [{"event_id": row["event_id"], "event": json.loads(row["event_json"])} for row in rows]
+        for envelope in page:
+            event = envelope["event"]
+            if event.get("type") != "report" or event.get("run_id") != run_id or state["status"] != "completed":
+                continue
+            raw = event["report"].get("pipeline_trace") if isinstance(event.get("report"), dict) else None
+            if not raw:
+                continue
+            try:
+                trace = PipelineTrace.model_validate(raw)
+            except ValueError:
+                continue  # Keep an unrecognized historical payload replayable.
+            step = restore_initial_timing(trace, self._timing_events(run_id, state["last_event_id"]))
+            if step is not None:
+                original = next(s for s in raw["steps"] if s["stage_key"] == step.stage_key)
+                original.update(step.model_dump(include={"started_at", "ended_at", "duration_ms", "offset_ms"}))
+        return page, state
 
     def event_page(self, run_id: str, after: int) -> tuple[list[dict[str, Any]], AnalysisRun]:
         page, row = self._read_event_page(run_id, after, event_state_only=False)
