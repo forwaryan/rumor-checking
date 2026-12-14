@@ -22,6 +22,7 @@ from backend.app.models.schemas import (
     AnalysisRecheckRequest,
     AnalysisRun,
     AnalysisRunComparison,
+    AnalysisRunDiagnostics,
     AnalysisRunHistory,
     AnalysisRunSummary,
     AnalyzeRequest,
@@ -29,6 +30,7 @@ from backend.app.models.schemas import (
 )
 from backend.app.services.analyze_pipeline import AnalyzePipeline
 from backend.app.services.checking_playbooks import record_checking_experience
+from backend.app.services.evidence_trace import EvidenceTrace, completion_fields, observe, read_observation
 from backend.app.services.progress import reset_progress_callback, set_progress_callback
 from backend.app.services.report_revisions import compare_reports
 from backend.app.services.run_control import (
@@ -308,6 +310,26 @@ class AnalysisRunManager:
         with self._connection() as connection:
             return self._view(self._row(connection, run_id))
 
+    def diagnostics(self, run_id: str) -> AnalysisRunDiagnostics | None:
+        self._sweep_if_due()
+        with self._connection() as connection:
+            # One indexed lookup, even for large reports. Never select the request or report.
+            row = connection.execute(
+                "SELECT status, stop_reason, llm_call_count, reserved_tokens, e.event_json "
+                "FROM runs r LEFT JOIN events e ON e.run_id=r.run_id AND e.event_id=r.last_event_id "
+                "AND r.status IN ('completed','failed','cancelled') WHERE r.run_id=?", (run_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        reason = row["stop_reason"]
+        if reason not in {None, "user_cancelled", "call_budget_exhausted", "token_budget_exhausted",
+                          "deadline_exceeded", "agent_timeout"}:
+            reason = "unknown"
+        return AnalysisRunDiagnostics(
+            status=row["status"], stop_reason=reason, llm_calls=row["llm_call_count"],
+            reserved_tokens=row["reserved_tokens"], observation=read_observation(row["event_json"], run_id),
+        )
+
     def recheck(self, parent_run_id: str, request: AnalysisRecheckRequest) -> AnalysisRun:
         request = AnalysisRecheckRequest.model_validate(request.model_dump())
         run_id, owner = uuid4().hex, uuid4().hex
@@ -396,7 +418,7 @@ class AnalysisRunManager:
     def _mark_stopped(self, connection: sqlite3.Connection, run_id: str, reason: str) -> None:
         self._append(connection, run_id, {
             "type": "complete", "run_id": run_id, "success": False,
-            "cancelled": True, "stop_reason": reason,
+            "cancelled": True, "stop_reason": reason, **completion_fields(run_id, stopped=reason),
         })
         connection.execute(
             "UPDATE runs SET status='cancelled', cancel_requested=?, stop_reason=?, "
@@ -527,7 +549,9 @@ class AnalysisRunManager:
                     "message": "Analysis could not be completed. Please start a new run.", "status_code": 500,
                     "error_type": error_type,
                 })
-            self._append(connection, run_id, {"type": "complete", "run_id": run_id, "success": report is not None})
+            self._append(connection, run_id, {
+                "type": "complete", "run_id": run_id, "success": report is not None, **completion_fields(run_id, report),
+            })
             connection.execute(
                 "UPDATE runs SET status=?, report_json=?, error=?, owner=NULL, lease_until=NULL WHERE run_id=?",
                 ("completed" if report is not None else "failed", report.model_dump_json() if report else None, error, run_id),
@@ -547,8 +571,15 @@ class AnalysisRunManager:
         def push(event: dict[str, Any]) -> None:
             control.check()
             self._push(run_id, owner, event)
+            if event.get("type") == "stage":
+                observe(EvidenceTrace.stage, event)
 
         push.run_control = control
+        push.run_id = run_id
+        try:
+            push.evidence_trace = EvidenceTrace()
+        except Exception:
+            pass  # Completion and budgets are independent of diagnostics.
         token = set_progress_callback(push)
         control_token = set_run_control(control)
         try:

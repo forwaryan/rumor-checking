@@ -18,6 +18,7 @@ import { PossibleAnswers, PossibilitiesDistribution } from "@/components/possibi
 import { TimelineSection } from "@/components/timeline-section";
 import { TraceTimeline } from "@/components/trace-timeline";
 import { RunMetricsPanel } from "@/components/run-metrics-panel";
+import { describeRunStop, RunDiagnostics } from "@/components/run-diagnostics";
 import { AgentSpanTree } from "@/components/agent-span-tree";
 import { RecheckPanel, RunVersions } from "@/components/recheck-panel";
 
@@ -39,18 +40,7 @@ function buildReportProvenance(report: Report): ReportProvenanceState {
 export function getStoppedRunMessage(run: Pick<AnalysisRun, "status" | "stop_reason" | "report"> | null): string | null {
   if (run?.status !== "cancelled") return null;
 
-  let reason = "核查已停止。";
-  switch (run.stop_reason) {
-    case "user_cancelled":
-      reason = "核查已按请求停止。";
-      break;
-    case "call_budget_exhausted":
-      reason = "本次核查达到模型调用次数上限，已停止。";
-      break;
-    case "token_budget_exhausted":
-      reason = "本次核查因模型文本处理额度不足而停止。";
-      break;
-  }
+  const reason = describeRunStop(run.stop_reason) ?? "核查已停止。";
   const availability = run.report ? "本次有可查看的核查报告。" : "本次没有可查看的核查报告。";
   return `${reason}${availability}传闻真假仍需依据证据判断。`;
 }
@@ -64,6 +54,18 @@ export function withCurrentRunStatus(history: AnalysisRunHistory | null, run: Pi
       ? { ...revision, status: run.status }
       : revision),
   };
+}
+
+// Compare the same fields as SearchResult.to_evidence. A snapshot may exist
+// only on the citation, and one URL can represent several distinct hits.
+export function retrievalOnlyIndices(report: Report): number[] {
+  const used = [...report.sources, ...report.claim_results.flatMap(claim => claim.evidence)];
+  return (report.retrieval_hits ?? []).flatMap((hit, index) => {
+    const listed = used.some(item => item.url === hit.url && item.title === hit.title &&
+      item.snippet === hit.snippet && item.published_at === hit.published_at &&
+      item.source_name === hit.source_name && item.source_tier === hit.source_tier);
+    return listed ? [] : [index];
+  });
 }
 
 export function AnalyzePage() {
@@ -358,8 +360,8 @@ export function AnalyzePage() {
   else if (isStreaming) announcement = `${progressText}${stopRequested ? "已请求停止核查。" : ""}${currentStage ? stageText : ""}`;
 
   const evidence = report ? collectEvidence(report) : [];
-  const citedUrls = new Set(evidence.map((item) => item.url));
-  const retrievalOnlyHits = (report?.retrieval_hits ?? []).filter((item) => !citedUrls.has(item.url));
+  const uncitedIndices = report ? retrievalOnlyIndices(report) : [];
+  const retrievalOnlyHits = (report?.retrieval_hits ?? []).filter((_, index) => uncitedIndices.includes(index));
   // Live-derived timing is fine while the stream is in flight; once the
   // report arrives the backend's authoritative timing (started_at/duration_ms/
   // offset_ms baked into pipeline_trace steps) overwrites it so bar positions
@@ -388,6 +390,7 @@ export function AnalyzePage() {
           </div>
         )}
 
+        {runState && runState.run_id === runId && <RunDiagnostics key={`diagnostics:${runId}`} run={runState} uncitedIndices={uncitedIndices} />}
         {runState && <RunVersions run={runState} history={withCurrentRunStatus(runHistory, runState)} comparison={comparison} error={versionError} onSelect={selectVersion} />}
         {runId && (activeRun || stoppedMessage) && <div className="review-panel">
           <p>{stoppedMessage ?? (stopRequested ? "已请求停止核查。" : "版本区显示上次读取的任务状态，可通过此任务链接稍后查看。")}</p>

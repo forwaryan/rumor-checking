@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from backend.app.agent.trace import get_current_trace
+from backend.app.services.evidence_trace import EvidenceTrace, observe
 from backend.app.services.progress import get_retrieval_stage_key
 
 _PROVIDERS = {"gdelt", "playwright", "kimi", "llm", "llm_web_search", "mock", "off", "skipped",
@@ -83,6 +84,8 @@ def observe_retrieval(operation: str, *, provider: str | None = None,
                         metadata["failure_count"] = current_round.failures
                         if current_round.failures and metadata["status"] != "error":
                             metadata["status"] = "partial"
+            if operation == "round":
+                observe(EvidenceTrace.retrieval, metadata)
             if span is not None:
                 try:
                     span.metadata.update(metadata)

@@ -18,6 +18,8 @@ function stoppedRun(stopReason: string | null | undefined, storedReport: typeof 
 
 const reasonCases = [
   ["user_cancelled", "核查已按请求停止。"],
+  ["agent_timeout", "本次核查因 Agent 执行超时停止。"],
+  ["deadline_exceeded", "本次核查达到整轮时间上限，已停止。"],
   ["call_budget_exhausted", "本次核查达到模型调用次数上限，已停止。"],
   ["token_budget_exhausted", "本次核查因模型文本处理额度不足而停止。"],
   ["synthetic_unknown_reason", "核查已停止。"],

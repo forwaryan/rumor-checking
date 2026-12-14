@@ -8,6 +8,7 @@
 | --- | --- |
 | `POST /api/v1/analysis-runs` | 接收 `AnalyzeRequest`，返回 HTTP 202 和 `AnalysisRun`；编号由服务端生成 |
 | `GET /api/v1/analysis-runs/{run_id}` | 查询执行状态、事件游标和已完成报告 |
+| `GET /api/v1/analysis-runs/{run_id}/diagnostics` | 查询本次核查的证据诊断、阶段耗时和预算计数 |
 | `GET /api/v1/analysis-runs/{run_id}/events?after=0` | 从指定游标之后读取 NDJSON；每行是 `{event_id, event}` |
 | `POST /api/v1/analysis-runs/{run_id}/resume` | 继续已中断任务，保持编号与原始请求不变 |
 | `POST /api/v1/analysis-runs/{run_id}/recheck` | 以完成报告为父版本，对所选声明补证复核 |
@@ -18,6 +19,19 @@
 事件编号从 1 开始递增。断线后传最后已处理的编号，重复事件可忽略，跳号需要重新补读。心跳使用 `{type: "heartbeat", run_id}`，不消耗事件编号。完成事件与最终报告持久化后可重新查询。
 
 原有 `/analyze`、`/analyze/stream` 保持请求和响应结构兼容；恢复能力通过新接口提供。所有 HTTP 创建入口都由服务端分配编号并覆盖客户端的 `request_context.run_id`，防止旧接口绕过执行锁写入已有任务的检查点。
+
+## 按核查编号解释未引用的来源
+
+展开结果页的「本次核查编号与证据诊断」，选中并复制 32 位编号。失败后也可以查看。**此编号能打开同一事项的私有报告，请勿公开或发给他人。** 在同一实例、原有访问授权下打开 `/?run=<run_id>`，再展开诊断。只需机器可读的固定分类和数字时，直接请求 `GET /api/v1/analysis-runs/{run_id}/diagnostics`。不要导出整个 run、事件流或请求头。404 表示该实例找不到记录或记录已过期，422 表示格式错误。查询成功不保证核查成功。
+
+以一条公告和一条空摘要目录为例，模型尝试同时引用两条时，目录可能显示 `index=2, fetch=not_run, packing=index_only, accepted=0, rejected=1, citation=not_cited`。这表示第 2 条只有目录信息，缺少可引用摘录，编号校验拒绝了一次。若 `accepted` 和 `rejected` 都为 0，只能说明校验器没检查到这个编号，无法推断模型动机。页面按原报告顺序，从检索命中中排除与报告来源或核查点证据相符的条目，再按剩余条目的实际位置标注未采信列表序号。同一网址可以有多个不同命中。
+
+- `status` 和 `stop_reason` 来自原任务。任务累计的 `llm_calls` 和 `reserved_tokens` 表示预算预留。拒绝派发不会增加预留。`observation=null` 表示本次没有可用记录，可能仍在运行、旧版本未记录、中断、外部取消或诊断异常。空值不能当作 0。
+- `stop_reason` 区分 Agent 执行超时 `agent_timeout`、整轮截止 `deadline_exceeded`、用户取消 `user_cancelled`、调用次数耗尽 `call_budget_exhausted` 和文本额度耗尽 `token_budget_exhausted`。其他停止原因只显示 `unknown`。超时或截止前已有异常时，保留该异常并单独显示停止原因。如果此前没有异常，超时或截止本身就是首次异常。旧记录缺少观测时仍可查看任务的停止原因。
+- `first_issue` 是本次执行最先观察到的异常或空结果，可能已恢复。检索 `empty` 表示一轮未得到可用结果，`failed` 表示该轮抛错，`partial` 表示下层失败或多轮状态不同。`raw_results` 与 `canonical_results` 是已返回轮次的累计数，跨轮可重复。耗时取已有阶段事件从首次开始至末次结束的跨度，可能包含等待或并行工作，不能直接相加。
+- `hits` 与报告 `retrieval_hits` 的前八条一一对应，从 1 开始。`fetch` 只观察 Agent 的 `fetch_url` 工具，包括缓存命中。`not_run` 表示本次没有该工具的完成观测。复核补证链接可以在工具之外读到正文，此时 Agent 抓取统计仍可能为 0。`failed` 仍可能使用摘要。综合及局部复判的 `summary`、`body`、`both` 表示实际保留的摘录层。`over_budget` 表示装包裁剪，`blocked_packs` 统计固定提示已超限的次数，`mixed` 代表多批观察不同，`unknown` 表示无法对应。规则判定、直接复用缓存时可能没有装包。
+- 编号通过与拒绝按实际查表次数累计，仅对应当批候选。`rejected_ids` 还可能包含无法关联到报告的无效编号。`citation` 以最终核查点证据为准。抓取、装包、校验和引用均按网址、标题、摘要、来源名称、来源级别和规范化发布时间关联，无需快照编号。如果多个命中或已观察的不同候选编号投影后无法区分，逐条抓取、装包和引用显示 `unknown`，`accepted`、`rejected` 返回 `null`，保留整体计数。`matched_quotes`、`unmatched_quotes`、`unavailable_quotes` 统计最终核查点引文与留存快照的核对结果，不证明引文支持某个立场。`verdicts` 按核查点顺序列出判定。
+- 仅随原 `complete` 事件保留一个可选摘要。恢复沿用 ID，阶段和命中只覆盖最后一次执行。重新提交或新建复核产生新编号。没有新增日志、外部上报或重新抓取。离线验证运行 `python -m pytest backend/tests/test_evidence_trace.py -q`。
 
 ## 执行与恢复
 

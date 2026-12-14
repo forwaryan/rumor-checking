@@ -384,6 +384,52 @@ class AnalysisRunComparison(BaseModel):
     changed_source_urls: list[str] = Field(default_factory=list)
 
 
+TraceCount = Annotated[int, Field(strict=True, ge=0)]
+
+
+class EvidenceHitObservation(BaseModel):
+    index: int = Field(strict=True, ge=1, le=8)
+    fetch: Literal["not_run", "completed", "failed", "unknown"]
+    packing: Literal["not_run", "summary", "body", "both", "index_only", "over_budget", "mixed", "unknown"]
+    accepted: TraceCount | None
+    rejected: TraceCount | None
+    citation: Literal["cited", "not_cited", "unknown"]
+
+
+class EvidenceObservation(BaseModel):
+    first_issue: Literal[
+        "retrieval_failed", "retrieval_partial", "retrieval_empty", "fetch_failed", "pack_over_budget",
+        "id_rejected", "synthesis_warning", "quote_unmatched", "quote_unavailable", "run_failed", "budget_exhausted",
+        "agent_timeout", "deadline_exceeded",
+    ] | None
+    retrieval: Literal["not_run", "completed", "empty", "failed", "partial", "unknown"]
+    raw_results: TraceCount | None
+    canonical_results: TraceCount | None
+    initial_retrieval_ms: TraceCount | None
+    fetch_ms: TraceCount | None
+    synthesis_ms: TraceCount | None
+    fetches: TraceCount
+    fetch_failures: TraceCount
+    packs: TraceCount
+    blocked_packs: TraceCount
+    rejected_ids: TraceCount
+    matched_quotes: TraceCount | None
+    unmatched_quotes: TraceCount | None
+    unavailable_quotes: TraceCount | None
+    verdicts: list[VerdictType] | None
+    hits: list[EvidenceHitObservation] | None = Field(max_length=8)
+
+
+class AnalysisRunDiagnostics(BaseModel):
+    status: Literal["queued", "running", "completed", "failed", "interrupted", "cancelled"]
+    stop_reason: Literal[
+        "user_cancelled", "call_budget_exhausted", "token_budget_exhausted", "deadline_exceeded", "agent_timeout", "unknown",
+    ] | None
+    llm_calls: TraceCount
+    reserved_tokens: TraceCount
+    observation: EvidenceObservation | None
+
+
 class AnalysisRunEvent(BaseModel):
     event_id: int = Field(gt=0)
     event: dict[str, Any]

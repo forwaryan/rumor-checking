@@ -15,6 +15,7 @@ from backend.app.services.analyze_pipeline import (
     _timeline_details,
 )
 from backend.app.services.cache_policy import requires_fresh_evidence
+from backend.app.services.evidence_trace import EvidenceTrace, observe
 from backend.app.services.progress import emit_log, emit_stage
 from backend.app.services.run_control import check_run_control
 from backend.app.services.timeline_builder import TimelineBuild
@@ -389,6 +390,7 @@ def fetch_url(ctx: ToolContext, state: AgentState) -> None:
         try:
             fetch = ctx.url_content_extractor.extract(target.url)
         except Exception as exc:
+            observe(EvidenceTrace.fetched, target, False)
             emit_stage(
                 stage_key="investigation_fetch",
                 title="抓取正文",
@@ -406,6 +408,7 @@ def fetch_url(ctx: ToolContext, state: AgentState) -> None:
                 pass
 
     if fetch is None:
+        observe(EvidenceTrace.fetched, target, False)
         emit_stage(
             stage_key="investigation_fetch",
             title="抓取正文",
@@ -428,6 +431,7 @@ def fetch_url(ctx: ToolContext, state: AgentState) -> None:
             body = rendered_body
             fetch_path = "browser"
         else:
+            observe(EvidenceTrace.fetched, target, False)
             emit_stage(
                 stage_key="investigation_fetch",
                 title="抓取正文",
@@ -443,6 +447,7 @@ def fetch_url(ctx: ToolContext, state: AgentState) -> None:
                           extractor="browser-text-v1" if fetch_path == "browser" else "article-v1")
     body = body[:_FETCH_BODY_MAX_CHARS]
     state.fetched_bodies[target.result_id] = body
+    observe(EvidenceTrace.fetched, target, True)
     emit_stage(
         stage_key="investigation_fetch",
         title="抓取正文",

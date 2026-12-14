@@ -52,6 +52,7 @@ from backend.app.services.evidence_context import (
 )
 from backend.app.services.evidence_goals import apply_evidence_goals
 from backend.app.services.evidence_snapshots import anchorable_claim_quotes
+from backend.app.services.evidence_trace import EvidenceTrace, observe
 from backend.app.services.joycode_transport import prepare_joycode_request
 from backend.app.services.model_call_observer import model_call_attempt, observe_model_call
 from backend.app.services.model_health import get_model_health_registry
@@ -717,6 +718,7 @@ class LlmAgentReasoner:
                 fetched_bodies=fetched_bodies,
             )
         except ContextBudgetExceeded:
+            observe(EvidenceTrace.blocked_pack)
             emit_log(
                 stage_key="agent_synthesis", level="warning", title="上下文预算不足",
                 summary="完整问题与固定提示超出上下文预算，保留原问题并退回保守核查。",
@@ -1526,6 +1528,7 @@ class LlmAgentReasoner:
                     f"{key}={value}" for key, value in prompt.context_counts.items()
                 ]],
             )
+        observe(EvidenceTrace.packed, ranked_by_id, prompt)
         return prompt, {result_id: ranked_by_id[result_id] for result_id in prompt.citable_result_ids}
 
     def _context_limit(self, model: str) -> int:
@@ -1972,11 +1975,13 @@ class LlmAgentReasoner:
                 instructions="Re-judge only the flagged_claims using the evidence supplied below.",
             )
         except ContextBudgetExceeded:
+            observe(EvidenceTrace.blocked_pack)
             emit_log(
                 stage_key="agent_synthesis", level="warning", title="复判上下文预算不足",
                 summary="完整声明与固定提示超出上下文预算，保留 Critic 下调后的判定。", details=[],
             )
             return claim_results
+        observe(EvidenceTrace.packed, candidates, user_prompt)
         result_map = {result_id: candidates[result_id] for result_id in user_prompt.citable_result_ids}
 
         content = self._request_completion(
@@ -2322,6 +2327,7 @@ class LlmAgentReasoner:
             if not isinstance(result_id, str) or not result_id:
                 continue
             result = result_map.get(result_id)
+            observe(EvidenceTrace.lookup, result_id, result is not None)
             if result is None:
                 continue
             stance = entry.get("stance", "")
@@ -2348,6 +2354,7 @@ class LlmAgentReasoner:
         items = []
         for result_id in evidence_ids:
             result = result_map.get(result_id)
+            observe(EvidenceTrace.lookup, result_id, result is not None)
             if result is None:
                 continue
             items.append(
