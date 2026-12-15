@@ -25,6 +25,7 @@ class EvidencePrompt(str):
     budget_omissions: frozenset[str] = frozenset()
     retained_excerpts: Mapping[str, tuple[str, ...]]
     retained_summaries: Mapping[str, str]
+    shifted_neighbors: Mapping[str, str] = MappingProxyType({})
 
     def __new__(cls, text: str, counts: dict[str, int], visible_result_ids: tuple[str, ...],
                 retained_excerpts: dict[str, list[str]], retained_summaries: dict[str, str]) -> EvidencePrompt:
@@ -106,14 +107,15 @@ _EDGE_CHARS = 100
 
 def _complete_clipped_passages(
     passages: list[dict[str, Any]], bodies: dict[str, str], terms: set[str],
-) -> list[dict[str, Any]]:
-    """Repair a right edge only after source selection and budget recovery."""
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Return adjusted windows and any original neighbor still visible across their seam."""
     adjusted = [item.copy() for item in passages]
+    shifted_neighbors = {}
     by_start = {(item["result_id"], item["start"]): item for item in adjusted}
     for item in sorted(adjusted, key=lambda entry: entry["start"]):
         rid, start, end = item["result_id"], item["start"], item["end"]
         text = bodies[rid]
-        if end == len(text):
+        if end == len(text) or rid in shifted_neighbors:
             continue
         # Bound both the lookaround and the amount of leading context at stake.
         edges = _SENTENCE_END.finditer(text, max(start, end - _EDGE_CHARS), end)
@@ -138,9 +140,12 @@ def _complete_clipped_passages(
             remaining = text[new_end:neighbor["end"]]
             if not remaining.strip():
                 continue
+            # Its prefix moved into this window. Keep the original exact slice for
+            # quote checks and never trim this neighbor again, which would open a gap.
+            shifted_neighbors[rid] = neighbor["full_text"]
             neighbor.update(start=new_end, full_text=remaining)
         item.update(start=trim.end(), end=new_end, full_text=text[trim.end():new_end])
-    return adjusted
+    return adjusted, shifted_neighbors
 
 
 def build_evidence_prompt(
@@ -255,13 +260,15 @@ def build_evidence_prompt(
                     shaped["retrieval_hits"] = original_index
                     total = original_total
 
+    shifted_neighbors = {}
     if layered and shaped["fetched_full_text"]:
         original = shaped["fetched_full_text"]
-        adjusted = _complete_clipped_passages(original, fetched_bodies, terms)
+        adjusted, neighbors = _complete_clipped_passages(original, fetched_bodies, terms)
         if adjusted != original:
             shaped["fetched_full_text"] = adjusted
             proposed = estimate_context()
             if proposed <= total:
+                shifted_neighbors = neighbors
                 counts["evidence_passages"] += proposed - total
                 total = proposed
             else:
@@ -283,6 +290,7 @@ def build_evidence_prompt(
                 retained_excerpts.setdefault(item["result_id"], []).append(item[text_key])
     retained_summaries = {entry["result_id"]: entry["snippet"] for entry in shaped["evidence_summaries"]}
     prompt = EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, retained_excerpts, retained_summaries)
+    prompt.shifted_neighbors = MappingProxyType(shifted_neighbors)
     # Deferred excerpts can be recovered above. Only report actual budget omissions.
     prompt.budget_omissions = frozenset(
         (seen_ids - set(visible_result_ids))

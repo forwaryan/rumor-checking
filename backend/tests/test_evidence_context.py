@@ -100,6 +100,29 @@ def test_complete_clipped_body_sentence_without_losing_earlier_hits():
     assert prompt.retained_excerpts["result-0"] == tuple(item["full_text"] for item in passages)
 
 
+def test_moving_adjacent_edge_keeps_original_correction_grounded_but_not_hidden_text():
+    hit = _hits(1)[0]
+    hit["snippet"] = ""
+    prefix = "开篇介绍。" + "沿河步道。" * 16 + "图书馆新增座位。" * 3
+    correction = "馆方更正。此前消息不实，请查阅正式公告。"
+    body = prefix.ljust(689, "甲") + "。传言称图书馆新增座位，下周启用。" + correction + "街区介绍。" * 300
+    prompt = _build(hits=[hit], query="图书馆新增座位", fetched_bodies={"result-0": body})
+    left, right = sorted(_payload(prompt)["fetched_full_text"], key=lambda item: item["start"])
+    assert 700 <= body.index(correction) < left["end"] == right["start"] < body.index(correction) + len(correction)
+    assert left["full_text"] + right["full_text"] == body[left["start"]:right["end"]]
+    assert prompt.shifted_neighbors == {"result-0": body[700:right["end"]]}
+    reasoner = _reasoner()
+    results = {"result-0": SearchResult.from_dict(hit)}
+    claims = reasoner._build_claim_results(event=_inputs()[1], result_map=results, claims_payload=[{
+        "claim": "图书馆新增座位。", "verdict": "refuted",
+        "evidence": [{"result_id": "result-0", "stance": "refutes", "quote": correction}],
+    }])
+    grounded = reasoner._match_packed_quotes(claims, prompt, results)
+    assert grounded == {(claims[0].claim, hit["url"], correction, "refutes")}
+    claims[0].evidence[0].stance_quote = "开篇介绍。"
+    assert not reasoner._match_packed_quotes(claims, prompt, results)
+
+
 def test_clipped_correction_keeps_recovered_source_under_exact_index_budget():
     hits = _hits(16)
     for hit in hits:
@@ -114,6 +137,7 @@ def test_clipped_correction_keeps_recovered_source_under_exact_index_budget():
     assert prompt.visible_result_ids == before.visible_result_ids
     assert len(prompt.visible_result_ids) < len(hits)
     assert prompt.citable_result_ids == ("result-0",)
+    assert not prompt.shifted_neighbors
     (passage,) = _payload(prompt)["fetched_full_text"]
     assert quote in passage["full_text"]
     assert passage["full_text"] == body[passage["start"]:passage["end"]]

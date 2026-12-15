@@ -1730,7 +1730,10 @@ class LlmAgentReasoner:
     ) -> set[GroundedQuote]:
         excerpts_by_url: dict[str, list[str]] = {}
         for result_id, result in result_map.items():
-            excerpts_by_url.setdefault(result.url, []).extend(prompt.retained_excerpts.get(result_id, ()))
+            excerpts = excerpts_by_url.setdefault(result.url, [])
+            excerpts.extend(prompt.retained_excerpts.get(result_id, ()))
+            if result_id in prompt.shifted_neighbors:
+                excerpts.append(prompt.shifted_neighbors[result_id])
         return {
             (claim.claim, item.url, item.stance_quote, item.stance)
             for claim in claims for item in claim.evidence
