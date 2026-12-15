@@ -13,7 +13,7 @@ import { SearchInput } from "@/components/search-input";
 import { VerdictCard } from "@/components/verdict-card";
 import { CredibilityHeader } from "@/components/credibility-header";
 import { ClaimList, type ClaimFilter } from "@/components/claim-list";
-import { EvidenceList, RetrievalHitsList } from "@/components/evidence-list";
+import { EvidenceSections } from "@/components/evidence-sections";
 import { PossibleAnswers, PossibilitiesDistribution } from "@/components/possibilities-section";
 import { TimelineSection } from "@/components/timeline-section";
 import { TraceTimeline } from "@/components/trace-timeline";
@@ -91,8 +91,6 @@ export function AnalyzePage() {
   const [claimFilter, setClaimFilter] = useState<ClaimFilter>("all");
   const [answersOpen, setAnswersOpen] = useState(true);
   const [possibilitiesOpen, setPossibilitiesOpen] = useState(true);
-  const [evidenceOpen, setEvidenceOpen] = useState(false);
-  const [retrievalHitsOpen, setRetrievalHitsOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [traceOpen, setTraceOpen] = useState(false);
   const [metricsOpen, setMetricsOpen] = useState(false);
@@ -291,7 +289,7 @@ export function AnalyzePage() {
     setLastQuery(trimmed); setActiveMode(mode); setIsStreaming(true);
     setStatus("submitting"); setErrorMessage(null); setReceivedReport(null);
     setLiveEvents([]); setLastStage(null); setClaimsOpen(true); setClaimFilter("all");
-    setEvidenceOpen(false); setTimelineOpen(false); setTraceOpen(mode === "deep");
+    setTimelineOpen(false); setTraceOpen(mode === "deep");
     setRunId(null); setRunState(null); setRunHistory(null); setAgentSpanTreeOpen(false);
     setStopping(false); setFocusedStopRunId(null); stoppingRef.current = false;
     const request = buildAnalysisRequest(trimmed, mode, { model: explicitModel, searchSources: activeSources });
@@ -359,9 +357,9 @@ export function AnalyzePage() {
   else if (status === "error") announcement = runId ? progressMessages.unavailable : `${errorTitle}。`;
   else if (isStreaming) announcement = `${progressText}${stopRequested ? "已请求停止核查。" : ""}${currentStage ? stageText : ""}`;
 
-  const evidence = report ? collectEvidence(report) : [];
-  const uncitedIndices = report ? retrievalOnlyIndices(report) : [];
-  const retrievalOnlyHits = (report?.retrieval_hits ?? []).filter((_, index) => uncitedIndices.includes(index));
+  const evidence = useMemo(() => report ? collectEvidence(report) : [], [report]);
+  const uncitedIndices = useMemo(() => report ? retrievalOnlyIndices(report) : [], [report]);
+  const retrievalOnlyHits = useMemo(() => (report?.retrieval_hits ?? []).filter((_, index) => uncitedIndices.includes(index)), [report, uncitedIndices]);
   // Live-derived timing is fine while the stream is in flight; once the
   // report arrives the backend's authoritative timing (started_at/duration_ms/
   // offset_ms baked into pipeline_trace steps) overwrites it so bar positions
@@ -447,8 +445,7 @@ export function AnalyzePage() {
         {report && <ClaimList claims={report.claim_results} snapshots={report.evidence_snapshots} isOpen={claimsOpen} onToggle={() => setClaimsOpen(!claimsOpen)} filter={claimFilter} onFilterChange={setClaimFilter} />}
         {report && <details className="result-method"><summary>核查方法与评分细节</summary><CredibilityHeader report={report} reportProvenance={reportProvenance} />{report.risks.length > 1 && <ul className="result-method__risks">{report.risks.slice(1).map((risk, i) => <li key={`${risk}-${i}`}>{risk}</li>)}</ul>}</details>}
         {report && runState?.status === "completed" && <RecheckPanel key={runId} report={report} disabled={isStreaming} onSubmit={handleRecheck} />}
-        {report && <EvidenceList evidence={evidence} isOpen={evidenceOpen} onToggle={() => setEvidenceOpen(!evidenceOpen)} report={report} onRevealClaim={revealClaim} />}
-        {report && <RetrievalHitsList hits={retrievalOnlyHits} snapshots={report.evidence_snapshots} isOpen={retrievalHitsOpen} onToggle={() => setRetrievalHitsOpen(!retrievalHitsOpen)} />}
+        {report && <EvidenceSections key={`${runId}:${runState?.status}`} report={report} evidence={evidence} hits={retrievalOnlyHits} onRevealClaim={revealClaim} />}
         {report && (
           <TimelineSection
             timeline={report.timeline}
