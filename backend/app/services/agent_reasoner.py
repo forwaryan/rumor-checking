@@ -51,7 +51,7 @@ from backend.app.services.evidence_context import (
     build_evidence_prompt,
 )
 from backend.app.services.evidence_goals import apply_evidence_goals
-from backend.app.services.evidence_snapshots import anchorable_claim_quotes
+from backend.app.services.evidence_snapshots import anchorable_claim_quotes, remember_page_quote
 from backend.app.services.evidence_trace import EvidenceTrace, observe
 from backend.app.services.joycode_transport import prepare_joycode_request
 from backend.app.services.model_call_observer import model_call_attempt, observe_model_call
@@ -65,7 +65,6 @@ from backend.app.services.review_scope import restrict_review_results, review_cl
 from backend.app.services.run_control import (
     OptionalModelBudgetExceeded,
     check_run_control,
-    get_run_control,
     optional_model_budget,
     reserve_llm_call,
 )
@@ -774,6 +773,7 @@ class LlmAgentReasoner:
             event=synthesized_event,
             result_map=claim_result_map,
             claims_payload=raw_claims,
+            prompt=user_prompt,
         )
         if not claim_results:
             return None
@@ -1651,6 +1651,7 @@ class LlmAgentReasoner:
         event: NormalizedEvent,
         result_map: dict[str, SearchResult],
         claims_payload: Any,
+        prompt: EvidencePrompt | None = None,
     ) -> list[ClaimResult]:
         if not isinstance(claims_payload, list):
             return []
@@ -1676,6 +1677,7 @@ class LlmAgentReasoner:
             selected_evidence = self._evidence_from_entries(
                 result_map=result_map,
                 evidence_entries=evidence_entries,
+                prompt=prompt,
                 evidence_ids=evidence_ids,
                 verdict=verdict,
             )
@@ -1730,22 +1732,14 @@ class LlmAgentReasoner:
         claims: list[ClaimResult], prompt: EvidencePrompt, result_map: dict[str, SearchResult],
     ) -> set[GroundedQuote]:
         excerpts_by_url: dict[str, list[str]] = {}
-        joined_pairs: set[tuple[str, str]] = set()
         for result_id, result in result_map.items():
-            excerpts = excerpts_by_url.setdefault(result.url, [])
-            pair = prompt.joined.get(result_id)
-            if pair:
-                excerpts.extend((pair.left, pair.right, prompt.retained_summaries.get(result_id, "")))
-                joined_pairs.add((result.url, pair.pair))
-            else:
-                excerpts.extend(prompt.retained_excerpts.get(result_id, ()))
+            excerpts_by_url.setdefault(result.url, []).extend(prompt.retained_excerpts.get(result_id, ()))
         return {
             (claim.claim, item.url, item.stance_quote, item.stance)
             for claim in claims for item in claim.evidence
             if item.url and item.stance and item.stance_quote and item.stance_quote.strip()
             and len(item.stance_quote) <= 400
-            and (any(item.stance_quote in text for text in excerpts_by_url.get(item.url, ()))
-                 or (item.stance == "refutes" and (item.url, item.stance_quote) in joined_pairs))
+            and any(item.stance_quote in text for text in excerpts_by_url.get(item.url, ()))
         }
 
     @staticmethod
@@ -1970,13 +1964,8 @@ class LlmAgentReasoner:
             self.settings.llm_reasoning_max_tokens if self.settings.is_reasoning_model(model)
             else self.settings.llm_max_tokens
         )
-        # A longer answer can increase downstream reservations. Under a
-        # run-wide token cap retain the original evidence layout.
-        control = get_run_control()
-        capped = self.settings.agent_max_token_budget or (control and control.max_tokens)
         try:
             user_prompt = build_evidence_prompt(
-                complete_sentences=len(downgraded) == 1 and not capped,
                 context={"flagged_claims": [{"index": i, "claim": cr.claim} for i, cr in downgraded]},
                 hits=[self._serialize_result(result) for result in candidates.values()],
                 fetched_bodies=fetched_bodies or {},
@@ -2031,7 +2020,7 @@ class LlmAgentReasoner:
             evidence_entries = item.get("evidence") if isinstance(item.get("evidence"), list) else None
             selected_evidence = self._evidence_from_entries(
                 result_map=result_map, evidence_entries=evidence_entries,
-                evidence_ids=evidence_ids, verdict=verdict, refinement_prompt=user_prompt,
+                evidence_ids=evidence_ids, verdict=verdict, prompt=user_prompt,
             )
             if verdict != "insufficient" and not selected_evidence:
                 continue
@@ -2321,7 +2310,7 @@ class LlmAgentReasoner:
         *,
         result_map: dict[str, SearchResult],
         evidence_entries: list | None,
-        refinement_prompt: EvidencePrompt | None = None,
+        prompt: EvidencePrompt | None = None,
         evidence_ids: list[str],
         verdict: str,
     ) -> list:
@@ -2348,18 +2337,16 @@ class LlmAgentReasoner:
             stance = entry.get("stance", "")
             if stance not in valid_stances:
                 stance = self._infer_stance_from_verdict(verdict)
-            quote = self._clean_optional_string(entry.get("quote"))
-            if quote and refinement_prompt and refinement_prompt.crosses_original_boundary(result_id, quote):
-                # A newly exposed fragment without its reply cannot overturn
-                # the critic's downgrade. Do not infer a stance for new pairs.
-                if (verdict != "refuted" or entry.get("stance") != "refutes"
-                        or quote != refinement_prompt.joined[result_id].pair):
-                    continue
+            raw = entry.get("quote")
+            quote = self._clean_optional_string(raw)
             item = result.to_evidence(
                 relevance_reason=self._evidence_reason_from_stance(stance),
             )
             item.stance = stance
             item.stance_quote = quote
+            # Keep the existing normalized value for judgment, Critic and budget checks.
+            if prompt and quote and isinstance(raw, str) and raw != quote and raw == raw.strip():
+                remember_page_quote(item, raw, prompt.packed_bodies.get(result_id))
             items.append(item)
             if len(items) >= 4:
                 break

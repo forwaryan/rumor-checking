@@ -5,21 +5,24 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
+from hashlib import sha256
 
 import httpx
 import pytest
 
 from backend.app.agent.context_window import estimate_tokens
 from backend.app.core.config import get_settings
-from backend.app.models.schemas import AnalyzeRequest, ClaimResult, NormalizedEvent
+from backend.app.models.schemas import AnalyzeRequest, ClaimResult, NormalizedEvent, Report
 from backend.app.services.agent_reasoner import (
     CLAIMS_ONLY_SYSTEM_PROMPT,
+    CRITIC_REFINE_SYSTEM_PROMPT,
     ENRICHMENT_SYSTEM_PROMPT,
     SYNTHESIS_CRITIC_SYSTEM_PROMPT,
     LlmAgentReasoner,
 )
-from backend.app.services.evidence_context import ContextBudgetExceeded, build_evidence_prompt, select_passages
+from backend.app.services.evidence_context import ContextBudgetExceeded, PackedBody, build_evidence_prompt
 from backend.app.services.evidence_snapshots import evidence_capture
+from backend.app.services.per_claim_retriever import needs_focused_retrieval
 from backend.app.services.retrieval_models import RetrievalBundle, SearchResult
 from backend.app.services.run_control import RunControl, reserve_llm_call, reset_run_control, set_run_control
 
@@ -181,109 +184,153 @@ def test_fiction_qualifier_stays_visible_without_grounding_the_example(length, s
     assert not reasoner._match_packed_quotes(claims, prompt, results)
 
 
-@pytest.mark.parametrize("mode", ["complete", "isolated", "partial", "reversed", "repeat", "config-cap", "run-cap"])
-def test_refinement_needs_the_full_reply_for_a_newly_visible_quote(monkeypatch, mode):
-    claim = "海棠学堂向全城开放招生"
-    statement = claim + "，即日起接受报名。"
-    pair = statement + "校方更正：这只是演练示例。"
-    warning = "以下为演练材料。所有示例均属虚构。"
-    prefix = warning + ("海棠学堂的招生简章。" * 5)
-    if mode == "repeat":
-        prefix += claim + "的旧闻。"
-    body = (prefix.ljust(689, "甲") + "。" + pair + "沿街风光。" * 200)[:1250]
-    hit = SearchResult.from_dict({**_hits(1)[0], "snippet": ""})
-    bundle = RetrievalBundle(query=claim, canonical_results=(hit,))
-    reasoner = _reasoner(agent_max_token_budget=60000 if mode == "config-cap" else 0)
-    original = ClaimResult(claim=claim + "。", claim_type="fact", verdict="insufficient", confidence="low", notes="待复核")
-    expected_move = mode not in {"repeat", "config-cap", "run-cap"}
-    sent = []
+@pytest.mark.parametrize("stage", ["synthesis", "refinement"])
+@pytest.mark.parametrize("boundary", [340, 700, 1750])
+def test_report_recovers_verbatim_paragraphs_after_judgment(monkeypatch, stage, boundary):
+    query = "青梧阅览室8月开放夜读"
+    question = "问：青梧阅览室8月开放夜读吗？"
+    answer = "答：8月未开放夜读。"
+    quote = question + "\n\n" + answer
+    start = boundary - len(question)
+    lead = "沿路可见松树。" * (max(0, boundary - 700) // 7) + "青梧阅览室8月开放安排已归档。" * 5
+    body = lead.ljust(start - 1, "甲") + "。" + quote + "以下为存档资料。" + "青梧阅览室8月问答汇总。" * 4 + "乙" * 435
+    hit = SearchResult.from_dict({**_hits(1)[0], "snippet": "阅览室公布服务简报。"})
+    reasoner = _reasoner(agent_synthesis_critic_enabled=True, agent_playbooks_enabled=False)
+    calls = []
+
+    def respond(*, system_prompt, user_prompt, **kwargs):
+        calls.append(system_prompt)
+        if system_prompt == SYNTHESIS_CRITIC_SYSTEM_PROMPT:
+            cited = json.loads(user_prompt.split("Judged claims JSON:\n")[1])[0]["evidence"][0]
+            assert cited.get("quote") == (hit.snippet if stage == "refinement" else None)
+            return json.dumps({"revisions": [{"index": 0, "keep": stage == "synthesis"}]})
+        if system_prompt in (CLAIMS_ONLY_SYSTEM_PROMPT, CRITIC_REFINE_SYSTEM_PROMPT):
+            primary = system_prompt == CLAIMS_ONLY_SYSTEM_PROMPT
+            deferred = primary and stage == "refinement"
+            if not deferred:
+                parts = sorted(_payload(user_prompt)["fetched_full_text"], key=lambda p: p["start"])
+                assert all(p["full_text"] == body[p["start"]:p["end"]] for p in parts)
+                if boundary >= 700:
+                    assert parts[0]["end"] == boundary == parts[1]["start"]
+                    assert all(quote not in p["full_text"] for p in parts)
+                assert quote in "".join(p["full_text"] for p in parts)
+            evidence = {"result_id": hit.result_id, "stance": "supports" if deferred else "refutes",
+                        "quote": hit.snippet if deferred else quote}
+            return json.dumps({"claims" if primary else "refined_claims": [{
+                "claim": query, "index": 0, "verdict": "supported" if deferred else "refuted",
+                "claim_type": "fact", "confidence": "high", "evidence": [evidence], "notes": "已核对正文。",
+            }]})
+        if system_prompt == ENRICHMENT_SYSTEM_PROMPT:
+            return '{"timeline":[],"scenarios":[]}'
+        return '[{"correction":null}]'
+
+    monkeypatch.setattr(reasoner, "_stream_completion", respond)
+    with evidence_capture() as capture:
+        capture.record(url=hit.url, text=body, kind="page_text", acquisition="restored", extractor="checkpoint-text-v1")
+        result = reasoner.synthesize(
+            request=AnalyzeRequest(raw_input=query), event=NormalizedEvent(raw_input=query, input_type="text_news", summary=query),
+            retrieval_bundle=RetrievalBundle(query=query, canonical_results=(hit,)), fetched_bodies={hit.result_id: body},
+        )
+        claim, = result.verdict.claim_results
+        assert claim.verdict == "refuted" and not result.grounded_quotes
+        assert claim.evidence[0].stance_quote == question + " " + answer
+        assert len(calls) == (5 if stage == "refinement" else 4)
+        report = capture.bind_report(Report.model_construct(
+            claim_results=[claim], sources=claim.evidence, retrieval_hits=[], evidence_snapshots=[],
+        ))
+    item, = report.claim_results[0].evidence
+    assert item == report.sources[0]
+    assert item.stance == "refutes" and item.quote_status == "matched"
+    assert (item.quote_start, item.quote_end) == (start, start + len(quote))
+    assert item.stance_quote == report.evidence_snapshots[0].text[item.quote_start:item.quote_end] == quote
+    assert claim.evidence[0].stance_quote == question + " " + answer
+
+
+@pytest.mark.parametrize("case", ["gap", "hidden", "duplicate", "version", "other", "snippet", "long", "invented", "old"])
+def test_report_does_not_move_valid_anchors_or_guess_whitespace(case):
+    raw = "已确认。\n\n本次没有开放。"
+    if case == "long":
+        raw = raw.ljust(401, "甲")
+    compact = raw.replace("\n\n", " ")
+    body = "甲" * 695 + raw + "乙" * 200
+    if case == "duplicate":
+        body += raw
+    if case == "old":
+        body += compact
+    hits = _hits(2)
+    for hit in hits:
+        hit["snippet"] = "摘要。"
+    results = {hit["result_id"]: SearchResult.from_dict(hit) for hit in hits}
+    prompt = _build(hits=hits, fetched_bodies={"result-0": body}, query="本次没有开放")
+    if case in ("gap", "hidden"):
+        kept = ((0, 700), (701, len(body))) if case == "gap" else ((0, 680),)
+        prompt.packed_bodies = {"result-0": PackedBody(sha256(body.encode()).hexdigest(), kept)}
+    rid = "result-1" if case == "other" else "result-0"
+    with evidence_capture() as capture:
+        capture.record(url=results[rid].url, text=body + ("变更" if case == "version" else ""),
+                       kind="search_snippet" if case == "snippet" else "page_text", acquisition="restored",
+                       extractor="search-snippet-v1" if case == "snippet" else "checkpoint-text-v1")
+        claim, = _reasoner()._build_claim_results(
+            event=_inputs()[1], result_map=results, prompt=prompt, claims_payload=[{
+                "claim": "本次开放", "verdict": "refuted", "evidence": [{
+                    "result_id": rid, "stance": "refutes", "quote": raw + ("附言" if case == "invented" else ""),
+                }],
+            }],
+        )
+        report = capture.bind_report(Report.model_construct(
+            claim_results=[claim], sources=[], retrieval_hits=[], evidence_snapshots=[],
+        ))
+    item, = report.claim_results[0].evidence
+    if case == "old":
+        assert item.quote_status == "matched" and item.stance_quote == compact and item.quote_start == body.index(compact)
+    else:
+        assert item.quote_status == "unmatched" and item.quote_start is None
+
+
+@pytest.mark.parametrize("mode", ["affirmative", "unrelated", "denial", "superseded", "old", "qa", "accurate"])
+def test_refinement_preserves_original_questions_and_follow_up_eligibility(monkeypatch, mode):
+    query = "晴汀码头已开通东岸夜航"
+    statement = "网传" + query + "。"
+    reply = "管理处澄清：东岸夜航从未开通，码头夜间关闭。"
+    lead = intro = ""
+    if mode in {"affirmative", "accurate"}:
+        reply = "管理处答复：东岸夜航确已开通，今晚照常发船。"
+    if mode == "unrelated":
+        statement, reply = "运营方确认" + query + "。", "更正：售票处电话末位是六，夜航照常运营。"
+    if mode == "old":
+        lead, intro = "东岸航线从未开放。", "仍在筹备"
+    if mode == "qa":
+        lead, intro, reply = "港方问答：东岸夜航开通了吗？", "尚未开通", "更正：简报署名应为编辑部。"
+    pair = (intro + "，" if intro else "") + statement + reply
+    prefix = ("晴汀码头发布东岸夜航开通资料。" * 6).ljust(689 - len(lead), "甲") + "。" + lead
+    body = (prefix + pair).ljust(1250, "乙")
+    reasoner = _reasoner()
+    hit = SearchResult.from_dict({**_hits(1)[0], "snippet": "晴汀码头发布航线简报。"})
+    original = ClaimResult(claim=query + "。", claim_type="fact", verdict="insufficient", confidence="low", notes="待核对")
 
     def respond(*, user_prompt, **kwargs):
-        sent.append(user_prompt)
         windows = _payload(user_prompt)["fetched_full_text"]
-        assert any(warning in p["full_text"] for p in windows)
-        if not any(pair in p["full_text"] for p in windows):
+        assert [(w["start"], w["end"]) for w in windows] == [(0, 700), (700, 1250)]
+        quote = lead + intro if lead else pair
+        if mode != "accurate" and not any(quote in w["full_text"] for w in windows):
             return '{"refined_claims":[]}'
-        quote = {"isolated": statement, "partial": pair[:-3]}.get(mode, pair)
-        supports = mode in {"isolated", "reversed"}
         return json.dumps({"refined_claims": [{
-            "index": 0, "verdict": "supported" if supports else "refuted", "confidence": "high",
-            "evidence": [{"result_id": hit.result_id, "quote": quote, "stance": "supports" if supports else "refutes"}],
+            "index": 0, "verdict": "supported" if mode == "accurate" else "refuted", "confidence": "high",
+            "evidence": [{"result_id": hit.result_id, "quote": quote,
+                          "stance": "supports" if mode == "accurate" else "refutes"}],
         }]})
 
     monkeypatch.setattr(reasoner, "_request_completion", respond)
-    grounded = set()
-    token = set_run_control(RunControl(max_tokens=60000 if mode == "run-cap" else 0))
-    try:
-        result = reasoner._refine_after_critic(
-            [original], downgraded_indices={0}, retrieval_bundle=bundle,
-            fetched_bodies={hit.result_id: body}, grounded_quotes=grounded,
-        )
-    finally:
-        reset_run_control(token)
-    assert len(sent) == 1
-    assert any(pair in p["full_text"] for p in _payload(sent[0])["fetched_full_text"]) is expected_move
-    if mode == "complete":
-        assert result[0].verdict == "refuted"
-        assert grounded == {(original.claim, hit.url, pair, "refutes")}
+    revised, = reasoner._refine_after_critic(
+        [original], downgraded_indices={0}, retrieval_bundle=RetrievalBundle(query=query, canonical_results=(hit,)),
+        fetched_bodies={hit.result_id: body},
+    )
+    if mode == "accurate":
+        assert revised.verdict == "supported" and revised.evidence[0].stance_quote == pair
+    elif lead:
+        assert revised.verdict == "refuted" and revised.evidence[0].stance_quote == lead + intro
     else:
-        assert result == [original] and not grounded
-
-
-@pytest.mark.parametrize("length", [1250, 1400])
-def test_complete_clipped_body_sentence_only_if_both_windows_keep_all_text(length):
-    hits = _hits(1)
-    hits[0]["snippet"] = ""
-    earlier = "往年简报提到图书馆原有座位，旧馆新增过座位。"
-    quote = "值班室更正：图书馆新增座位的消息不实，实际安排维持原状。"
-    prefix = "沿河步道设有休息区。" * 8 + earlier
-    prefix += "周边设有停车场。" * 70
-    body = (prefix.ljust(687, "甲") + "。" + quote + "请以本次公告为准。" + "街区介绍。" * 320)[:length]
-    args = dict(hits=hits, query="图书馆新增座位", fetched_bodies={"result-0": body})
-    original = _build(**args)
-    prompt = _build(**args, complete_sentences=True)
-    assert not original.joined
-    assert prompt.context_counts["total_estimated"] <= original.context_counts["total_estimated"]
-    passages = _payload(prompt)["fetched_full_text"]
-    left, right = sorted(passages, key=lambda item: item["start"])
-    assert left["start"] == 0 and right["end"] == len(body)
-    assert left["end"] == right["start"] == (688 if length == 1250 else 700)
-    assert earlier in left["full_text"]
-    if length == 1250:
-        assert quote + "请以本次公告为准。" in right["full_text"]
-    for item in passages:
-        assert item["full_text"] == body[item["start"]:item["end"]]
-        assert len(item["full_text"]) <= 700
-    assert prompt.retained_excerpts["result-0"] == tuple(item["full_text"] for item in passages)
-
-
-def test_moving_adjacent_edge_keeps_original_correction_grounded_but_not_hidden_text():
-    hit = _hits(1)[0]
-    hit["snippet"] = ""
-    prefix = "开篇介绍。".ljust(1050, "甲") + "仅限本校读者。" + "图书馆曾新增座位。" * 3
-    prefix = prefix.ljust(1600, "甲") + "。馆方澄清往期消息。"
-    correction = "馆方更正。此前消息不实，请查阅正式公告。"
-    body = (prefix.ljust(1739, "甲") + "。有传言称图书馆新增座位，下周启用。" + correction + "街区介绍。" * 300)[:2300]
-    originals = select_passages(body, "图书馆新增座位")
-    assert [(p["start"], p["end"]) for p in originals] == [(1050, 1750), (1750, 2300)]
-    prompt = _build(hits=[hit], query="图书馆新增座位", fetched_bodies={"result-0": body}, complete_sentences=True)
-    left, right = sorted(_payload(prompt)["fetched_full_text"], key=lambda item: item["start"])
-    assert left["end"] == right["start"] == 1740
-    assert left["full_text"] + right["full_text"] == body[1050:2300]
-    assert prompt.joined["result-0"].left == body[1050:1750]
-    assert prompt.joined["result-0"].right == body[1750:2300]
-    reasoner = _reasoner()
-    results = {"result-0": SearchResult.from_dict(hit)}
-    claims = reasoner._build_claim_results(event=_inputs()[1], result_map=results, claims_payload=[{
-        "claim": "图书馆新增座位。", "verdict": "refuted",
-        "evidence": [{"result_id": "result-0", "stance": "refutes", "quote": correction}],
-    }])
-    grounded = reasoner._match_packed_quotes(claims, prompt, results)
-    assert grounded == {(claims[0].claim, hit["url"], correction, "refutes")}
-    claims[0].evidence[0].stance_quote = body[1735:1750]
-    assert reasoner._match_packed_quotes(claims, prompt, results)
-    claims[0].evidence[0].stance_quote = "开篇介绍。"
-    assert not reasoner._match_packed_quotes(claims, prompt, results)
+        assert revised == original and needs_focused_retrieval(revised)
 
 
 def test_clipped_correction_keeps_recovered_source_under_exact_index_budget():
@@ -294,13 +341,12 @@ def test_clipped_correction_keeps_recovered_source_under_exact_index_budget():
     quote = "传言称图书馆新增座位，预约即将开始。更正：上述消息不实，本馆没有调整。"
     body = "河岸设有步道。" * 12 + "图书馆新增座位的往年计划。" * 3
     body = body.ljust(689, "甲") + "。" + quote + "街区介绍。" * 300
-    args = dict(hits=hits, query="图书馆新增座位", context_limit=limit, complete_sentences=True)
+    args = dict(hits=hits, query="图书馆新增座位", context_limit=limit)
     before = _build(**args, fetched_bodies={"result-0": body[:700]})
     prompt = _build(**args, fetched_bodies={"result-0": body})
     assert prompt.visible_result_ids == before.visible_result_ids
     assert len(prompt.visible_result_ids) < len(hits)
     assert prompt.citable_result_ids == ("result-0",)
-    assert not prompt.joined
     (passage,) = _payload(prompt)["fetched_full_text"]
     assert passage["full_text"] == body[:700]
     assert quote not in passage["full_text"]

@@ -10,6 +10,7 @@ from threading import Lock
 from urllib.parse import urlsplit
 
 from backend.app.models.schemas import ClaimResult, EvidenceItem, EvidenceSnapshot, Report
+from backend.app.services.evidence_context import PackedBody
 
 _MAX_TEXT = 24000
 _MAX_CAPTURE_CHARS = 1000000
@@ -37,6 +38,7 @@ def _public_url(url: str) -> bool:
 class EvidenceCapture:
     def __init__(self) -> None:
         self._snapshots: dict[str, EvidenceSnapshot] = {}
+        self._verbatim: dict[int, tuple[EvidenceItem, str, PackedBody]] = {}
         self._chars = 0
         self._lock = Lock()
 
@@ -76,15 +78,39 @@ class EvidenceCapture:
             )
             self._chars += len(retained)
 
+    def remember_quote(self, item: EvidenceItem, raw: str, body: PackedBody) -> None:
+        with self._lock:
+            self._verbatim[id(item)] = (item, raw, body)
+
     def bind_report(self, report: Report) -> Report:
         cited = [item for claim in report.claim_results for item in claim.evidence] + list(report.sources)
         if not cited and not report.retrieval_hits and not report.evidence_snapshots:
             return report
         bindings, hits, selected = self._bind_evidence(cited, report.retrieval_hits)
+
+        def bind(item: EvidenceItem) -> EvidenceItem:
+            # Restore only the literal model response, after verdicts and snapshot selection.
+            bound = _apply_binding(item, bindings)
+            saved = self._verbatim.get(id(item))
+            if bound.quote_status != "unmatched" or not saved or saved[0] is not item:
+                return bound
+            _, raw, body = saved
+            for snapshot in selected:
+                if (snapshot.snapshot_id != bound.snapshot_id or snapshot.kind != "page_text"
+                        or snapshot.url != item.url or snapshot.text_sha256 != body.text_sha256):
+                    continue
+                start = snapshot.text.find(raw)
+                if start >= 0 and snapshot.text.find(raw, start + 1) < 0 and body.covers(start, start + len(raw)):
+                    return bound.model_copy(update={
+                        "stance_quote": raw, "quote_status": "matched", "quote_start": start,
+                        "quote_end": start + len(raw),
+                    })
+            return bound
+
         return report.model_copy(update={
-            "claim_results": [claim.model_copy(update={"evidence": [_apply_binding(item, bindings) for item in claim.evidence]})
+            "claim_results": [claim.model_copy(update={"evidence": [bind(item) for item in claim.evidence]})
                               for claim in report.claim_results],
-            "sources": [_apply_binding(item, bindings) for item in report.sources],
+            "sources": [bind(item) for item in report.sources],
             "retrieval_hits": hits,
             "evidence_snapshots": selected,
         })
@@ -178,6 +204,12 @@ def capture_evidence_text(**kwargs) -> None:
         from backend.app.services.run_control import check_run_control
         check_run_control()
         capture.record(**kwargs)
+
+
+def remember_page_quote(item: EvidenceItem, raw: str, body: PackedBody | None) -> None:
+    capture = _CAPTURE.get()
+    if capture is not None and body is not None and len(raw) <= 400:
+        capture.remember_quote(item, raw, body)
 
 
 def bind_captured_report(report: Report) -> Report:

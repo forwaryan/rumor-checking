@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from hashlib import sha256
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
@@ -18,10 +19,18 @@ class ContextBudgetExceeded(ValueError):
     pass
 
 
-class JoinedPassage(NamedTuple):
-    left: str
-    right: str
-    pair: str
+class PackedBody(NamedTuple):
+    text_sha256: str
+    spans: tuple[tuple[int, int], ...]
+
+    def covers(self, start: int, end: int) -> bool:
+        # Spans are in source order. Even a one-character gap breaks coverage.
+        for left, right in self.spans:
+            if left <= start < right:
+                if right >= end:
+                    return True
+                start = right
+        return False
 
 
 class EvidencePrompt(str):
@@ -31,13 +40,7 @@ class EvidencePrompt(str):
     budget_omissions: frozenset[str] = frozenset()
     retained_excerpts: Mapping[str, tuple[str, ...]]
     retained_summaries: Mapping[str, str]
-    joined: Mapping[str, JoinedPassage] = MappingProxyType({})
-
-    def crosses_original_boundary(self, result_id: str, quote: str) -> bool:
-        pair = self.joined.get(result_id)
-        if not pair or quote in pair.left or quote in pair.right or quote in self.retained_summaries.get(result_id, ""):
-            return False
-        return any(quote in text for text in self.retained_excerpts.get(result_id, ()))
+    packed_bodies: Mapping[str, PackedBody] = MappingProxyType({})
 
     def __new__(cls, text: str, counts: dict[str, int], visible_result_ids: tuple[str, ...],
                 retained_excerpts: dict[str, list[str]], retained_summaries: dict[str, str]) -> EvidencePrompt:
@@ -89,11 +92,7 @@ def _passage_score(passage: str, terms: set[str]) -> int:
     return sum(min(lowered.count(term), 3) for term in terms) + min(len(_COUNTER_TERMS.findall(passage)), 3) * 4
 
 
-_BODY_WIDTH = 700
-_SENTENCE_END = re.compile(r"[。！？!?\n]+[”’」』]*")
-
-
-def select_passages(text: str, query: str, *, width: int = _BODY_WIDTH, limit: int = 2) -> list[dict[str, Any]]:
+def select_passages(text: str, query: str, *, width: int = 700, limit: int = 2) -> list[dict[str, Any]]:
     """Choose exact substrings, allowing relevant or contrary text late in a page."""
     if not text.strip():
         return []
@@ -117,51 +116,10 @@ def select_passages(text: str, query: str, *, width: int = _BODY_WIDTH, limit: i
     return selected
 
 
-def _complete_clipped_passages(
-    passages: list[dict[str, Any]], bodies: dict[str, str], claim: str,
-) -> tuple[list[dict[str, Any]], dict[str, JoinedPassage]]:
-    """Move only the shared boundary of two already packed, contiguous L2 windows."""
-    target = claim.strip().rstrip("。！？!?")
-    terms = _query_terms(target)
-    if not terms or any(target in item["full_text"] for item in passages):
-        return passages, {}
-    adjusted = [item.copy() for item in passages]
-    joined = {}
-    by_start = {(item["result_id"], item["start"]): item for item in adjusted}
-    for left in adjusted:
-        rid, split = left["result_id"], left["end"]
-        right = by_start.get((rid, split))
-        if right is None or len(right["full_text"]) >= _BODY_WIDTH:
-            continue
-        text = bodies[rid]
-        # The shorter window must fit the whole sentence without losing either edge.
-        edges = _SENTENCE_END.finditer(text, left["start"], split)
-        start = max((edge.end() for edge in edges), default=split)
-        if start == split or right["end"] - start > _BODY_WIDTH:
-            continue
-        ends = _SENTENCE_END.finditer(text, split, right["end"])
-        finish = next(ends, None)
-        if not finish or target not in text[start:finish.end()]:
-            continue
-        following = next(ends, None)
-        if not following or following.end() - start > 400:
-            continue
-        # Limit new matches to the complete statement and its immediate reply.
-        reply = text[finish.end():following.end()].lower()
-        if not (_COUNTER_TERMS.search(text, start, following.end())
-                or (re.search(r"[:：]", reply) and any(term in reply for term in terms))):
-            continue
-        joined[rid] = JoinedPassage(left["full_text"], right["full_text"], text[start:following.end()])
-        left.update(end=start, full_text=text[left["start"]:start])
-        right.update(start=start, full_text=text[start:right["end"]])
-    return adjusted, joined
-
-
 def build_evidence_prompt(
     *, context: dict[str, Any], hits: list[dict[str, Any]], fetched_bodies: dict[str, str],
     query: str, system_prompt: str, context_limit: int, output_reserve: int,
     playbooks: list[dict[str, Any]], layered: bool = True, instructions: str = _SYNTHESIS_INSTRUCTIONS,
-    complete_sentences: bool = False,
 ) -> EvidencePrompt:
     shaped = dict(context)
     shaped.update(retrieval_hits=[], evidence_summaries=[], fetched_full_text=[], checking_playbooks=[])
@@ -270,20 +228,6 @@ def build_evidence_prompt(
                     shaped["retrieval_hits"] = original_index
                     total = original_total
 
-    joined = {}
-    if complete_sentences and layered and shaped["fetched_full_text"]:
-        original = shaped["fetched_full_text"]
-        adjusted, neighbors = _complete_clipped_passages(original, fetched_bodies, query)
-        if adjusted != original:
-            shaped["fetched_full_text"] = adjusted
-            proposed = estimate_context()
-            if proposed <= total:
-                joined = neighbors
-                counts["evidence_passages"] += proposed - total
-                total = proposed
-            else:
-                shaped["fetched_full_text"] = original
-
     index_count = len(shaped["retrieval_hits"])
     counts.update(
         total_estimated=total,
@@ -300,7 +244,14 @@ def build_evidence_prompt(
                 retained_excerpts.setdefault(item["result_id"], []).append(item[text_key])
     retained_summaries = {entry["result_id"]: entry["snippet"] for entry in shaped["evidence_summaries"]}
     prompt = EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, retained_excerpts, retained_summaries)
-    prompt.joined = MappingProxyType(joined)
+    # Keep the version and positions of only the final L2 selection out of the model input.
+    spans: dict[str, list[tuple[int, int]]] = {}
+    for passage in shaped["fetched_full_text"]:
+        spans.setdefault(passage["result_id"], []).append((passage["start"], passage["end"]))
+    prompt.packed_bodies = MappingProxyType({
+        rid: PackedBody(sha256(fetched_bodies[rid].encode()).hexdigest(), tuple(sorted(ranges)))
+        for rid, ranges in spans.items()
+    })
     # Deferred excerpts can be recovered above. Only report actual budget omissions.
     prompt.budget_omissions = frozenset(
         (seen_ids - set(visible_result_ids))
