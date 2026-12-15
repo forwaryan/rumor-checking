@@ -3,6 +3,9 @@ import React, { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { AnalyzePage } from "@/components/analyze-page";
+import { EvidenceSections } from "@/components/evidence-sections";
+import { parseReport } from "@/lib/api-client";
+import { collectEvidence } from "@/lib/report-utils";
 
 const ids = ["a", "b", "c"].map(c => c.repeat(32));
 const revisions = ids.map((run_id, i) => ({ run_id, revision: i + 1, status: "completed" }));
@@ -18,6 +21,13 @@ const reports = [
   { retrieval_hits: [candidate], evidence_snapshots: [{ ...candidate, ...metadata, text: "次版正文：月台" }] },
   { sources: [{ ...item, snapshot_id: null }] },
 ];
+
+async function fill(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
 
 it("keeps a single working search after filtering and removes old queries and text on version changes", async () => {
   vi.stubGlobal("React", React);
@@ -40,11 +50,7 @@ it("keeps a single working search after filtering and removes old queries and te
     return fields[0];
   };
   const search = async (value: string) => {
-    const input = field();
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await fill(field(), value);
     expect(container.querySelectorAll("details[open] .evidence-find__match")).toHaveLength(1);
     expect(container.querySelector(".evidence-find__match")?.textContent).toBe(value);
   };
@@ -85,6 +91,51 @@ it("keeps a single working search after filtering and removes old queries and te
     await act(async () => root.unmount());
     container.remove();
     window.history.replaceState(null, "", "/");
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps keyboard matches below the sticky bar and inside the viewport after native scrolling", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("innerHeight", 640);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const report = parseReport(reports[0]);
+  // First rectangle measured at 360×640: y=219..234, behind a toolbar ending at 235.
+  let top = 219;
+  const scrollBy = vi.fn(({ top: delta }: ScrollToOptions) => { top -= delta!; });
+  vi.stubGlobal("scrollBy", scrollBy);
+  Element.prototype.scrollIntoView = function () {
+    this.getBoundingClientRect = () => new DOMRect(0, top, 80, 15);
+  };
+  try {
+    await act(async () => root.render(createElement(EvidenceSections, {
+      report, evidence: collectEvidence(report), hits: [], onRevealClaim() {},
+    })));
+    const bar = container.querySelector<HTMLElement>(".evidence-find")!;
+    bar.getBoundingClientRect = () => new DOMRect(0, 68, 328, 167);
+    const input = bar.querySelector("input")!;
+    input.focus();
+    const assertVisible = () => {
+      const match = container.querySelector("details[open] .evidence-find__match")!.getBoundingClientRect();
+      expect(match.top).toBeGreaterThanOrEqual(bar.getBoundingClientRect().bottom);
+      expect(match.bottom).toBeLessThanOrEqual(window.innerHeight);
+      expect(document.activeElement).toBe(input);
+    };
+    await fill(input, "雪灯");
+    assertVisible();
+    for (const [y, count] of [[635, "6 / 6"], [400, "5 / 6"]] as const) {
+      top = y;
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })); });
+      expect(bar.querySelector(".evidence-find__actions")?.textContent).toContain(count);
+      assertVisible();
+    }
+    expect(scrollBy).toHaveBeenCalledTimes(2); // No page movement for the already visible match.
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
     Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     vi.unstubAllGlobals();
   }

@@ -32,14 +32,30 @@ export function EvidenceSections({ report, evidence, hits, onRevealClaim }: Evid
   useLayoutEffect(() => {
     if (!current) return;
     const marker = container.current?.querySelector<HTMLElement>(".evidence-find__match");
+    const bar = container.current?.querySelector(".evidence-find");
     const details = marker?.closest("details");
-    if (!marker || !details) return;
+    if (!marker || !bar || !details) return;
     const wasOpen = details.open;
     const text = marker.parentElement!;
     const scrollTop = text.scrollTop;
     details.open = true;
     marker.scrollIntoView({ block: "center", behavior: "instant" });
+    // Native scrolling reveals the match inside the text, but ignores the sticky bar.
+    // Check again before paint as expanding details and wrapping the bar can shift it.
+    const keepVisible = () => {
+      if (!details.open) return;
+      const rect = marker.getBoundingClientRect();
+      const viewport = window.visualViewport;
+      const top = Math.max(bar.getBoundingClientRect().bottom, viewport?.offsetTop ?? 0);
+      const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+      if (top >= bottom || (rect.top >= top && rect.bottom <= bottom)) return;
+      const target = top + Math.max(0, (bottom - top - rect.height) / 2);
+      window.scrollBy({ top: rect.top - target, behavior: "instant" });
+    };
+    keepVisible();
+    const frame = requestAnimationFrame(keepVisible);
     return () => {
+      cancelAnimationFrame(frame);
       text.scrollTop = scrollTop;
       if (!wasOpen) details.open = false;
     };
