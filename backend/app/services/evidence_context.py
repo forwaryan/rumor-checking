@@ -5,7 +5,7 @@ import json
 import re
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NamedTuple
 
 from backend.app.agent.context_window import estimate_tokens
 
@@ -18,6 +18,12 @@ class ContextBudgetExceeded(ValueError):
     pass
 
 
+class JoinedPassage(NamedTuple):
+    left: str
+    right: str
+    pair: str
+
+
 class EvidencePrompt(str):
     context_counts: Mapping[str, int]
     visible_result_ids: tuple[str, ...]
@@ -25,7 +31,13 @@ class EvidencePrompt(str):
     budget_omissions: frozenset[str] = frozenset()
     retained_excerpts: Mapping[str, tuple[str, ...]]
     retained_summaries: Mapping[str, str]
-    shifted_neighbors: Mapping[str, str] = MappingProxyType({})
+    joined: Mapping[str, JoinedPassage] = MappingProxyType({})
+
+    def crosses_original_boundary(self, result_id: str, quote: str) -> bool:
+        pair = self.joined.get(result_id)
+        if not pair or quote in pair.left or quote in pair.right or quote in self.retained_summaries.get(result_id, ""):
+            return False
+        return any(quote in text for text in self.retained_excerpts.get(result_id, ()))
 
     def __new__(cls, text: str, counts: dict[str, int], visible_result_ids: tuple[str, ...],
                 retained_excerpts: dict[str, list[str]], retained_summaries: dict[str, str]) -> EvidencePrompt:
@@ -106,11 +118,15 @@ def select_passages(text: str, query: str, *, width: int = _BODY_WIDTH, limit: i
 
 
 def _complete_clipped_passages(
-    passages: list[dict[str, Any]], bodies: dict[str, str], terms: set[str],
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    passages: list[dict[str, Any]], bodies: dict[str, str], claim: str,
+) -> tuple[list[dict[str, Any]], dict[str, JoinedPassage]]:
     """Move only the shared boundary of two already packed, contiguous L2 windows."""
+    target = claim.strip().rstrip("。！？!?")
+    terms = _query_terms(target)
+    if not terms or any(target in item["full_text"] for item in passages):
+        return passages, {}
     adjusted = [item.copy() for item in passages]
-    shifted_neighbors = {}
+    joined = {}
     by_start = {(item["result_id"], item["start"]): item for item in adjusted}
     for left in adjusted:
         rid, split = left["result_id"], left["end"]
@@ -125,24 +141,27 @@ def _complete_clipped_passages(
             continue
         ends = _SENTENCE_END.finditer(text, split, right["end"])
         finish = next(ends, None)
-        if not finish or not _passage_score(text[start:finish.end()], terms):
+        if not finish or target not in text[start:finish.end()]:
             continue
-        # Keep a rebuttal or the related follow-up with the claim it qualifies.
-        following = next(ends, finish)
-        if not (_COUNTER_TERMS.search(text, start, finish.end())
-                or _passage_score(text[finish.end():following.end()], terms)):
+        following = next(ends, None)
+        if not following or following.end() - start > 400:
             continue
-        # The original left slice stays fully displayed across the new boundary.
-        shifted_neighbors[rid] = left["full_text"]
+        # Limit new matches to the complete statement and its immediate reply.
+        reply = text[finish.end():following.end()].lower()
+        if not (_COUNTER_TERMS.search(text, start, following.end())
+                or (re.search(r"[:：]", reply) and any(term in reply for term in terms))):
+            continue
+        joined[rid] = JoinedPassage(left["full_text"], right["full_text"], text[start:following.end()])
         left.update(end=start, full_text=text[left["start"]:start])
         right.update(start=start, full_text=text[start:right["end"]])
-    return adjusted, shifted_neighbors
+    return adjusted, joined
 
 
 def build_evidence_prompt(
     *, context: dict[str, Any], hits: list[dict[str, Any]], fetched_bodies: dict[str, str],
     query: str, system_prompt: str, context_limit: int, output_reserve: int,
     playbooks: list[dict[str, Any]], layered: bool = True, instructions: str = _SYNTHESIS_INSTRUCTIONS,
+    complete_sentences: bool = False,
 ) -> EvidencePrompt:
     shaped = dict(context)
     shaped.update(retrieval_hits=[], evidence_summaries=[], fetched_full_text=[], checking_playbooks=[])
@@ -251,15 +270,15 @@ def build_evidence_prompt(
                     shaped["retrieval_hits"] = original_index
                     total = original_total
 
-    shifted_neighbors = {}
-    if layered and shaped["fetched_full_text"]:
+    joined = {}
+    if complete_sentences and layered and shaped["fetched_full_text"]:
         original = shaped["fetched_full_text"]
-        adjusted, neighbors = _complete_clipped_passages(original, fetched_bodies, terms)
+        adjusted, neighbors = _complete_clipped_passages(original, fetched_bodies, query)
         if adjusted != original:
             shaped["fetched_full_text"] = adjusted
             proposed = estimate_context()
             if proposed <= total:
-                shifted_neighbors = neighbors
+                joined = neighbors
                 counts["evidence_passages"] += proposed - total
                 total = proposed
             else:
@@ -281,7 +300,7 @@ def build_evidence_prompt(
                 retained_excerpts.setdefault(item["result_id"], []).append(item[text_key])
     retained_summaries = {entry["result_id"]: entry["snippet"] for entry in shaped["evidence_summaries"]}
     prompt = EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, retained_excerpts, retained_summaries)
-    prompt.shifted_neighbors = MappingProxyType(shifted_neighbors)
+    prompt.joined = MappingProxyType(joined)
     # Deferred excerpts can be recovered above. Only report actual budget omissions.
     prompt.budget_omissions = frozenset(
         (seen_ids - set(visible_result_ids))

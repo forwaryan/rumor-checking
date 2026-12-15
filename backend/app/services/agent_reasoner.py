@@ -65,6 +65,7 @@ from backend.app.services.review_scope import restrict_review_results, review_cl
 from backend.app.services.run_control import (
     OptionalModelBudgetExceeded,
     check_run_control,
+    get_run_control,
     optional_model_budget,
     reserve_llm_call,
 )
@@ -1729,17 +1730,22 @@ class LlmAgentReasoner:
         claims: list[ClaimResult], prompt: EvidencePrompt, result_map: dict[str, SearchResult],
     ) -> set[GroundedQuote]:
         excerpts_by_url: dict[str, list[str]] = {}
+        joined_pairs: set[tuple[str, str]] = set()
         for result_id, result in result_map.items():
             excerpts = excerpts_by_url.setdefault(result.url, [])
-            excerpts.extend(prompt.retained_excerpts.get(result_id, ()))
-            if result_id in prompt.shifted_neighbors:
-                excerpts.append(prompt.shifted_neighbors[result_id])
+            pair = prompt.joined.get(result_id)
+            if pair:
+                excerpts.extend((pair.left, pair.right, prompt.retained_summaries.get(result_id, "")))
+                joined_pairs.add((result.url, pair.pair))
+            else:
+                excerpts.extend(prompt.retained_excerpts.get(result_id, ()))
         return {
             (claim.claim, item.url, item.stance_quote, item.stance)
             for claim in claims for item in claim.evidence
             if item.url and item.stance and item.stance_quote and item.stance_quote.strip()
             and len(item.stance_quote) <= 400
-            and any(item.stance_quote in text for text in excerpts_by_url.get(item.url, ()))
+            and (any(item.stance_quote in text for text in excerpts_by_url.get(item.url, ()))
+                 or (item.stance == "refutes" and (item.url, item.stance_quote) in joined_pairs))
         }
 
     @staticmethod
@@ -1964,8 +1970,13 @@ class LlmAgentReasoner:
             self.settings.llm_reasoning_max_tokens if self.settings.is_reasoning_model(model)
             else self.settings.llm_max_tokens
         )
+        # A longer answer can increase downstream reservations. Under a
+        # run-wide token cap retain the original evidence layout.
+        control = get_run_control()
+        capped = self.settings.agent_max_token_budget or (control and control.max_tokens)
         try:
             user_prompt = build_evidence_prompt(
+                complete_sentences=len(downgraded) == 1 and not capped,
                 context={"flagged_claims": [{"index": i, "claim": cr.claim} for i, cr in downgraded]},
                 hits=[self._serialize_result(result) for result in candidates.values()],
                 fetched_bodies=fetched_bodies or {},
@@ -2020,7 +2031,7 @@ class LlmAgentReasoner:
             evidence_entries = item.get("evidence") if isinstance(item.get("evidence"), list) else None
             selected_evidence = self._evidence_from_entries(
                 result_map=result_map, evidence_entries=evidence_entries,
-                evidence_ids=evidence_ids, verdict=verdict,
+                evidence_ids=evidence_ids, verdict=verdict, refinement_prompt=user_prompt,
             )
             if verdict != "insufficient" and not selected_evidence:
                 continue
@@ -2310,6 +2321,7 @@ class LlmAgentReasoner:
         *,
         result_map: dict[str, SearchResult],
         evidence_entries: list | None,
+        refinement_prompt: EvidencePrompt | None = None,
         evidence_ids: list[str],
         verdict: str,
     ) -> list:
@@ -2337,6 +2349,12 @@ class LlmAgentReasoner:
             if stance not in valid_stances:
                 stance = self._infer_stance_from_verdict(verdict)
             quote = self._clean_optional_string(entry.get("quote"))
+            if quote and refinement_prompt and refinement_prompt.crosses_original_boundary(result_id, quote):
+                # A newly exposed fragment without its reply cannot overturn
+                # the critic's downgrade. Do not infer a stance for new pairs.
+                if (verdict != "refuted" or entry.get("stance") != "refutes"
+                        or quote != refinement_prompt.joined[result_id].pair):
+                    continue
             item = result.to_evidence(
                 relevance_reason=self._evidence_reason_from_stance(stance),
             )

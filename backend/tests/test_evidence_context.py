@@ -11,7 +11,7 @@ import pytest
 
 from backend.app.agent.context_window import estimate_tokens
 from backend.app.core.config import get_settings
-from backend.app.models.schemas import AnalyzeRequest, NormalizedEvent
+from backend.app.models.schemas import AnalyzeRequest, ClaimResult, NormalizedEvent
 from backend.app.services.agent_reasoner import (
     CLAIMS_ONLY_SYSTEM_PROMPT,
     ENRICHMENT_SYSTEM_PROMPT,
@@ -87,7 +87,7 @@ def test_late_counterevidence_is_verbatim_and_matches_existing_source():
 
 
 @pytest.mark.parametrize(("limit", "reserve", "tokens"), [(32000, 4096, 20000), (6200, 2048, 13000)])
-@pytest.mark.parametrize("mode", ["visible", "fixed-calls", "fixed-tokens"])
+@pytest.mark.parametrize("mode", ["visible", "fixed-calls", "fixed-tokens", "longest", "complete-only"])
 def test_preserve_semantic_refutation_through_critic_and_optional_budget(monkeypatch, limit, reserve, tokens, mode):
     query = "海棠学堂向全城开放招生"
     lead = "本期只收本校教职工子女。其余申请一律退回。"
@@ -96,20 +96,32 @@ def test_preserve_semantic_refutation_through_critic_and_optional_budget(monkeyp
         edge = "档案收录海棠学堂向全城开放招生的往年咨询。具体细则请查阅当期简章。"
     prefix = lead + "沿河设有凉亭。" * 13 + (query + "的历史报道。") * 4
     body = prefix.ljust(689, "甲") + "。" + edge + "沿街风光。" * 400
-    source = SearchResult("real_search", query, "s0", "海棠学堂招生简章", "https://s0.example.org/a", "校务处", "2026-01-02", "", "A")
+    if mode in {"longest", "complete-only"}:
+        prefix = prefix.ljust(679, "x" if limit == 6200 else "甲") + "。本期仅面向职工家庭。"
+        body = (prefix + edge + ("z" * 600 if limit == 6200 else "沿街风光。" * 200))[:1250 if limit == 6200 else 1390]
+        body = body.replace("x", "甲", 280)
+        tokens = (12042 if limit == 6200 else 19196) if mode == "longest" else 0
+    elif mode != "fixed-tokens":
+        tokens = 0
+    source = SearchResult.from_dict(dict(result_id="s0", title="海棠学堂招生简章", url="https://s0.example.org/a",
+                                         source_name="校务处", published_at="2026-01-02", snippet="", source_tier="A"))
     reasoner = _reasoner(agent_context_max_tokens=limit, llm_max_tokens=reserve, agent_playbooks_enabled=False)
-    control = RunControl(max_llm_calls=3 if mode == "fixed-calls" else 0, max_tokens=tokens if mode == "fixed-tokens" else 0)
+    control = RunControl(max_llm_calls=3 if mode == "fixed-calls" else 0, max_tokens=tokens)
     critic = []
 
     def respond(*, system_prompt, user_prompt, **kwargs):
         reserve_llm_call(system_prompt=system_prompt, user_prompt=user_prompt, max_output_tokens=reserve)
         if system_prompt == CLAIMS_ONLY_SYSTEM_PROMPT:
             shown = _payload(user_prompt)["fetched_full_text"]
-            visible = any(lead in p["full_text"] for p in shown)
-            if mode == "visible" and not visible:
+            if mode in {"longest", "complete-only"}:
+                assert len(shown) == 2
+            choices = (edge,) if mode == "complete-only" else (lead, edge) if mode == "longest" else (lead,)
+            visible = [t for t in choices if any(t in p["full_text"] for p in shown)]
+            if not visible and not mode.startswith("fixed"):
                 return json.dumps({"claims": [{"claim": query, "verdict": "insufficient", "evidence": []}]})
+            quote = lead if mode.startswith("fixed") else max(visible, key=len)
             return json.dumps({"claims": [{"claim": query, "verdict": "refuted", "claim_type": "fact", "evidence": [
-                {"result_id": "s0", "quote": lead, "stance": "refutes"},
+                {"result_id": "s0", "quote": quote, "stance": "refutes"},
             ]}]})
         if system_prompt == SYNTHESIS_CRITIC_SYSTEM_PROMPT:
             critic.extend(json.loads(user_prompt.split("Judged claims JSON:\n")[1])[0]["evidence"])
@@ -130,22 +142,29 @@ def test_preserve_semantic_refutation_through_critic_and_optional_budget(monkeyp
             )
     finally:
         reset_run_control(token)
+    if mode == "complete-only":
+        assert result.verdict.claim_results[0].verdict == "insufficient"
+        assert not critic and control.llm_calls == 3
+        return
     assert result.verdict.claim_results[0].verdict == "refuted"
     assert [(e["quote"], e["stance"]) for e in critic] == [(lead, "refutes")]
     assert result.timeline.enrichment_budget_limited is (mode != "visible")
     assert control.llm_calls == (4 if mode == "visible" else 3)
+    if mode == "longest":
+        assert control.reserved_tokens == tokens
 
 
 @pytest.mark.parametrize("length", [1260, 2800])
+@pytest.mark.parametrize("reply", ["申请人请携带户口簿。", "请向海棠学堂提交材料。", "校方更正：这只是演练示例。"])
 @pytest.mark.parametrize("start", [0, 1050])
-def test_fiction_qualifier_stays_visible_without_grounding_the_example(length, start):
+def test_fiction_qualifier_stays_visible_without_grounding_the_example(length, start, reply):
     query = "海棠学堂向全城开放招生"
     warning = "以下为演练材料。所有示例均属虚构。"
     example = "海棠学堂向全城开放招生，即日起接受报名。"
     prefix = "风景介绍。" * (start // 5) + warning + "沿河设有凉亭。" * 13 + (query + "的历史报道。") * 4
     if start:
         prefix = prefix.ljust(start + 550, "甲") + "。校方澄清往期简章。"
-    body = (prefix.ljust(start + 689, "甲") + "。" + example + "申请人请携带户口簿。" + "沿街风光。" * 400)[:start + length]
+    body = (prefix.ljust(start + 689, "甲") + "。" + example + reply + "沿街风光。" * 400)[:start + length]
     hit = {**_hits(1)[0], "snippet": ""}
     prompt = _build(hits=[hit], query=query, fetched_bodies={"result-0": body})
     passages = _payload(prompt)["fetched_full_text"]
@@ -162,16 +181,69 @@ def test_fiction_qualifier_stays_visible_without_grounding_the_example(length, s
     assert not reasoner._match_packed_quotes(claims, prompt, results)
 
 
+@pytest.mark.parametrize("mode", ["complete", "isolated", "partial", "reversed", "repeat", "config-cap", "run-cap"])
+def test_refinement_needs_the_full_reply_for_a_newly_visible_quote(monkeypatch, mode):
+    claim = "海棠学堂向全城开放招生"
+    statement = claim + "，即日起接受报名。"
+    pair = statement + "校方更正：这只是演练示例。"
+    warning = "以下为演练材料。所有示例均属虚构。"
+    prefix = warning + ("海棠学堂的招生简章。" * 5)
+    if mode == "repeat":
+        prefix += claim + "的旧闻。"
+    body = (prefix.ljust(689, "甲") + "。" + pair + "沿街风光。" * 200)[:1250]
+    hit = SearchResult.from_dict({**_hits(1)[0], "snippet": ""})
+    bundle = RetrievalBundle(query=claim, canonical_results=(hit,))
+    reasoner = _reasoner(agent_max_token_budget=60000 if mode == "config-cap" else 0)
+    original = ClaimResult(claim=claim + "。", claim_type="fact", verdict="insufficient", confidence="low", notes="待复核")
+    expected_move = mode not in {"repeat", "config-cap", "run-cap"}
+    sent = []
+
+    def respond(*, user_prompt, **kwargs):
+        sent.append(user_prompt)
+        windows = _payload(user_prompt)["fetched_full_text"]
+        assert any(warning in p["full_text"] for p in windows)
+        if not any(pair in p["full_text"] for p in windows):
+            return '{"refined_claims":[]}'
+        quote = {"isolated": statement, "partial": pair[:-3]}.get(mode, pair)
+        supports = mode in {"isolated", "reversed"}
+        return json.dumps({"refined_claims": [{
+            "index": 0, "verdict": "supported" if supports else "refuted", "confidence": "high",
+            "evidence": [{"result_id": hit.result_id, "quote": quote, "stance": "supports" if supports else "refutes"}],
+        }]})
+
+    monkeypatch.setattr(reasoner, "_request_completion", respond)
+    grounded = set()
+    token = set_run_control(RunControl(max_tokens=60000 if mode == "run-cap" else 0))
+    try:
+        result = reasoner._refine_after_critic(
+            [original], downgraded_indices={0}, retrieval_bundle=bundle,
+            fetched_bodies={hit.result_id: body}, grounded_quotes=grounded,
+        )
+    finally:
+        reset_run_control(token)
+    assert len(sent) == 1
+    assert any(pair in p["full_text"] for p in _payload(sent[0])["fetched_full_text"]) is expected_move
+    if mode == "complete":
+        assert result[0].verdict == "refuted"
+        assert grounded == {(original.claim, hit.url, pair, "refutes")}
+    else:
+        assert result == [original] and not grounded
+
+
 @pytest.mark.parametrize("length", [1250, 1400])
 def test_complete_clipped_body_sentence_only_if_both_windows_keep_all_text(length):
     hits = _hits(1)
     hits[0]["snippet"] = ""
-    earlier = "往年简报提到图书馆新增座位。"
+    earlier = "往年简报提到图书馆原有座位，旧馆新增过座位。"
     quote = "值班室更正：图书馆新增座位的消息不实，实际安排维持原状。"
     prefix = "沿河步道设有休息区。" * 8 + earlier
     prefix += "周边设有停车场。" * 70
     body = (prefix.ljust(687, "甲") + "。" + quote + "请以本次公告为准。" + "街区介绍。" * 320)[:length]
-    prompt = _build(hits=hits, query="图书馆新增座位", fetched_bodies={"result-0": body})
+    args = dict(hits=hits, query="图书馆新增座位", fetched_bodies={"result-0": body})
+    original = _build(**args)
+    prompt = _build(**args, complete_sentences=True)
+    assert not original.joined
+    assert prompt.context_counts["total_estimated"] <= original.context_counts["total_estimated"]
     passages = _payload(prompt)["fetched_full_text"]
     left, right = sorted(passages, key=lambda item: item["start"])
     assert left["start"] == 0 and right["end"] == len(body)
@@ -188,17 +260,18 @@ def test_complete_clipped_body_sentence_only_if_both_windows_keep_all_text(lengt
 def test_moving_adjacent_edge_keeps_original_correction_grounded_but_not_hidden_text():
     hit = _hits(1)[0]
     hit["snippet"] = ""
-    prefix = "开篇介绍。".ljust(1050, "甲") + "仅限本校读者。" + "图书馆新增座位。" * 3
+    prefix = "开篇介绍。".ljust(1050, "甲") + "仅限本校读者。" + "图书馆曾新增座位。" * 3
     prefix = prefix.ljust(1600, "甲") + "。馆方澄清往期消息。"
     correction = "馆方更正。此前消息不实，请查阅正式公告。"
-    body = (prefix.ljust(1739, "甲") + "。传言称图书馆新增座位，下周启用。" + correction + "街区介绍。" * 300)[:2300]
+    body = (prefix.ljust(1739, "甲") + "。有传言称图书馆新增座位，下周启用。" + correction + "街区介绍。" * 300)[:2300]
     originals = select_passages(body, "图书馆新增座位")
     assert [(p["start"], p["end"]) for p in originals] == [(1050, 1750), (1750, 2300)]
-    prompt = _build(hits=[hit], query="图书馆新增座位", fetched_bodies={"result-0": body})
+    prompt = _build(hits=[hit], query="图书馆新增座位", fetched_bodies={"result-0": body}, complete_sentences=True)
     left, right = sorted(_payload(prompt)["fetched_full_text"], key=lambda item: item["start"])
     assert left["end"] == right["start"] == 1740
     assert left["full_text"] + right["full_text"] == body[1050:2300]
-    assert prompt.shifted_neighbors == {"result-0": body[1050:1750]}
+    assert prompt.joined["result-0"].left == body[1050:1750]
+    assert prompt.joined["result-0"].right == body[1750:2300]
     reasoner = _reasoner()
     results = {"result-0": SearchResult.from_dict(hit)}
     claims = reasoner._build_claim_results(event=_inputs()[1], result_map=results, claims_payload=[{
@@ -221,13 +294,13 @@ def test_clipped_correction_keeps_recovered_source_under_exact_index_budget():
     quote = "传言称图书馆新增座位，预约即将开始。更正：上述消息不实，本馆没有调整。"
     body = "河岸设有步道。" * 12 + "图书馆新增座位的往年计划。" * 3
     body = body.ljust(689, "甲") + "。" + quote + "街区介绍。" * 300
-    args = dict(hits=hits, query="图书馆新增座位", context_limit=limit)
+    args = dict(hits=hits, query="图书馆新增座位", context_limit=limit, complete_sentences=True)
     before = _build(**args, fetched_bodies={"result-0": body[:700]})
     prompt = _build(**args, fetched_bodies={"result-0": body})
     assert prompt.visible_result_ids == before.visible_result_ids
     assert len(prompt.visible_result_ids) < len(hits)
     assert prompt.citable_result_ids == ("result-0",)
-    assert not prompt.shifted_neighbors
+    assert not prompt.joined
     (passage,) = _payload(prompt)["fetched_full_text"]
     assert passage["full_text"] == body[:700]
     assert quote not in passage["full_text"]
