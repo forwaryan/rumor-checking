@@ -25,6 +25,7 @@
     "@types/node": "20.9.5",
     "@types/react": "latest",
     "@types/react-dom": "latest",
+    "jsdom": "26.1.0",
     "typescript": "latest",
     "vite": "6.4.5",
     "vitest": "4.1.12"

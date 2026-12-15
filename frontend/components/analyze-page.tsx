@@ -445,7 +445,7 @@ export function AnalyzePage() {
         {report && <ClaimList claims={report.claim_results} snapshots={report.evidence_snapshots} isOpen={claimsOpen} onToggle={() => setClaimsOpen(!claimsOpen)} filter={claimFilter} onFilterChange={setClaimFilter} />}
         {report && <details className="result-method"><summary>核查方法与评分细节</summary><CredibilityHeader report={report} reportProvenance={reportProvenance} />{report.risks.length > 1 && <ul className="result-method__risks">{report.risks.slice(1).map((risk, i) => <li key={`${risk}-${i}`}>{risk}</li>)}</ul>}</details>}
         {report && runState?.status === "completed" && <RecheckPanel key={runId} report={report} disabled={isStreaming} onSubmit={handleRecheck} />}
-        {report && <EvidenceSections key={`${runId}:${runState?.status}`} report={report} evidence={evidence} hits={retrievalOnlyHits} onRevealClaim={revealClaim} />}
+        {report && <EvidenceSections key={`evidence:${runId}:${runState?.status}`} report={report} evidence={evidence} hits={retrievalOnlyHits} onRevealClaim={revealClaim} />}
         {report && (
           <TimelineSection
             timeline={report.timeline}

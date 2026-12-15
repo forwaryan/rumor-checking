@@ -17,7 +17,7 @@ Next.js 单页前端。产品能力/两档/概率维度看主 [README.md](../REA
 
 - 只查当前报告能打开的留存网页正文和搜索摘要，包括未采信来源。按快照去重，同一 URL 的不同快照分别查找；不搜索改写的卡片说明，也不拼接不同文本。按字面区分大小写，非重叠计数。
 - 查找在页面内完成，不补抓，不把查找词写入 URL、日志或本地存储。切换版本或重新核查会清空查找。未命中不说明原网页没有相关内容，尤其是未留存或截断的部分。
-- 定向检查：在 `frontend` 运行 `npm test -- lib/__tests__/evidence-find.test.ts lib/__tests__/evidence-snapshot.test.ts`。
+- 定向检查：在 `frontend` 运行 `npm test -- lib/__tests__/evidence-find.test.ts lib/__tests__/evidence-find-dom.test.ts lib/__tests__/evidence-snapshot.test.ts`。其中 DOM 用例用仅测试依赖 `jsdom` 挂载报告页面，检查反复筛选和换版后不会残留旧查找框、原文或标记；不验证浏览器滚动位置。
 
 ## 运行
 
