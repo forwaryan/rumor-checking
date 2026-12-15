@@ -96,6 +96,84 @@ it("keeps a single working search after filtering and removes old queries and te
   }
 });
 
+it("checks the rendered position after resizing and yields to user input or a new report", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  // jsdom has no rendering pipeline. Deliver the initial intersections after the
+  // frame callbacks and layout, even when the sticky bar covers the entire match.
+  const pending = new Set<() => void>();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private notify: () => void) {}
+    observe() { pending.add(this.notify); }
+    disconnect() { pending.delete(this.notify); }
+  });
+  let pageY = 0;
+  const paint = (shift = 0) => {
+    vi.advanceTimersToNextFrame();
+    pageY += shift;
+    for (const notify of [...pending]) notify();
+  };
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const report = parseReport(reports[0]);
+  const render = (key: string) => act(async () => root.render(createElement(EvidenceSections, {
+    key, report, evidence: collectEvidence(report), hits: [], onRevealClaim() {},
+  })));
+  const scrollBy = vi.fn(({ top }: ScrollToOptions) => { pageY += top!; });
+  vi.stubGlobal("scrollBy", scrollBy);
+  Element.prototype.scrollIntoView = function () {
+    const desktop = window.innerWidth === 960;
+    pageY = desktop ? 1545 : 2131;
+    this.getBoundingClientRect = () => new DOMRect(152, (desktop ? 1986 : 2491) - pageY, 80, 15);
+  };
+  try {
+    vi.stubGlobal("innerWidth", 960);
+    vi.stubGlobal("innerHeight", 800);
+    await render("first");
+    const bar = container.querySelector<HTMLElement>(".evidence-find")!;
+    bar.getBoundingClientRect = () => new DOMRect(16, 68, window.innerWidth - 32, window.innerWidth === 960 ? 96 : 167);
+    const input = bar.querySelector("input")!;
+    input.focus();
+    await fill(input, "雪灯");
+    paint();
+    expect(scrollBy).not.toHaveBeenCalled();
+    await fill(input, "");
+    vi.stubGlobal("innerWidth", 360);
+    vi.stubGlobal("innerHeight", 640);
+    await fill(input, "雪灯");
+    const marker = container.querySelector<HTMLElement>("details[open] .evidence-find__match")!;
+    expect(marker.getBoundingClientRect().top).toBe(360);
+    paint(141); // Same document y=2491, pageY=2272 leaves the match at 219..234.
+    expect(marker.getBoundingClientRect().top).toBeGreaterThanOrEqual(bar.getBoundingClientRect().bottom);
+    expect(marker.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(marker.parentElement!.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(input);
+    expect(scrollBy).toHaveBeenCalledTimes(1);
+    expect(pending.size).toBe(0);
+
+    for (const action of ["wheel", "touchmove", "pointerdown", "keydown", "clear", "switch"]) {
+      await fill(input, "");
+      await fill(input, "雪灯");
+      expect(pending.size).toBe(1);
+      const [queued] = pending;
+      if (action === "clear") await fill(input, "");
+      else if (action === "switch") await render("second");
+      else window.dispatchEvent(new Event(action));
+      expect(pending.size).toBe(0);
+      paint(141);
+      queued(); // A notification queued before disconnect must also be harmless.
+      expect(scrollBy).toHaveBeenCalledTimes(1);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps keyboard matches below the sticky bar and inside the viewport after native scrolling", async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

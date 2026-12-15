@@ -12,6 +12,32 @@ interface EvidenceSectionsProps {
   onRevealClaim: (ordinal: number) => void;
 }
 
+// A resize can still move the page after animation frame callbacks. The first
+// intersection is computed after layout, even for a match covered by a sticky bar.
+function checkAfterLayout(marker: Element, check: () => void) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const cancel = () => controller.abort();
+  const finish = () => {
+    if (signal.aborted) return;
+    cancel();
+    check();
+  };
+  for (const event of ["wheel", "touchmove", "pointerdown", "keydown"]) {
+    window.addEventListener(event, cancel, { capture: true, passive: true, signal });
+  }
+  if (typeof IntersectionObserver !== "undefined") {
+    const observer = new IntersectionObserver(finish);
+    observer.observe(marker);
+    signal.addEventListener("abort", () => observer.disconnect());
+  } else {
+    check();
+    const frame = requestAnimationFrame(finish);
+    signal.addEventListener("abort", () => cancelAnimationFrame(frame));
+  }
+  return cancel;
+}
+
 export function EvidenceSections({ report, evidence, hits, onRevealClaim }: EvidenceSectionsProps) {
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [hitsOpen, setHitsOpen] = useState(false);
@@ -41,8 +67,7 @@ export function EvidenceSections({ report, evidence, hits, onRevealClaim }: Evid
     details.open = true;
     marker.scrollIntoView({ block: "center", behavior: "instant" });
     // Native scrolling reveals the match inside the text, but ignores the sticky bar.
-    // Check again before paint as expanding details and wrapping the bar can shift it.
-    const keepVisible = () => {
+    const cancelCheck = checkAfterLayout(marker, () => {
       if (!details.open) return;
       const rect = marker.getBoundingClientRect();
       const viewport = window.visualViewport;
@@ -51,11 +76,9 @@ export function EvidenceSections({ report, evidence, hits, onRevealClaim }: Evid
       if (top >= bottom || (rect.top >= top && rect.bottom <= bottom)) return;
       const target = top + Math.max(0, (bottom - top - rect.height) / 2);
       window.scrollBy({ top: rect.top - target, behavior: "instant" });
-    };
-    keepVisible();
-    const frame = requestAnimationFrame(keepVisible);
+    });
     return () => {
-      cancelAnimationFrame(frame);
+      cancelCheck();
       text.scrollTop = scrollTop;
       if (!wasOpen) details.open = false;
     };
