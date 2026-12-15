@@ -100,6 +100,49 @@ def select_passages(text: str, query: str, *, width: int = 700, limit: int = 2) 
     return selected
 
 
+_SENTENCE_END = re.compile(r"[。！？!?\n]+[”’」』]*")
+_EDGE_CHARS = 100
+
+
+def _complete_clipped_passages(
+    passages: list[dict[str, Any]], bodies: dict[str, str], terms: set[str],
+) -> list[dict[str, Any]]:
+    """Repair a right edge only after source selection and budget recovery."""
+    adjusted = [item.copy() for item in passages]
+    by_start = {(item["result_id"], item["start"]): item for item in adjusted}
+    for item in sorted(adjusted, key=lambda entry: entry["start"]):
+        rid, start, end = item["result_id"], item["start"], item["end"]
+        text = bodies[rid]
+        if end == len(text):
+            continue
+        # Bound both the lookaround and the amount of leading context at stake.
+        edges = _SENTENCE_END.finditer(text, max(start, end - _EDGE_CHARS), end)
+        left = max((edge.end() for edge in edges), default=end)
+        if left == end:
+            continue
+        ends = _SENTENCE_END.finditer(text, end, end + _EDGE_CHARS)
+        finish = next(ends, None)
+        if not finish or not _passage_score(text[left:finish.end()], terms):
+            continue
+        # Keep a short follow-up sentence, e.g. a correction of the quoted claim.
+        new_end = next(ends, finish).end()
+        trim = _SENTENCE_END.search(text, start + (new_end - end) - 1, start + _EDGE_CHARS)
+        if not trim:
+            continue
+        prefix = text[start:trim.end()]
+        if _passage_score(prefix, terms) or re.search(r"[\d未不无没]", prefix):
+            continue
+        # Adjacent windows share a boundary even when packed in reverse score order.
+        neighbor = by_start.get((rid, end))
+        if neighbor is not None:
+            remaining = text[new_end:neighbor["end"]]
+            if not remaining.strip():
+                continue
+            neighbor.update(start=new_end, full_text=remaining)
+        item.update(start=trim.end(), end=new_end, full_text=text[trim.end():new_end])
+    return adjusted
+
+
 def build_evidence_prompt(
     *, context: dict[str, Any], hits: list[dict[str, Any]], fetched_bodies: dict[str, str],
     query: str, system_prompt: str, context_limit: int, output_reserve: int,
@@ -211,6 +254,18 @@ def build_evidence_prompt(
                 else:
                     shaped["retrieval_hits"] = original_index
                     total = original_total
+
+    if layered and shaped["fetched_full_text"]:
+        original = shaped["fetched_full_text"]
+        adjusted = _complete_clipped_passages(original, fetched_bodies, terms)
+        if adjusted != original:
+            shaped["fetched_full_text"] = adjusted
+            proposed = estimate_context()
+            if proposed <= total:
+                counts["evidence_passages"] += proposed - total
+                total = proposed
+            else:
+                shaped["fetched_full_text"] = original
 
     index_count = len(shaped["retrieval_hits"])
     counts.update(

@@ -79,6 +79,62 @@ def test_late_counterevidence_is_verbatim_and_matches_existing_source():
     }
 
 
+def test_complete_clipped_body_sentence_without_losing_earlier_hits():
+    hits = _hits(1)
+    hits[0]["snippet"] = ""
+    earlier = "往年简报提到图书馆新增座位。"
+    quote = "值班室更正：图书馆新增座位的消息不实，实际安排维持原状。"
+    prefix = "沿河步道设有休息区。" * 8 + earlier
+    prefix += "周边设有停车场。" * 70
+    body = prefix.ljust(687, "甲") + "。" + quote + "请以本次公告为准。" + "街区介绍。" * 320
+    arguments = dict(hits=hits, query="图书馆新增座位", fetched_bodies={"result-0": body})
+    prompt = _build(**arguments)
+    passages = _payload(prompt)["fetched_full_text"]
+    assert any(quote + "请以本次公告为准。" in item["full_text"] for item in passages)
+    assert any(earlier in item["full_text"] for item in passages)
+    for item in passages:
+        assert item["full_text"] == body[item["start"]:item["end"]]
+        assert len(item["full_text"]) <= 700
+    assert len(passages) == 2
+    assert passages[0]["end"] <= passages[1]["start"]
+    assert prompt.retained_excerpts["result-0"] == tuple(item["full_text"] for item in passages)
+
+
+def test_clipped_correction_keeps_recovered_source_under_exact_index_budget():
+    hits = _hits(16)
+    for hit in hits:
+        hit["snippet"] = ""
+    limit = _build(hits=hits).context_counts["total_estimated"]
+    quote = "传言称图书馆新增座位，预约即将开始。更正：上述消息不实，本馆没有调整。"
+    body = "河岸设有步道。" * 12 + "图书馆新增座位的往年计划。" * 3
+    body = body.ljust(689, "甲") + "。" + quote + "街区介绍。" * 300
+    args = dict(hits=hits, query="图书馆新增座位", context_limit=limit)
+    before = _build(**args, fetched_bodies={"result-0": body[:700]})
+    prompt = _build(**args, fetched_bodies={"result-0": body})
+    assert prompt.visible_result_ids == before.visible_result_ids
+    assert len(prompt.visible_result_ids) < len(hits)
+    assert prompt.citable_result_ids == ("result-0",)
+    (passage,) = _payload(prompt)["fetched_full_text"]
+    assert quote in passage["full_text"]
+    assert passage["full_text"] == body[passage["start"]:passage["end"]]
+    assert prompt.context_counts["total_estimated"] <= before.context_counts["total_estimated"] <= limit
+    assert prompt.context_counts["total_estimated"] == estimate_tokens("system policy") + estimate_tokens(prompt) + 16 + 4096
+
+
+@pytest.mark.parametrize("lead", [
+    "图书馆新增座位。", "值班室澄清：消息不实。", "昨日并未调整。", "仅限2025年。", "x" * 40 + "。",
+], ids=["query", "correction", "negation", "year", "token-cost"])
+def test_keep_original_passage_if_extension_costs_a_hit_or_more_tokens(lead):
+    hits = _hits(1)
+    hits[0]["snippet"] = ""
+    prefix = lead + "河岸设有步道。" * 10 + "图书馆新增座位。" * 3
+    body = prefix.ljust(689, "甲") + "。传言称图书馆新增座位，预约即将开始。更正：上述消息不实，本馆没有调整。" + "街区介绍。" * 300
+    args = dict(hits=hits, query="图书馆新增座位")
+    first = _build(**args, fetched_bodies={"result-0": body[:700]})
+    prompt = _build(**args, fetched_bodies={"result-0": body}, context_limit=first.context_counts["total_estimated"])
+    assert prompt.retained_excerpts["result-0"] == (body[:700],)
+
+
 def test_index_covers_evidence_beyond_old_top_eight():
     payload = _payload(_build())
     assert {hit["result_id"] for hit in payload["retrieval_hits"]} == {hit["result_id"] for hit in _hits()}
