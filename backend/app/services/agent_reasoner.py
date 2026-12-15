@@ -51,7 +51,7 @@ from backend.app.services.evidence_context import (
     build_evidence_prompt,
 )
 from backend.app.services.evidence_goals import apply_evidence_goals
-from backend.app.services.evidence_snapshots import anchorable_claim_quotes
+from backend.app.services.evidence_snapshots import anchorable_claim_quotes, remember_page_quote
 from backend.app.services.evidence_trace import EvidenceTrace, observe
 from backend.app.services.joycode_transport import prepare_joycode_request
 from backend.app.services.model_call_observer import model_call_attempt, observe_model_call
@@ -773,6 +773,7 @@ class LlmAgentReasoner:
             event=synthesized_event,
             result_map=claim_result_map,
             claims_payload=raw_claims,
+            prompt=user_prompt,
         )
         if not claim_results:
             return None
@@ -1650,6 +1651,7 @@ class LlmAgentReasoner:
         event: NormalizedEvent,
         result_map: dict[str, SearchResult],
         claims_payload: Any,
+        prompt: EvidencePrompt | None = None,
     ) -> list[ClaimResult]:
         if not isinstance(claims_payload, list):
             return []
@@ -1675,6 +1677,7 @@ class LlmAgentReasoner:
             selected_evidence = self._evidence_from_entries(
                 result_map=result_map,
                 evidence_entries=evidence_entries,
+                prompt=prompt,
                 evidence_ids=evidence_ids,
                 verdict=verdict,
             )
@@ -2017,7 +2020,7 @@ class LlmAgentReasoner:
             evidence_entries = item.get("evidence") if isinstance(item.get("evidence"), list) else None
             selected_evidence = self._evidence_from_entries(
                 result_map=result_map, evidence_entries=evidence_entries,
-                evidence_ids=evidence_ids, verdict=verdict,
+                evidence_ids=evidence_ids, verdict=verdict, prompt=user_prompt,
             )
             if verdict != "insufficient" and not selected_evidence:
                 continue
@@ -2307,6 +2310,7 @@ class LlmAgentReasoner:
         *,
         result_map: dict[str, SearchResult],
         evidence_entries: list | None,
+        prompt: EvidencePrompt | None = None,
         evidence_ids: list[str],
         verdict: str,
     ) -> list:
@@ -2333,12 +2337,16 @@ class LlmAgentReasoner:
             stance = entry.get("stance", "")
             if stance not in valid_stances:
                 stance = self._infer_stance_from_verdict(verdict)
-            quote = self._clean_optional_string(entry.get("quote"))
+            raw = entry.get("quote")
+            quote = self._clean_optional_string(raw)
             item = result.to_evidence(
                 relevance_reason=self._evidence_reason_from_stance(stance),
             )
             item.stance = stance
             item.stance_quote = quote
+            # Keep the existing normalized value for judgment, Critic and budget checks.
+            if prompt and quote and isinstance(raw, str) and raw != quote and raw == raw.strip():
+                remember_page_quote(item, raw, prompt.packed_bodies.get(result_id))
             items.append(item)
             if len(items) >= 4:
                 break

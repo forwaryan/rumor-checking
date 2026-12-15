@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from hashlib import sha256
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NamedTuple
 
 from backend.app.agent.context_window import estimate_tokens
 
@@ -18,6 +19,20 @@ class ContextBudgetExceeded(ValueError):
     pass
 
 
+class PackedBody(NamedTuple):
+    text_sha256: str
+    spans: tuple[tuple[int, int], ...]
+
+    def covers(self, start: int, end: int) -> bool:
+        # Spans are in source order. Even a one-character gap breaks coverage.
+        for left, right in self.spans:
+            if left <= start < right:
+                if right >= end:
+                    return True
+                start = right
+        return False
+
+
 class EvidencePrompt(str):
     context_counts: Mapping[str, int]
     visible_result_ids: tuple[str, ...]
@@ -25,6 +40,7 @@ class EvidencePrompt(str):
     budget_omissions: frozenset[str] = frozenset()
     retained_excerpts: Mapping[str, tuple[str, ...]]
     retained_summaries: Mapping[str, str]
+    packed_bodies: Mapping[str, PackedBody] = MappingProxyType({})
 
     def __new__(cls, text: str, counts: dict[str, int], visible_result_ids: tuple[str, ...],
                 retained_excerpts: dict[str, list[str]], retained_summaries: dict[str, str]) -> EvidencePrompt:
@@ -228,6 +244,14 @@ def build_evidence_prompt(
                 retained_excerpts.setdefault(item["result_id"], []).append(item[text_key])
     retained_summaries = {entry["result_id"]: entry["snippet"] for entry in shaped["evidence_summaries"]}
     prompt = EvidencePrompt(_render(shaped, instructions), counts, visible_result_ids, retained_excerpts, retained_summaries)
+    # Keep the version and positions of only the final L2 selection out of the model input.
+    spans: dict[str, list[tuple[int, int]]] = {}
+    for passage in shaped["fetched_full_text"]:
+        spans.setdefault(passage["result_id"], []).append((passage["start"], passage["end"]))
+    prompt.packed_bodies = MappingProxyType({
+        rid: PackedBody(sha256(fetched_bodies[rid].encode()).hexdigest(), tuple(sorted(ranges)))
+        for rid, ranges in spans.items()
+    })
     # Deferred excerpts can be recovered above. Only report actual budget omissions.
     prompt.budget_omissions = frozenset(
         (seen_ids - set(visible_result_ids))
