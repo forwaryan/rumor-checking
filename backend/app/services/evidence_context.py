@@ -77,7 +77,11 @@ def _passage_score(passage: str, terms: set[str]) -> int:
     return sum(min(lowered.count(term), 3) for term in terms) + min(len(_COUNTER_TERMS.findall(passage)), 3) * 4
 
 
-def select_passages(text: str, query: str, *, width: int = 700, limit: int = 2) -> list[dict[str, Any]]:
+_BODY_WIDTH = 700
+_SENTENCE_END = re.compile(r"[。！？!?\n]+[”’」』]*")
+
+
+def select_passages(text: str, query: str, *, width: int = _BODY_WIDTH, limit: int = 2) -> list[dict[str, Any]]:
     """Choose exact substrings, allowing relevant or contrary text late in a page."""
     if not text.strip():
         return []
@@ -101,50 +105,37 @@ def select_passages(text: str, query: str, *, width: int = 700, limit: int = 2) 
     return selected
 
 
-_SENTENCE_END = re.compile(r"[。！？!?\n]+[”’」』]*")
-_EDGE_CHARS = 100
-
-
 def _complete_clipped_passages(
     passages: list[dict[str, Any]], bodies: dict[str, str], terms: set[str],
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Return adjusted windows and any original neighbor still visible across their seam."""
+    """Move only the shared boundary of two already packed, contiguous L2 windows."""
     adjusted = [item.copy() for item in passages]
     shifted_neighbors = {}
     by_start = {(item["result_id"], item["start"]): item for item in adjusted}
-    for item in sorted(adjusted, key=lambda entry: entry["start"]):
-        rid, start, end = item["result_id"], item["start"], item["end"]
+    for left in adjusted:
+        rid, split = left["result_id"], left["end"]
+        right = by_start.get((rid, split))
+        if right is None or len(right["full_text"]) >= _BODY_WIDTH:
+            continue
         text = bodies[rid]
-        if end == len(text) or rid in shifted_neighbors:
+        # The shorter window must fit the whole sentence without losing either edge.
+        edges = _SENTENCE_END.finditer(text, left["start"], split)
+        start = max((edge.end() for edge in edges), default=split)
+        if start == split or right["end"] - start > _BODY_WIDTH:
             continue
-        # Bound both the lookaround and the amount of leading context at stake.
-        edges = _SENTENCE_END.finditer(text, max(start, end - _EDGE_CHARS), end)
-        left = max((edge.end() for edge in edges), default=end)
-        if left == end:
-            continue
-        ends = _SENTENCE_END.finditer(text, end, end + _EDGE_CHARS)
+        ends = _SENTENCE_END.finditer(text, split, right["end"])
         finish = next(ends, None)
-        if not finish or not _passage_score(text[left:finish.end()], terms):
+        if not finish or not _passage_score(text[start:finish.end()], terms):
             continue
-        # Keep a short follow-up sentence, e.g. a correction of the quoted claim.
-        new_end = next(ends, finish).end()
-        trim = _SENTENCE_END.search(text, start + (new_end - end) - 1, start + _EDGE_CHARS)
-        if not trim:
+        # Keep a rebuttal or the related follow-up with the claim it qualifies.
+        following = next(ends, finish)
+        if not (_COUNTER_TERMS.search(text, start, finish.end())
+                or _passage_score(text[finish.end():following.end()], terms)):
             continue
-        prefix = text[start:trim.end()]
-        if _passage_score(prefix, terms) or re.search(r"[\d未不无没]", prefix):
-            continue
-        # Adjacent windows share a boundary even when packed in reverse score order.
-        neighbor = by_start.get((rid, end))
-        if neighbor is not None:
-            remaining = text[new_end:neighbor["end"]]
-            if not remaining.strip():
-                continue
-            # Its prefix moved into this window. Keep the original exact slice for
-            # quote checks and never trim this neighbor again, which would open a gap.
-            shifted_neighbors[rid] = neighbor["full_text"]
-            neighbor.update(start=new_end, full_text=remaining)
-        item.update(start=trim.end(), end=new_end, full_text=text[trim.end():new_end])
+        # The original left slice stays fully displayed across the new boundary.
+        shifted_neighbors[rid] = left["full_text"]
+        left.update(end=start, full_text=text[left["start"]:start])
+        right.update(start=start, full_text=text[start:right["end"]])
     return adjusted, shifted_neighbors
 
 
