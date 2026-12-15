@@ -2593,6 +2593,31 @@ button.exec-llm__head:hover { background: rgba(0, 0, 0, 0.03); }
 .review-panel a { color: var(--green, #176d4a); text-decoration: underline; }
 .review-panel :focus-visible { outline: 2px solid var(--green, #176d4a); outline-offset: 3px; }
 
+.evidence-find {
+  position: sticky;
+  top: 4.25rem;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.8rem;
+  margin-bottom: 0.75rem;
+  padding: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+}
+.evidence-find input { flex: 1 1 12rem; min-width: 0; padding: 0.6rem; font: inherit; }
+.evidence-find__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.evidence-find input, .evidence-find button { border: 1px solid var(--blue-border); border-radius: 8px; min-height: 44px; color: var(--ink); }
+.evidence-find button { padding: 0 0.5rem; background: var(--blue-bg); }
+.evidence-find button:disabled { cursor: default; opacity: 0.55; }
+.evidence-find__status { flex-basis: 100%; max-height: 3.2em; overflow: auto; overflow-wrap: anywhere; font-size: 0.8rem; }
+.evidence-find__status:empty { display: none; }
+.evidence-find__position { position: absolute; clip-path: inset(50%); }
+.evidence-find__match { background: var(--blue-border); color: var(--ink); text-decoration: underline 2px var(--blue); text-underline-offset: 0.2em; scroll-margin-top: 6rem; }
+
 .evidence-snapshot { margin-top: 0.8rem; border-top: 1px solid var(--border); padding-top: 0.6rem; }
 .evidence-snapshot summary { cursor: pointer; color: var(--green); font-size: 0.8rem; font-weight: 600; padding: 0.4rem 0; }
 .evidence-snapshot summary:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }

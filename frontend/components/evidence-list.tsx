@@ -5,6 +5,7 @@ import type { Evidence, EvidenceSnapshot, Report } from "@/types/report";
 import { getSourceTierMeta } from "@/lib/report-utils";
 import { getClaimAccent, type ClaimAccent } from "@/lib/claim-accent";
 import { getEvidenceSnapshotView } from "@/lib/evidence-snapshot";
+import type { EvidenceMatch } from "@/lib/evidence-find";
 import { formatPublishedDate } from "@/lib/source-date";
 import { SectionHeader } from "@/components/section-header";
 
@@ -16,7 +17,9 @@ function snapshotKindLabel(kind: EvidenceSnapshot["kind"]) {
   return kind === "page_text" ? "网页正文（提取文本）" : "搜索摘要（非网页正文）";
 }
 
-function SnapshotDetails({ item, snapshots, sourceOnly = false }: { item: Evidence; snapshots?: EvidenceSnapshot[]; sourceOnly?: boolean }) {
+function SnapshotDetails({ item, snapshots, sourceOnly = false, match }: {
+  item: Evidence; snapshots?: EvidenceSnapshot[]; sourceOnly?: boolean; match?: EvidenceMatch;
+}) {
   // A representative source can show its retained text, but cannot vouch for any claim's quote.
   const { snapshot, highlight, warning } = getEvidenceSnapshotView(
     sourceOnly ? { ...item, stance_quote: null, quote_status: "not_provided" } : item,
@@ -38,7 +41,9 @@ function SnapshotDetails({ item, snapshots, sourceOnly = false }: { item: Eviden
       {warning && <p className="evidence-snapshot__warning" role="note">{warning}</p>}
       <p className="evidence-snapshot__notice">{highlight ? "引文已在留存文本中精确匹配。" : "留存文本供人工复核。"}文字存在不等于支持该声明。</p>
       <div className="evidence-snapshot__text" tabIndex={0} role="region" aria-label={`${item.source_name}留存文本`}>
-        {highlight ? <>{highlight.before}<mark className="evidence-snapshot__quote">{highlight.quote}</mark>{highlight.after}</> : snapshot.text}
+        {highlight ? <>{highlight.before}<mark className="evidence-snapshot__quote">{highlight.quote}</mark>{highlight.after}</>
+          : match?.source.snapshot === snapshot ? <>{snapshot.text.slice(0, match.start)}<span className="evidence-find__match">{snapshot.text.slice(match.start, match.end)}</span>{snapshot.text.slice(match.end)}</>
+          : snapshot.text}
       </div>
     </div>
   </details>;
@@ -127,9 +132,10 @@ export interface EvidenceCardProps {
   // Only the overview passes this; an empty map means it has no claim attribution.
   citations?: ClaimCitations;
   onRevealClaim?: (ordinal: number) => void;
+  match?: EvidenceMatch;
 }
 
-export function EvidenceCard({ item, snapshots, claimAccents = [], hideClaimBacklink = false, retrievalOnly = false, citations, onRevealClaim }: EvidenceCardProps) {
+export function EvidenceCard({ item, snapshots, claimAccents = [], hideClaimBacklink = false, retrievalOnly = false, citations, onRevealClaim, match }: EvidenceCardProps) {
   const tier = getSourceTierMeta(item.source_tier);
   const publishedDate = formatPublishedDate(item.published_at);
   return (
@@ -178,7 +184,9 @@ export function EvidenceCard({ item, snapshots, claimAccents = [], hideClaimBack
           ))}
         </ul>
       ) : <p className="evidence-snapshot__notice">未提供核查点引用。</p>)}
-      {(!retrievalOnly || item.snapshot_id) && <SnapshotDetails item={item} snapshots={snapshots} sourceOnly={retrievalOnly || Boolean(citations)} />}
+      {(!retrievalOnly || item.snapshot_id) && <SnapshotDetails item={item} snapshots={snapshots} sourceOnly={retrievalOnly || Boolean(citations)} match={match} />}
+      {/* A claim may bind a different text at this URL than the overview card. */}
+      {match && match.source.item !== item && <SnapshotDetails item={match.source.item} snapshots={snapshots} sourceOnly match={match} />}
     </div>
   );
 }
@@ -189,9 +197,10 @@ export interface EvidenceListProps {
   onToggle: () => void;
   report?: Report | null;
   onRevealClaim: (ordinal: number) => void;
+  match?: EvidenceMatch;
 }
 
-export function EvidenceList({ evidence, isOpen, onToggle, report, onRevealClaim }: EvidenceListProps) {
+export function EvidenceList({ evidence, isOpen, onToggle, report, onRevealClaim, match }: EvidenceListProps) {
   if (evidence.length === 0) return null;
   const citationsByUrl = isOpen ? groupClaimCitations(report) : null;
 
@@ -206,6 +215,7 @@ export function EvidenceList({ evidence, isOpen, onToggle, report, onRevealClaim
             snapshots={report?.evidence_snapshots}
             citations={citationsByUrl.get(item.url) ?? new Map()}
             onRevealClaim={onRevealClaim}
+            match={match?.source.card === item ? match : undefined}
           />
         ))}
       </div>
@@ -218,9 +228,10 @@ export interface RetrievalHitsListProps {
   snapshots?: EvidenceSnapshot[];
   isOpen: boolean;
   onToggle: () => void;
+  match?: EvidenceMatch;
 }
 
-export function RetrievalHitsList({ hits, snapshots, isOpen, onToggle }: RetrievalHitsListProps) {
+export function RetrievalHitsList({ hits, snapshots, isOpen, onToggle, match }: RetrievalHitsListProps) {
   if (hits.length === 0) return null;
 
   return (
@@ -230,7 +241,7 @@ export function RetrievalHitsList({ hits, snapshots, isOpen, onToggle }: Retriev
         {isOpen && <>
           <div className="section-card__hint">这些是检索到、但没有被任何核查点当作判定证据的结果，仅供参考。</div>
           {hits.map((item, i) => (
-            <EvidenceCard key={`${item.url}-${i}`} item={item} snapshots={snapshots} retrievalOnly />
+            <EvidenceCard key={`${item.url}-${i}`} item={item} snapshots={snapshots} retrievalOnly match={match?.source.card === item ? match : undefined} />
           ))}
         </>}
       </div>
