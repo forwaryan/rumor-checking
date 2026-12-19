@@ -38,18 +38,29 @@ function checkAfterLayout(marker: Element, check: () => void) {
   return cancel;
 }
 
+function keepMatchVisible(marker: Element, bar: Element) {
+  const rect = marker.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const top = Math.max(bar.getBoundingClientRect().bottom, viewport?.offsetTop ?? 0);
+  const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+  if (top >= bottom || (rect.top >= top && rect.bottom <= bottom)) return;
+  const target = top + Math.max(0, (bottom - top - rect.height) / 2);
+  window.scrollBy({ top: rect.top - target, behavior: "instant" });
+}
+
 export function EvidenceSections({ report, evidence, hits, onRevealClaim }: EvidenceSectionsProps) {
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [hitsOpen, setHitsOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [cursor, setCursor] = useState<number | null>(0);
+  const [cursor, setCursor] = useState(0);
+  const [paused, setPaused] = useState<"evidence" | "hits" | null>(null);
   const container = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const sources = useMemo(() => collectFindSources(report, evidence, hits), [report, evidence, hits]);
   const matches = useMemo(() => findInSources(sources, query), [sources, query]);
   const total = matches.length;
-  const index = cursor === null || !total ? -1 : ((cursor % total) + total) % total;
-  const current = matches[index];
+  const index = total ? ((cursor % total) + total) % total : -1;
+  const current = paused ? undefined : matches[index];
   const source = current?.source;
   const inEvidence = source && !source.retrievalOnly;
   const inHits = source?.retrievalOnly;
@@ -69,16 +80,20 @@ export function EvidenceSections({ report, evidence, hits, onRevealClaim }: Evid
     // Native scrolling reveals the match inside the text, but ignores the sticky bar.
     const cancelCheck = checkAfterLayout(marker, () => {
       if (!details.open) return;
-      const rect = marker.getBoundingClientRect();
-      const viewport = window.visualViewport;
-      const top = Math.max(bar.getBoundingClientRect().bottom, viewport?.offsetTop ?? 0);
-      const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
-      if (top >= bottom || (rect.top >= top && rect.bottom <= bottom)) return;
-      const target = top + Math.max(0, (bottom - top - rect.height) / 2);
-      window.scrollBy({ top: rect.top - target, behavior: "instant" });
+      keepMatchVisible(marker, bar);
     });
+    // A later window resize can reflow the page and move the active match again.
+    const onResize = () => {
+      if (!details.open) return;
+      keepMatchVisible(marker, bar);
+    };
+    window.addEventListener("resize", onResize);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", onResize);
     return () => {
       cancelCheck();
+      window.removeEventListener("resize", onResize);
+      viewport?.removeEventListener("resize", onResize);
       text.scrollTop = scrollTop;
       if (!wasOpen) details.open = false;
     };
@@ -87,10 +102,13 @@ export function EvidenceSections({ report, evidence, hits, onRevealClaim }: Evid
   function changeQuery(value: string) {
     setQuery(value);
     setCursor(0);
+    setPaused(null);
   }
 
   function move(direction: number) {
-    if (total) setCursor(previous => previous === null ? (direction > 0 ? 0 : -1) : previous + direction);
+    if (!total) return;
+    setCursor(previous => paused ? (direction > 0 ? 0 : -1) : previous + direction);
+    setPaused(null);
   }
 
   if (!evidence.length && !hits.length) return null;
@@ -107,7 +125,7 @@ export function EvidenceSections({ report, evidence, hits, onRevealClaim }: Evid
             if (event.key === "Escape") changeQuery("");
           }} />
         <div className="evidence-find__actions">
-          <span>{index + 1} / {total}</span>
+          <span>{paused ? 0 : index + 1} / {total}</span>
           <button type="button" disabled={!total} onClick={() => move(-1)}>上一处</button>
           <button type="button" disabled={!total} onClick={() => move(1)}>下一处</button>
           <button type="button" disabled={!query} onClick={() => { changeQuery(""); input.current?.focus(); }}>清空</button>
@@ -124,13 +142,17 @@ export function EvidenceSections({ report, evidence, hits, onRevealClaim }: Evid
     </> : <p className="section-card__hint">本报告没有可查找的留存文本，不代表原网页没有相关内容。</p>}
     <EvidenceList evidence={evidence} report={report} onRevealClaim={onRevealClaim} match={inEvidence ? current : undefined}
       isOpen={evidenceOpen || !!inEvidence} onToggle={() => {
-        if (inEvidence) setCursor(null);
-        setEvidenceOpen(!evidenceOpen && !inEvidence);
+        if (inEvidence) { setPaused("evidence"); setEvidenceOpen(false); return; }
+        const nextOpen = !evidenceOpen;
+        setEvidenceOpen(nextOpen);
+        if (nextOpen && paused === "evidence") setPaused(null);
       }} />
     <RetrievalHitsList hits={hits} snapshots={report.evidence_snapshots} match={inHits ? current : undefined}
       isOpen={hitsOpen || !!inHits} onToggle={() => {
-        if (inHits) setCursor(null);
-        setHitsOpen(!hitsOpen && !inHits);
+        if (inHits) { setPaused("hits"); setHitsOpen(false); return; }
+        const nextOpen = !hitsOpen;
+        setHitsOpen(nextOpen);
+        if (nextOpen && paused === "hits") setPaused(null);
       }} />
   </div>;
 }

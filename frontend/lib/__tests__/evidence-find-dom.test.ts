@@ -218,3 +218,110 @@ it("keeps keyboard matches below the sticky bar and inside the viewport after na
     vi.unstubAllGlobals();
   }
 });
+
+it("pauses the active match when its section is collapsed and resumes it when reopened", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  Element.prototype.scrollIntoView = vi.fn();
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const report = parseReport(reports[0]);
+  try {
+    await act(async () => root.render(createElement(EvidenceSections, {
+      report, evidence: collectEvidence(report), hits: [], onRevealClaim() {},
+    })));
+    const input = container.querySelector<HTMLInputElement>(".evidence-find input")!;
+    input.focus();
+    await fill(input, "雪灯");
+    expect(container.querySelector(".evidence-find__actions")?.textContent).toContain("1 / 6");
+    expect(container.querySelector(".evidence-find__status")?.textContent).toContain("第 1 处");
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(container.querySelector(".evidence-find__actions")?.textContent).toContain("2 / 6");
+    const header = container.querySelector<HTMLButtonElement>(".section-card__header")!;
+    await act(async () => header.click());
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".evidence-find__match")).toBeNull();
+    expect(container.querySelector(".evidence-find__status")?.textContent).toContain("已收起，共 6 处");
+    expect(input.value).toBe("雪灯");
+    await act(async () => header.click());
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelectorAll("details[open] .evidence-find__match")).toHaveLength(1);
+    expect(container.querySelector(".evidence-find__actions")?.textContent).toContain("2 / 6");
+    expect(container.querySelector(".evidence-find__status")?.textContent).not.toContain("已收起");
+    expect(input.value).toBe("雪灯");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the active match below the sticky bar when the window is resized", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  const pending = new Set<() => void>();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private notify: () => void) {}
+    observe() { pending.add(this.notify); }
+    disconnect() { pending.delete(this.notify); }
+  });
+  let pageY = 0;
+  let markerDocumentY = 2600;
+  let barBottom = 164;
+  const scrollBy = vi.fn(({ top }: ScrollToOptions) => { pageY += top!; });
+  vi.stubGlobal("scrollBy", scrollBy);
+  vi.stubGlobal("innerWidth", 1280);
+  vi.stubGlobal("innerHeight", 800);
+  Element.prototype.scrollIntoView = function () {
+    this.getBoundingClientRect = () => new DOMRect(100, markerDocumentY - pageY, 80, 15);
+  };
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const report = parseReport(reports[0]);
+  const paint = () => {
+    vi.advanceTimersToNextFrame();
+    for (const notify of [...pending]) notify();
+  };
+  try {
+    await act(async () => root.render(createElement(EvidenceSections, {
+      report, evidence: collectEvidence(report), hits: [], onRevealClaim() {},
+    })));
+    const bar = container.querySelector<HTMLElement>(".evidence-find")!;
+    bar.getBoundingClientRect = () => new DOMRect(16, 68, window.innerWidth - 32, barBottom - 68);
+    const input = bar.querySelector("input")!;
+    input.focus();
+    await fill(input, "雪灯");
+    paint();
+    const marker = container.querySelector<HTMLElement>("details[open] .evidence-find__match")!;
+    expect(scrollBy).toHaveBeenCalledTimes(1);
+    expect(marker.getBoundingClientRect().top).toBeGreaterThanOrEqual(barBottom);
+    expect(marker.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
+    scrollBy.mockClear();
+
+    // Narrower window: the sticky bar grows and reflow moves the match below the viewport.
+    vi.stubGlobal("innerWidth", 360);
+    vi.stubGlobal("innerHeight", 640);
+    barBottom = 235;
+    markerDocumentY = 3500;
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(scrollBy).toHaveBeenCalledTimes(1);
+    expect(marker.getBoundingClientRect().top).toBeGreaterThanOrEqual(barBottom);
+    expect(marker.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
+
+    // Still visible after another resize: no unnecessary movement.
+    scrollBy.mockClear();
+    barBottom = 220;
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(scrollBy).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
