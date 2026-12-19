@@ -259,6 +259,168 @@ it("pauses the active match when its section is collapsed and resumes it when re
   }
 });
 
+it("keeps the active match inside the snapshot scrollport after reflow", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  const pending = new Set<() => void>();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private notify: () => void) {}
+    observe() { pending.add(this.notify); }
+    disconnect() { pending.delete(this.notify); }
+  });
+  const textHeight = 384;
+  const markerHeight = 15;
+  let textDocumentTop = 900;
+  let markerOffset = 1200;
+  let scrollHeight = 2500;
+  let textScrollTop = 0;
+  let pageY = 0;
+  let barBottom = 164;
+  const scrollBy = vi.fn(({ top }: ScrollToOptions) => { pageY = Math.max(0, pageY + top!); });
+  vi.stubGlobal("scrollBy", scrollBy);
+  vi.stubGlobal("innerWidth", 1280);
+  vi.stubGlobal("innerHeight", 800);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const report = parseReport(reports[0]);
+  const paint = () => {
+    vi.advanceTimersToNextFrame();
+    for (const notify of [...pending]) notify();
+  };
+  Element.prototype.scrollIntoView = function () {
+    const maxScroll = Math.max(0, scrollHeight - textHeight);
+    textScrollTop = Math.min(maxScroll, Math.max(0, markerOffset - (textHeight - markerHeight) / 2));
+    pageY = Math.max(0, textDocumentTop + markerOffset - textScrollTop - (window.innerHeight - markerHeight) / 2);
+  };
+  try {
+    await act(async () => root.render(createElement(EvidenceSections, {
+      report, evidence: collectEvidence(report), hits: [], onRevealClaim() {},
+    })));
+    await act(async () => { container.querySelector<HTMLButtonElement>(".section-card__header")!.click(); });
+    const text = container.querySelector<HTMLElement>(".evidence-snapshot__text")!;
+    const bar = container.querySelector<HTMLElement>(".evidence-find")!;
+    text.style.overflowY = "auto";
+    Object.defineProperty(text, "scrollTop", {
+      configurable: true,
+      get: () => textScrollTop,
+      set: (value: number) => { textScrollTop = Math.min(Math.max(0, scrollHeight - textHeight), Math.max(0, value)); },
+    });
+    Object.defineProperty(text, "scrollHeight", { configurable: true, get: () => scrollHeight });
+    Object.defineProperty(text, "clientHeight", { configurable: true, get: () => textHeight });
+    text.getBoundingClientRect = () => new DOMRect(100, textDocumentTop - pageY, 800, textHeight);
+    bar.getBoundingClientRect = () => new DOMRect(16, 68, window.innerWidth - 32, barBottom - 68);
+    const input = bar.querySelector<HTMLInputElement>("input")!;
+    input.focus();
+    await fill(input, "雪灯");
+    const marker = container.querySelector<HTMLElement>("details[open] .evidence-find__match")!;
+    marker.getBoundingClientRect = () => new DOMRect(
+      120, textDocumentTop + markerOffset - textScrollTop - pageY, 65, markerHeight,
+    );
+    const assertVisible = () => {
+      const match = marker.getBoundingClientRect();
+      const view = text.getBoundingClientRect();
+      expect(match.top).toBeGreaterThanOrEqual(Math.max(bar.getBoundingClientRect().bottom, view.top));
+      expect(match.bottom).toBeLessThanOrEqual(Math.min(window.innerHeight, view.bottom));
+    };
+    paint();
+    assertVisible();
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(textScrollTop).toBeGreaterThan(0);
+
+    // Wide -> narrow: wrapping moves the match far below both the page and its own scrollport.
+    const beforeNarrow = textScrollTop;
+    vi.stubGlobal("innerWidth", 390);
+    vi.stubGlobal("innerHeight", 700);
+    barBottom = 235;
+    textDocumentTop = 1600;
+    markerOffset = 2600;
+    scrollHeight = 4200;
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(textScrollTop).toBeGreaterThan(beforeNarrow);
+    expect(scrollBy).toHaveBeenCalledTimes(1);
+    assertVisible();
+
+    // A resize that leaves the match visible in both scrollports must not move either.
+    const settledScrollTop = textScrollTop;
+    scrollBy.mockClear();
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(textScrollTop).toBe(settledScrollTop);
+
+    // Narrow -> wide: the shorter text keeps the old scrollTop and clips the match above its scrollport.
+    vi.stubGlobal("innerWidth", 1280);
+    vi.stubGlobal("innerHeight", 800);
+    barBottom = 164;
+    textDocumentTop = 900;
+    markerOffset = 1100;
+    scrollHeight = 2200;
+    textScrollTop = Math.min(textScrollTop, scrollHeight - textHeight);
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(textScrollTop).toBeLessThan(settledScrollTop);
+    expect(scrollBy).toHaveBeenCalledTimes(1);
+    assertVisible();
+    expect(document.activeElement).toBe(input);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("uses visualViewport resize while active and removes resize listeners when paused or unmounted", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("innerHeight", 640);
+  const listeners = new Set<() => void>();
+  const viewport = {
+    offsetTop: 0,
+    height: 640,
+    addEventListener: vi.fn((type: string, listener: () => void) => { if (type === "resize") listeners.add(listener); }),
+    removeEventListener: vi.fn((type: string, listener: () => void) => { if (type === "resize") listeners.delete(listener); }),
+  };
+  vi.stubGlobal("visualViewport", viewport);
+  let top = 200;
+  const scrollBy = vi.fn(({ top: delta }: ScrollToOptions) => { top -= delta!; });
+  vi.stubGlobal("scrollBy", scrollBy);
+  Element.prototype.scrollIntoView = function () {
+    this.getBoundingClientRect = () => new DOMRect(0, top, 80, 15);
+  };
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const report = parseReport(reports[0]);
+  try {
+    await act(async () => root.render(createElement(EvidenceSections, {
+      report, evidence: collectEvidence(report), hits: [], onRevealClaim() {},
+    })));
+    const input = container.querySelector<HTMLInputElement>(".evidence-find input")!;
+    await fill(input, "雪灯");
+    expect(listeners.size).toBe(1);
+    expect(scrollBy).not.toHaveBeenCalled();
+    top = 700;
+    await act(async () => { for (const listener of [...listeners]) listener(); });
+    expect(scrollBy).toHaveBeenCalledTimes(1);
+    scrollBy.mockClear();
+
+    const header = container.querySelector<HTMLButtonElement>(".section-card__header")!;
+    await act(async () => header.click());
+    expect(listeners.size).toBe(0);
+    expect(viewport.removeEventListener).toHaveBeenCalledWith("resize", expect.any(Function));
+    top = 200;
+    await act(async () => header.click());
+    expect(listeners.size).toBe(1);
+    await act(async () => root.unmount());
+    expect(listeners.size).toBe(0);
+    container.remove();
+  } finally {
+    container.remove();
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps the active match below the sticky bar when the window is resized", async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

@@ -38,7 +38,27 @@ function checkAfterLayout(marker: Element, check: () => void) {
   return cancel;
 }
 
-function keepMatchVisible(marker: Element, bar: Element) {
+function scrollableAncestor(element: Element, boundary: Element | null) {
+  for (let node = element.parentElement; node && node !== boundary; node = node.parentElement) {
+    if (!(node instanceof HTMLElement)) continue;
+    const overflowY = getComputedStyle(node).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") return node;
+  }
+  return null;
+}
+
+function keepMatchVisible(marker: Element, bar: Element, boundary: Element | null) {
+  const scrollport = scrollableAncestor(marker, boundary);
+  if (scrollport) {
+    const rect = marker.getBoundingClientRect();
+    const view = scrollport.getBoundingClientRect();
+    if (rect.top < view.top || rect.bottom > view.bottom) {
+      const maxScroll = Math.max(0, scrollport.scrollHeight - scrollport.clientHeight);
+      const delta = (rect.top + rect.bottom - view.top - view.bottom) / 2;
+      const next = Math.min(maxScroll, Math.max(0, scrollport.scrollTop + delta));
+      if (next !== scrollport.scrollTop) scrollport.scrollTop = next;
+    }
+  }
   const rect = marker.getBoundingClientRect();
   const viewport = window.visualViewport;
   const top = Math.max(bar.getBoundingClientRect().bottom, viewport?.offsetTop ?? 0);
@@ -80,12 +100,12 @@ export function EvidenceSections({ report, evidence, hits, onRevealClaim }: Evid
     // Native scrolling reveals the match inside the text, but ignores the sticky bar.
     const cancelCheck = checkAfterLayout(marker, () => {
       if (!details.open) return;
-      keepMatchVisible(marker, bar);
+      keepMatchVisible(marker, bar, container.current);
     });
     // A later window resize can reflow the page and move the active match again.
     const onResize = () => {
       if (!details.open) return;
-      keepMatchVisible(marker, bar);
+      keepMatchVisible(marker, bar, container.current);
     };
     window.addEventListener("resize", onResize);
     const viewport = window.visualViewport;
