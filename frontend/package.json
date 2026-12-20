@@ -27,7 +27,7 @@
     "@types/react-dom": "latest",
     "jsdom": "26.1.0",
     "typescript": "latest",
-    "vite": "6.4.5",
+    "vite": "8.4.4",
     "vitest": "4.1.12"
   },
   "overrides": {
