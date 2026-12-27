@@ -67,12 +67,16 @@ _PARTIAL = re.compile(
 )
 _MENTION = re.compile(r"网传|传言|传闻|(?:的?消息|的?说法)(?:在网上流传|流传)|引述|曾被指|有人说|据称")
 _DENIED_RUNNING = re.compile(r"否认了?(?:仍)?有(?:任何)?(?:产线|生产线)(?:继续|正常|仍在|在)?(?:生产|运行)")
+_DENIAL_MODIFIER = r"(?:明确|正式|再次)?"
 _FOLLOWUP = re.compile(
-    r"(?:厂方|公司)?(?:澄清)?(?:否认了?(?:这一说法)?|已?辟谣|这是谣言|(?:此|该|这条)?消息不实)"
+    rf"(?:厂方|公司)?(?:澄清)?(?:{_DENIAL_MODIFIER}否认了?(?:这一说法)?|已?辟谣|这是谣言|(?:此|该|这条)?消息不实)"
 )
+_REPORT_REFERENCE = r"(?:该|这条|此|这一)?(?:消息|说法)"
 _SUPPLIER_DISPUTE = re.compile(
-    rf"供应商(?:称|表示)?(?:否认(?:这一|该)说法|(?:该|这条|此|这一)?消息(?:不实|(?:尚|仍)?{_UNVERIFIED}))"
+    rf"供应商(?:称|表示)?[“‘\"']?(?:{_DENIAL_MODIFIER}否认{_REPORT_REFERENCE}|"
+    rf"{_REPORT_REFERENCE}(?:不实|(?:尚|仍)?{_UNVERIFIED})|{_UNVERIFIED}{_REPORT_REFERENCE})"
 )
+_EXPLICIT_REFERENCE = re.compile(r"(?:所指为|指的是)([^，,。；;！？!?\n]+)")
 _DIRECT_HALT = re.compile(rf"(?:{_SCOPE}|{_NONE_RUNNING})[”’」』\"']?[，,。；;！!]?$")
 _NON_STATE_ACTION = re.compile(
     r"发布(?:新(?:的)?情况通报|公告|新闻|通告|通知|报告)|召开(?:新闻)?发布会|召开会议|记者询问|公布事故原因"
@@ -153,13 +157,13 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
     cutoff = None
     states = set()
     pending_mention = False
-    previous_direct = False
+    previous_direct = None
     shared = None
     leading_time = ""
     for match in _CLAUSES.finditer(text):
         clause = match.group()
         follows_direct = previous_direct
-        previous_direct = False
+        previous_direct = None
         names = _subjects(clause)
         both_factories = shared and plant in shared.groups() and clause.startswith("两厂均")
         shared = _SHARED_SUBJECT.search(clause)
@@ -167,13 +171,18 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             active = names == {plant} or bool(shared and names == set(shared.groups()) and plant in names)
         if both_factories:
             active = True
-        # A supplier can dispute the preceding report without becoming the subject of the halt.
-        if active and states and _SUPPLIER_DISPUTE.search(clause):
-            return None
+        # A supplier's reference attaches to the immediately preceding observation,
+        # unless the next clause explicitly identifies a different topic.
+        if active and follows_direct and _SUPPLIER_DISPUTE.search(clause):
+            reference = _EXPLICIT_REFERENCE.match(text, match.end()) if clause.endswith(("，", ",")) else None
+            if not reference or re.search(r"停产|产线", reference[1]):
+                return None
         if _OTHER_SUBJECT.search(_SUPPLY_REASON.sub("", clause)):
-            if states and "另一家" in clause and (not cutoff or _CUTOFF.search(clause)):
+            if states and "另一家" in clause and not cutoff:
                 return None
             active = False
+            leading_time = ""
+            continue
         if not active:
             if names:
                 leading_time = ""
@@ -209,8 +218,9 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             if stance is None and states:
                 continue
             cutoff = current
-        if (pending_mention or follows_direct) and _FOLLOWUP.fullmatch(clause.rstrip("，,。；;！!")):
-            if follows_direct:
+        retracts_support = follows_direct == "supported" and states == {"supported"}
+        if (pending_mention or retracts_support) and _FOLLOWUP.fullmatch(clause.rstrip("，,。；;！!")):
+            if retracts_support:
                 states.discard("supported")
             stance = "refuted"
         if stance == "insufficient":
@@ -219,7 +229,8 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             continue
         if stance:
             # Only the immediately preceding direct assertion can be retracted.
-            previous_direct = not states and stance == "supported" and bool(_DIRECT_HALT.search(clause))
+            if not states and _DIRECT_HALT.search(clause):
+                previous_direct = stance
             states.add(stance)
             pending_mention = False
     if len(states) != 1 or pending_mention:

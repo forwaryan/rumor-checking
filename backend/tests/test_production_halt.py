@@ -402,6 +402,40 @@ def test_followup_about_the_previous_message_prevents_reliance(tail):
             assert [e.url for e in result.evidence] == [opposite.url]
 
 
+@pytest.mark.parametrize("tail", [
+    "。欠款金额为十万元。供应商否认这一说法。",
+    "。欠款金额为十万元。供应商称该消息尚未核实。",
+    "。事故造成三人受伤。供应商表示消息不实。",
+    "。供应商表示消息不实，所指为欠款传闻。",
+    "。供应商称该消息尚未核实，指的是供货时间。",
+    "。供应商截至2026年3月5日13时已全面停产。",
+    "。另一家公司截至2026年3月5日13时宣布停产。",
+])
+def test_other_facts_do_not_change_the_factories_observation(tail):
+    claim = "北城区化工厂截至2026年3月5日12时已经全面停产。"
+    for item, state, opposite in [(SUPPORT, "已", REFUTE), (REFUTE, "并未", SUPPORT)]:
+        report = item.model_copy(update={
+            "title": "生产简报", "snippet": f"北城区化工厂截至2026年3月5日12时{state}全面停产{tail}",
+        })
+        assert evaluate(report, claim=claim).verdict == ("supported" if item is SUPPORT else "refuted")
+        for items in [(report, opposite), (opposite, report)]:
+            result = evaluate(*items, claim=claim)
+            assert (result.verdict, result.confidence) == ("conflicting", "medium")
+            assert [e.url for e in result.evidence] == [SUPPORT.url, REFUTE.url]
+
+
+@pytest.mark.parametrize("modifier", ["明确", "正式", "再次"])
+def test_postposed_factory_denial_refutes_the_quoted_halt(modifier):
+    denial = REFUTE.model_copy(update={
+        "title": "生产简报", "snippet": f"北城区化工厂截至2026年3月5日12时‘全面停产’，厂方{modifier}否认。",
+    })
+    assert evaluate(denial).verdict == "refuted"
+    for items in [(SUPPORT, denial), (denial, SUPPORT)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("conflicting", "medium")
+        assert [e.url for e in result.evidence] == [SUPPORT.url, REFUTE.url]
+
+
 def test_supplier_state_cannot_decide_factory_state():
     item = SUPPORT.model_copy(update={
         "title": "生产简报", "snippet": "北城区化工厂仍正常生产，供应商已全面停产。",
