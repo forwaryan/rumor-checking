@@ -468,8 +468,14 @@ _INJURY_DENIAL = re.compile(r"(?:的)?(?:消息|说法|数字|传言)(?:不实|�
 _INJURY_NEGATED_COUNT = re.compile(r"(?:并非|不是|没有|并未)(?:为)?\s*$")
 _INJURY_UNCERTAIN_COUNT = re.compile(r"(?:未达(?:到)?|没有达到|不等于|不及|不满|不为|不是只有|不是指|不可能是)\s*$")
 _INJURY_UPPER_LIMIT = re.compile(r"受伤(?:总人数|总数)(?:没有达到|并未达到|未达(?:到)?)\s*$")
+_INJURY_TOTAL_WITHDRAWAL = re.compile(
+    r"(?:上述|上文|以上|该|此|这一)?(?:受伤)?总(?:人数|数)(?:不实|有误|不属实|已撤回|被撤回)(?=$|[，,；;])"
+)
+_INJURY_LIMIT_WITHDRAWAL = re.compile(
+    r"(?:上述|上文|以上|该|此|这一)(?:说法|消息|上限)(?:不实|有误|不属实|已撤回|被撤回)(?=$|[，,；;])"
+)
 _INJURY_FOLLOWUP = re.compile(
-    r"(?:但|此次|本次|以上|该)?(?:受伤总人数|总人数|数字)?(?:统计(?:范围)?)?"
+    r"(?:但|此次|本次|以上|该|上述|上文)?(?:受伤总人数|总人数|数字)?(?:统计(?:范围)?)?"
     r"(?:不含|不包括|不包含|排除|仅统计|只统计|仅含|只含|仅包括|只包括|只计算|仅限)"
 )
 
@@ -513,9 +519,27 @@ def _injury_population(tail: str) -> str | None:
     return population
 
 
-def _restricts_injury_total(clauses: list[str]) -> bool:
+def _injury_followup_target(followup: str, expected: _Measurement) -> str:
+    # Strip only an explicit reference to this incident and its own cutoff.
+    # An unrelated report or a different cutoff must remain outside the scope.
+    if followup.startswith(("截至", "截止")):
+        cutoff, separator, rest = followup.partition("，")
+        if not separator:
+            return followup
+        dates = tuple(tuple(map(int, re.findall(r"\d+", value))) for value in _MEASUREMENT_TIME.findall(cutoff))
+        if dates != expected.time or not re.fullmatch(r"(?:截至|截止[到至]?)", _MEASUREMENT_TIME.sub("", cutoff)):
+            return followup
+        followup = rest.strip()
+    return followup.removeprefix(expected.context).strip()
+
+
+def _restricts_injury_total(clauses: list[str], *, upper_limit: bool) -> bool:
     for index, clause in enumerate(clauses):
         restriction = clause.strip()
+        if _INJURY_TOTAL_WITHDRAWAL.match(restriction):
+            return True
+        if upper_limit and _INJURY_LIMIT_WITHDRAWAL.match(restriction):
+            return True
         if not _INJURY_FOLLOWUP.match(restriction):
             continue
         # An explicit restriction on severe cases belongs to that subtotal.
@@ -536,8 +560,14 @@ def _aligned_injury_totals(
     sentences = re.split(r"[。！？!?\n]", snippet)
     for position, sentence in enumerate(sentences):
         followup = sentences[position + 1].strip() if position + 1 < len(sentences) else ""
+        # A separate severe subtotal can intervene between the report and its
+        # withdrawal. Do not carry the reference over an unrelated sentence.
+        separate_subtotal = bool(re.fullmatch(r"其中重伤(?:者)?\d+人", followup))
+        if separate_subtotal and position + 2 < len(sentences):
+            followup = sentences[position + 2].strip()
         # A postposed incident name can identify the subject of the restriction.
         other_incident = re.search(r"的是[^，,；;]+事故$", followup) and expected.context not in followup
+        followup = _injury_followup_target(followup, expected)
         restricted = _INJURY_FOLLOWUP.match(followup) and not other_incident
         counts = list(_MEASUREMENT.finditer(sentence))
         measurements = _measurements(sentence)
@@ -551,7 +581,11 @@ def _aligned_injury_totals(
                 # the same sentence without restating its cutoff.
                 if not (actual.corrected and index and totals and measurements[index - 1] is totals[-1][0]):
                     continue
+            upper_limit = bool(_INJURY_UPPER_LIMIT.search(prefix))
             end = len(sentence)
+            # A following sentence can refer back across subtotals, but not
+            # across a new total or a different incident.
+            owns_followup = True
             if index + 1 < len(counts):
                 between = sentence[count.end():counts[index + 1].start()]
                 separator = max(between.rfind(mark) for mark in "，,；;")
@@ -567,13 +601,20 @@ def _aligned_injury_totals(
                 # A new incident starts a separate report, including its own scope.
                 boundary = next((i for i, part in enumerate(later_clauses)
                                  if "事故" in part and expected.context not in part), len(later_clauses))
-                if _restricts_injury_total(later_clauses[:boundary]):
+                if _restricts_injury_total(later_clauses[:boundary], upper_limit=upper_limit):
                     continue
+                owns_followup = limit == len(sentence) and boundary == len(later_clauses)
+            has_subtotal = separate_subtotal or index + 1 < len(counts)
+            if owns_followup and _INJURY_TOTAL_WITHDRAWAL.match(followup):
+                continue
+            if (owns_followup and has_subtotal
+                    and re.fullmatch(r"统计口径不(?:含|包括|包含)轻微伤(?:人员|者)?", followup)):
+                continue
             tail = sentence[count.end():end]
             scope = _injury_population(tail)
             if scope is None or (population and scope != population) or (not population and scope not in {"", "inclusive"}):
                 continue
-            if restricted:
+            if owns_followup and restricted:
                 # An aligned correction that both includes and excludes minor
                 # injuries cannot settle the count or be silently discarded.
                 if (actual.corrected and actual.value != expected.value and scope == "inclusive"
@@ -581,13 +622,17 @@ def _aligned_injury_totals(
                     contradictory_correction = True
                 continue
             trailing_denial = bool(_INJURY_DENIAL.search(tail))
-            linked_denial = index == len(counts) - 1 and bool(re.fullmatch(
+            linked_denial = not has_subtotal and bool(re.fullmatch(
                 r"(?:这一|上述|该|此)(?:数字|说法|消息)不实", followup
             ))
-            if _INJURY_UPPER_LIMIT.search(prefix):
+            if upper_limit:
                 # A strict upper bound excludes equality at the stated threshold.
                 # It supplies no replacement count and cannot be negated again.
                 if actual.value != expected.value or trailing_denial or linked_denial:
+                    continue
+                if owns_followup and _INJURY_LIMIT_WITHDRAWAL.match(followup):
+                    continue
+                if not has_subtotal and re.match(r"(?:上述|该|这一|此)数字(?:有误|不属实)(?=$|[，,；;])", followup):
                     continue
                 denied = True
             else:

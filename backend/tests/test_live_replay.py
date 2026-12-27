@@ -591,6 +591,71 @@ def test_injury_contradictory_correction_prevents_one_sided_confidence(injury_to
     assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
 
 
+@pytest.mark.parametrize("suffix", [
+    "。上述说法有误。", "。上述说法不属实。", "。这一说法不实，实际情况仍在核实。",
+    "；其中重伤2人。上述说法不实。", "；其中重伤2人。上述受伤总人数有误。",
+    "。上述说法不实，实际人数为5人。", "。上述总人数仅统计送医人员。",
+    "；其中重伤2人；上述说法有误。", "。上述上限已撤回。", "。上述数字有误。",
+    "。其中重伤2人。上述总人数不实。", "。其中重伤2人。上述说法不属实。",
+])
+def test_injury_withdrawn_upper_limit_is_not_evidence(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    body = first["snippet"].replace("为5人", "未达到5人").rstrip("。") + suffix
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("suffix", [
+    "。上述受伤总人数不实。", "。上述总人数不实。", "。该总人数有误。",
+    "。上述受伤总人数仅统计送医人员。", "；上文受伤总人数不实。",
+    "；上述受伤总人数仅统计送医人员。", "。上述总人数不属实，仍在核实。",
+    "。清港码头事故受伤总人数已撤回。", "。截至2026年8月5日18时，清港码头事故受伤总人数有误。",
+])
+def test_injury_withdrawn_total_after_subtotal_is_not_evidence(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    body = second["snippet"].rstrip("。") + "；其中重伤2人；仅统计送医的重伤者" + suffix
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("suffix", [
+    "。上述重伤人数不实。", "。该分项有误。", "。上述数字不实。", "。该分项仅统计送医人员。",
+    "。白港事故受伤总人数有误。", "。上述事故发生在东桥。", "。上述说法与事故起因无关。",
+    "；重伤人数有误。", "。白港事故通报称，受伤总人数不实。",
+])
+def test_injury_subtotal_or_unrelated_denial_keeps_total(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    body = second["snippet"].rstrip("。") + "；其中重伤2人；仅统计送医的重伤者" + suffix
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
+@pytest.mark.parametrize("suffix", [
+    "；白港事故受伤总人数为7人。上述总人数不实。",
+    "；白港事故受伤总人数为7人。上述受伤总人数仅统计送医人员。",
+    "；白港事故受伤总人数为7人。上述说法有误。",
+    "。截至2026年8月5日19时，清港码头事故受伤总人数有误。",
+    "。其中重伤2人。该分项有误。",
+])
+def test_injury_withdrawal_is_local_to_its_report(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    body = first["snippet"].replace("为5人", "未达到5人").rstrip("。") + suffix
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
+def test_injury_withdrawal_does_not_remove_separate_report(injury_totals):
+    first, second = injury_totals.retrieval_results
+    body = second["snippet"] + "上述总人数不实。" + first["snippet"].replace("为5人", "并非5人")
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
 def test_context_challenges_cover_all_labels_and_nonempty_uncertainty():
     snapshots = iter_snapshots(CONTEXT_CHALLENGE_DIR)
     assert len(snapshots) == 8
