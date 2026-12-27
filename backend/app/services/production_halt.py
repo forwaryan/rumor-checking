@@ -150,14 +150,23 @@ def _subjects(text: str) -> set[str]:
     return names - {"工厂", "化工厂", "全厂", "本厂", "公司", "该公司"}
 
 
-def _refers_to_state(target: str, plant: str) -> bool:
-    # Only a complete predicate can identify this factory's production state.
-    predicate = target.removeprefix(plant)
+def _reference_stance(target: str, plant: str, cutoff: tuple[int, ...] | None) -> str | None:
+    # Consume only the named factory and its observation time. A different
+    # subject or a qualifier left in the object must fail the full match.
+    predicate = target.strip('“”「」『』"\'‘’').removeprefix(plant)
+    if _CUTOFF.search(predicate):
+        predicate = predicate.removeprefix("截至").removeprefix("截止")
+        time = _CUTOFF.match(predicate)
+        if not time or cutoff is None or _cutoff(predicate) != cutoff:
+            return None
+        predicate = predicate[time.end():]
     predicate = re.sub(r"的?(?:消息|说法)$", "", predicate)
     predicate = re.sub(r"^(?:已经|已)", "", predicate)
-    return predicate == "全厂停工" or any(
-        pattern.fullmatch(predicate) for pattern in (_ALL_STOPPED, _DENIAL, _NO_LINE_STATEMENT, _PARTIAL)
-    )
+    if predicate == "全厂停工":
+        return "supported"
+    if any(pattern.fullmatch(predicate) for pattern in (_ALL_STOPPED, _DENIAL, _NO_LINE_STATEMENT, _PARTIAL)):
+        return _stance(predicate)
+    return None
 
 
 def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int, ...] | None] | None:
@@ -189,8 +198,10 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             reference = _EXPLICIT_REFERENCE.match(text, match.end()) if clause.endswith(("，", ",")) else None
             if reference:
                 next(clauses)
-                if not _refers_to_state(reference[1], plant):
+                target_stance = _reference_stance(reference[1], plant, cutoff)
+                if target_stance is None or (followup and target_stance != "supported"):
                     continue
+                follows_direct = target_stance
             if dispute and states and (reference or follows_direct):
                 return None
         if _OTHER_SUBJECT.search(_SUPPLY_REASON.sub("", clause)):

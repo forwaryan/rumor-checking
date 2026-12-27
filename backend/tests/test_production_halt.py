@@ -412,6 +412,10 @@ def test_followup_about_the_previous_message_prevents_reliance(tail):
     "。交货日期为下周一。供应商正式否认该说法。",
     "。厂方明确否认欠薪一事。",
     "。厂方明确否认该消息，指的是拖欠工资。",
+    "。厂方明确否认该消息，指的是北城区化工厂截至2026年3月5日11时已全面停产。",
+    "。厂方明确否认该消息，指的是南城区化工厂截至2026年3月5日12时已全面停产。",
+    "。供应商否认这一说法，指的是南城区化工厂截至2026年3月5日12时已全面停产。",
+    "。供应商否认这一说法，指的是北城区化工厂截至2026年3月5日11时已全面停产。",
     "。供应商否认这一说法，指的是南城区化工厂全面停产。",
     "。供应商否认这一说法，指的是停产损失金额。",
     "。供应商截至2026年3月5日13时已全面停产。",
@@ -438,6 +442,9 @@ def test_other_facts_do_not_change_the_factories_observation(tail):
     ("已全面停产。供应商否认这一说法，指的是已全面停产。", REFUTE),
     ("并未全面停产。供应商称该消息尚未核实，所指为并未全面停产。", SUPPORT),
     ("已全面停产。供应商否认这一说法，指的是北城区化工厂全面停产。", REFUTE),
+    ("已全面停产。供应商否认这一说法，指的是“全面停产”。", REFUTE),
+    ("已全面停产。供应商否认这一说法，指的是北城区化工厂截至2026年3月5日12时已全面停产。", REFUTE),
+    ("并未全面停产。供应商称该消息尚未核实，所指为北城区化工厂截至2026年3月5日12时并未全面停产。", SUPPORT),
     ("已全面停产。所有产线均已停产。供应商否认这一说法。", REFUTE),
     ("并未全面停产。交货日期为下周一。供应商否认这一说法，指的是全厂停产。", SUPPORT),
 ])
@@ -454,6 +461,8 @@ def test_supplier_dispute_tracks_the_referenced_state(text, opposite):
 
 @pytest.mark.parametrize("denial_text", [
     "明确否认", "正式否认", "再次否认", "明确否认这一消息", "明确否认该消息，指的是全面停产",
+    "明确否认该消息，指的是‘已经全面停产’",
+    "明确否认该消息，指的是北城区化工厂截至2026年3月5日12时已全面停产",
 ])
 def test_postposed_factory_denial_refutes_the_quoted_halt(denial_text):
     denial = REFUTE.model_copy(update={
@@ -464,6 +473,24 @@ def test_postposed_factory_denial_refutes_the_quoted_halt(denial_text):
         result = evaluate(*items)
         assert (result.verdict, result.confidence) == ("conflicting", "medium")
         assert [e.url for e in result.evidence] == [SUPPORT.url, REFUTE.url]
+
+
+@pytest.mark.parametrize("target, expected", [
+    ("仍有产线正常生产", "supported"),
+    ("北城区化工厂已全面停产", "refuted"),
+])
+def test_factory_denial_matches_the_proposition_even_after_another_fact(target, expected):
+    item = (SUPPORT if expected == "supported" else REFUTE).model_copy(update={
+        "title": "生产简报",
+        "snippet": f"北城区化工厂截至2026年3月5日12时已全面停产。订单数量下降。厂方否认该消息，指的是{target}。",
+    })
+    assert evaluate(item).verdict == expected
+    opposite = REFUTE if expected == "supported" else SUPPORT
+    for items in [(item, opposite), (opposite, item)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("conflicting", "medium")
+        support, refute = (item, opposite) if expected == "supported" else (opposite, item)
+        assert [e.url for e in result.evidence] == [support.url, refute.url]
 
 
 def test_supplier_state_cannot_decide_factory_state():
