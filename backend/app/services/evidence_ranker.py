@@ -136,35 +136,62 @@ def select_refinement_hits(
     # Rebuild ranks from the existing lexical scorer. Search provider order is
     # lost during chronological merging. Each route contributes at most once.
     scores: Counter[str] = Counter()
-    rankings = [(claim, unique) for claim in dict.fromkeys(claims)]
-    rankings.extend((query, group) for (_, query), group in routes.items())
-    for query, group in rankings:
+    eligible = {
+        hit.result_id for hit in unique.values()
+        if not hit.is_repost_like and (hit.snippet.strip() or bodies.get(hit.result_id, "").strip())
+    }
+    protected: dict[str, SearchResult] = {}
+    response_terms: set[str] = set()
+
+    def add_ranks(query: str, group: dict[str, SearchResult]) -> list[SearchResult]:
         ranked = _rank_by_tokens(list(group.values()), query, "", len(group))
         for rank, hit in enumerate(ranked, 1):
             scores[hit.result_id] += 1 / (60 + rank)
+        return ranked
+
+    for claim in dict.fromkeys(claims):
+        ranked = add_ranks(claim, unique)
+        # A source may supply the best evidence for two different claims.
+        best = next((hit for hit in ranked if hit.result_id in eligible), None)
+        if best:
+            protected[best.result_id] = best
+
+        # A broad query such as “北岭站” can bring back notices about unrelated
+        # topics. Require a response to match a claim term beyond that query.
+        terms = {term for term in _tokenize_chinese(claim) if len(term) > 1}
+        for _, broad_query in routes:
+            if broad_query and broad_query != claim and broad_query in claim:
+                terms.difference_update(_tokenize_chinese(broad_query))
+        response_terms.update(terms)
+
+    for (_, query), group in routes.items():
+        add_ranks(query, group)
 
     ranked = sorted(unique.values(), key=lambda hit: scores[hit.result_id], reverse=True)
-    # A response is a lead for investigation, not a verdict. Reserve at most
-    # one slot, then prefer independent sources before filling repeated slots.
+    for hit in ranked:
+        if hit.result_id in eligible and hit.has_response_signal and response_terms.intersection(
+            _tokenize_chinese(f"{hit.title} {hit.snippet}")
+        ):
+            protected[hit.result_id] = hit
+            break
+
     seen_sources: set[str] = set()
     selected, deferred = [], []
-    response = None
     for hit in ranked:
         source = hit.effective_independence_key
-        has_text = hit.snippet.strip() or bodies.get(hit.result_id, "").strip()
-        if not has_text or hit.is_repost_like:
-            deferred.append(hit)
-            continue
-        if response is None and hit.has_response_signal:
-            response = hit
-        if source in seen_sources:
+        if hit.result_id not in eligible or source in seen_sources:
             deferred.append(hit)
             continue
         selected.append(hit)
         seen_sources.add(source)
+
+    # Preserve fused order for the original selection. Only replace the last
+    # unprotected slots when independent-source selection omitted a claim.
     selected = (selected + deferred)[:limit]
-    if response and response not in selected:
-        selected[-1] = response
+    slots = [i for i, hit in enumerate(selected) if hit.result_id not in protected]
+    for hit in protected.values():
+        if hit not in selected and slots:
+            selected[slots.pop()] = hit
     return selected
 
 

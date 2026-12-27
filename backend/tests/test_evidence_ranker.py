@@ -27,6 +27,13 @@ def _hit(result_id: str, title: str, snippet: str, tier: str = "B") -> SearchRes
     )
 
 
+def test_refinement_preserves_single_route_order_even_over_budget():
+    hits = tuple(_hit(str(i), "北岭站", "消息") for i in range(8))
+    notice = _hit("late", "北岭站停运公告", "停运通知", tier="A")
+    bundle = RetrievalBundle(query="q", canonical_results=(*hits, notice))
+    assert select_refinement_hits(bundle, ["北岭站停运"], {}, limit=8) == list(hits)
+
+
 def test_refinement_fuses_distinct_queries_once_per_page_and_keeps_stable_ties():
     first = _hit("a", "北岭站", "站台调整")
     shared = _hit("b", "北岭站", "站台调整")

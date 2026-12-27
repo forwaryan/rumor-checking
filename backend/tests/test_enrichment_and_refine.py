@@ -11,6 +11,7 @@ from backend.app.core.config import get_settings
 from backend.app.models.schemas import AnalyzeRequest, ClaimResult, EvidenceItem, NormalizedEvent
 from backend.app.services.agent_reasoner import LlmAgentReasoner
 from backend.app.services.progress import reset_progress_callback, set_progress_callback
+from backend.app.services.retrieval_deduper import merge_search_results
 from backend.app.services.retrieval_models import RetrievalBundle, SearchResult
 
 
@@ -154,6 +155,109 @@ def test_refinement_keeps_independent_counterevidence_within_eight_hits(monkeypa
     assert revised[0].verdict == "refuted"
     assert [item.url for item in revised[0].evidence] == [notice.url]
     assert revised[0].evidence[0].stance_quote == notice.snippet
+
+
+@pytest.mark.parametrize("two_claims", [False, True], ids=["unrelated-notice", "shared-source"])
+def test_refinement_keeps_eighth_hit_in_prompt(monkeypatch, two_claims):
+    service = "北岭站周日停运"
+    fare = "北岭站票价上涨"
+    claims = [service, fare] if two_claims else [service]
+    hits = [
+        replace(_search_result(f"r{i}", service, "传言待核"),
+                query="北岭站" if i == 1 else service, independence_key=f"source{i}")
+        for i in range(1, 8)
+    ]
+    if two_claims:
+        hits.extend([
+            replace(_search_result("r8", fare, "票价维持原价"), query=fare, independence_key="source1"),
+            replace(_search_result("r9", service, "传言待核"), query=service, independence_key="source9"),
+        ])
+    else:
+        hits.extend([
+            replace(_search_result("r8", "北岭站正常运营", "周日列车照常开行"),
+                    query=service, independence_key="source8"),
+            replace(_search_result("r9", "北岭站售票窗口公告", "调整售票窗口开放时间"),
+                    query="北岭站", independence_key="source1"),
+        ])
+    reasoner = _reasoner()
+    prompts = []
+
+    def complete(*, user_prompt, **kwargs):
+        prompts.append(user_prompt)
+        return "{}"
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    reasoner._refine_after_critic(
+        [_claim(text, "insufficient") for text in claims], downgraded_indices=set(range(len(claims))),
+        retrieval_bundle=_bundle(*hits), fetched_bodies=None,
+    )
+    prompt, = prompts
+    context = _refine_context(prompt)
+    ids = [hit["result_id"] for hit in context["retrieval_hits"]]
+    assert len(ids) == 8
+    assert sorted(ids) == sorted(prompt.citable_result_ids) == [f"r{i}" for i in range(1, 9)]
+    assert any(row["snippet"] == hits[7].snippet for row in context["evidence_summaries"])
+
+
+@pytest.mark.parametrize("claim,query,quote,verdict,title,position", [
+    ("青芜桥周末封路", "青芜桥通行", "周末双向通车", "refuted", "交管回应", 10),
+    ("蓝河站末班车取消", "蓝河站时刻表", "末班车正常发车", "refuted", "行车时刻表", 9),
+    ("方塔园免票", "方塔园票价", "方塔园门票为零元", "supported", "票价表", 11),
+    ("松浦诊所搬迁", "松浦诊所地址", "门诊仍在原址", "refuted", "诊所说明", 8),
+    ("南丘馆延长开放", "南丘馆时间", "开放时间维持原样", "refuted", "南丘馆澄清", 9),
+    ("东桐剧院复演", "东桐剧院演出", "东桐剧院本周复演", "supported", "剧院节目单", 0),
+    ("盐田中心停课", "盐田中心停课", "盐田中心暂停授课", "supported", "中心通知", 1),
+    ("北桦展厅关闭", "北桦展厅安排", "展厅照常接待", "refuted", "展厅公告", 8),
+], ids=["bridge", "train", "park", "body", "reserve", "early", "single", "empty"])
+@pytest.mark.parametrize("baseline", [True, False], ids=["first-eight", "fusion"])
+def test_refinement_holdout(monkeypatch, baseline, claim, query, quote, verdict, title, position):
+    # The original cutoff is the only difference between the paired runs.
+    if baseline:
+        monkeypatch.setattr(
+            "backend.app.services.evidence_ranker.select_refinement_hits",
+            lambda bundle, claims, bodies, limit: bundle.canonical_results[:limit],
+        )
+    raw = [
+        replace(_search_result(f"a{i:02d}", claim + "消息", "" if title == "展厅公告" else f"读者询问第{i}期"),
+                query=claim, independence_key=str(i) if title == "南丘馆澄清" else "discussion")
+        for i in range(6 if claim == query else 12)
+    ]
+    bodies = {"gold": quote} if title == "诊所说明" else {}
+    gold = replace(_search_result("gold", title, "" if bodies else quote), query=query, independence_key="issuer")
+    raw.insert(position, gold)
+    raw = [replace(hit, published_at=f"2026-04-{i:02d}") for i, hit in enumerate(raw, 1)]
+    if title == "交管回应":
+        raw.extend(replace(raw[0], result_id=f"copy{i}", url=f"{raw[0].url}?utm_source={i}") for i in range(4))
+        raw.append(replace(raw[0], result_id="mirror", query=query, relation_type="repost",
+                           url="https://example.com/mirror", independence_key="mirror"))
+    bundle = RetrievalBundle(query=claim, raw_results=tuple(raw), canonical_results=merge_search_results(raw))
+    reasoner = _reasoner()
+    prompts = []
+
+    def complete(*, user_prompt, **kwargs):
+        prompts.append(user_prompt)
+        context = _refine_context(user_prompt)
+        excerpts = context["evidence_summaries"] + context["fetched_full_text"]
+        if not any(row["result_id"] == "gold" and quote in row.get("snippet", row.get("full_text", ""))
+                   for row in excerpts):
+            return "{}"
+        return json.dumps({"refined_claims": [{
+            "index": 0, "verdict": verdict, "confidence": "high",
+            "evidence": [{"result_id": "gold", "quote": quote,
+                          "stance": "supports" if verdict == "supported" else "refutes"}],
+        }]})
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    result, = reasoner._refine_after_critic(
+        [_claim(claim, "insufficient")], downgraded_indices={0}, retrieval_bundle=bundle, fetched_bodies=bodies,
+    )
+    prompt, = prompts
+    assert len(_refine_context(prompt)["retrieval_hits"]) == min(8, len(bundle.canonical_results))
+    visible = not baseline or position < 8
+    assert ("gold" in prompt.citable_result_ids) == visible
+    assert result.verdict == (verdict if visible else "insufficient")
+    if visible:
+        assert result.evidence[0].stance_quote == quote
 
 
 def test_refine_rejects_verdict_without_evidence(monkeypatch):
