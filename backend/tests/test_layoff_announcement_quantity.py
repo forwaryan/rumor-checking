@@ -5,7 +5,7 @@ import pytest
 
 from backend.app.models.schemas import AnalyzeRequest, ClaimItem, EvidenceItem, NormalizedEvent, ReportProvenance
 from backend.app.services.report_builder import ReportBuilder
-from backend.app.services.verdict_engine import VerdictEngine
+from backend.app.services.verdict_engine import VerdictEngine, _measurements
 from backend.eval_regression_tests.conftest import load_eval_fixture
 
 V03 = next(case for case in load_eval_fixture('verdict_cases.json') if case['case_id'] == 'V03')
@@ -136,6 +136,32 @@ def test_body_qualifies_same_percentage_repeated_in_headline(snippet, verdict):
     assert evaluate(CLAIM, [item]).claim_results[0].verdict == verdict
 
 
+@pytest.mark.parametrize('company, percentage', [('晨星生物', 40), ('远航科技', 27)])
+@pytest.mark.parametrize('suffix, verdict, confidence, probability, basis, score', [
+    ('，公司已辟谣', 'refuted', 'high', 10, 'evidence', 40.4),
+    ('，公司否认该说法', 'refuted', 'high', 10, 'evidence', 40.4),
+    ('，公司称该消息不实', 'refuted', 'high', 10, 'evidence', 40.4),
+    ('，更正为20%裁员比例', 'refuted', 'high', 10, 'evidence', 40.4),
+    ('的消息未获核实', 'insufficient', 'low', 50, 'prior', 30.0),
+    ('的消息仍在核实', 'insufficient', 'low', 50, 'prior', 30.0),
+    ('，消息未获核实', 'insufficient', 'low', 50, 'prior', 30.0),
+    ('，消息仍在核实', 'insufficient', 'low', 50, 'prior', 30.0),
+])
+def test_announcement_preserves_sentence_polarity(company, percentage, suffix, verdict, confidence,
+                                                  probability, basis, score):
+    claim = f'{company}已经宣布裁员{percentage}%。'
+    item = OFFICIAL.model_copy(update={
+        'title': f'{company}关于网络传言的声明', 'source_name': company,
+        'snippet': f'{company}宣布裁员{percentage}%{suffix}',
+    })
+    report = evaluate(claim, [item])
+    result = report.claim_results[0]
+    assert (result.verdict, result.confidence) == (verdict, confidence)
+    assert (result.truth_probability, result.probability_basis) == (probability, basis)
+    assert report.overall_credibility_score == score
+    assert report.sources == [item]
+
+
 @pytest.mark.parametrize('company, percentage', [('晨星生物', 40), ('星桥科技', 35)])
 @pytest.mark.parametrize('template, verdict, confidence, probability, label', [
     ('{name}宣布裁员{pct}%系谣言', 'refuted', 'high', 10, 'low_credibility'),
@@ -166,13 +192,19 @@ def test_announcement_qualifiers_survive_quantity_alignment(company, percentage,
     assert report.sources == [item]
 
 
-@pytest.mark.parametrize('snippet', [
-    '晨星生物宣布裁员40%系谣言', '晨星生物否认已宣布裁员40%',
+@pytest.mark.parametrize('company, percentage', [('晨星生物', 40), ('远航科技', 27)])
+@pytest.mark.parametrize('template', [
+    '{name}宣布裁员{pct}%系谣言', '{name}否认已宣布裁员{pct}%', '{name}宣布裁员{pct}%，公司已辟谣',
 ])
-def test_debunking_and_affirmation_keep_both_sources(snippet):
-    denial = OFFICIAL.model_copy(update={'snippet': snippet})
-    positive = MEDIA.model_copy(update={'snippet': CLAIM})
-    report = evaluate(CLAIM, [positive, denial])
+@pytest.mark.parametrize('reverse', [True, False])
+def test_debunking_and_affirmation_keep_both_sources(company, percentage, template, reverse):
+    claim = f'{company}已经宣布裁员{percentage}%。'
+    denial = OFFICIAL.model_copy(update={
+        'title': f'{company}关于网络传言的声明', 'source_name': company,
+        'snippet': template.format(name=company, pct=percentage),
+    })
+    positive = MEDIA.model_copy(update={'title': f'{company}回应裁员传闻', 'snippet': claim})
+    report = evaluate(claim, [positive, denial] if reverse else [denial, positive])
     result = report.claim_results[0]
     assert (result.verdict, result.confidence, result.truth_probability) == ('conflicting', 'medium', 50)
     assert result.probability_basis == 'evidence'
@@ -192,6 +224,17 @@ def test_debunking_and_affirmation_keep_both_sources(snippet):
     ('晨星生物宣布裁员40%，并未实际裁员40%。', 'supported', 'refuted'),
     ('晨星生物宣布裁员40%，但尚未执行。', 'supported', 'refuted'),
     ('晨星生物宣布裁员40%，实际裁员20%。', 'supported', 'refuted'),
+    ('晨星生物宣布裁员40%，但实际裁员20%。', 'supported', 'refuted'),
+    ('晨星生物宣布裁员40%，但实际裁员40%。', 'supported', 'supported'),
+    ('晨星生物宣布裁员40%，但并未实际裁员40%。', 'supported', 'refuted'),
+    ('晨星生物宣布裁员40%，但尚未执行40%裁员计划。', 'supported', 'refuted'),
+    ('晨星生物宣布裁员40%，公司已辟谣，但实际裁员20%。', 'refuted', 'refuted'),
+    ('晨星生物宣布裁员40%的消息未获核实，但实际裁员20%。', 'insufficient', 'refuted'),
+    ('晨星生物宣布裁员40%，但实际裁员20%的消息未获核实。', 'supported', 'insufficient'),
+    ('晨星生物宣布裁员40%，但晨光生物实际裁员20%。', 'supported', 'insufficient'),
+    ('晨星生物宣布裁员40%，更正为20%裁员比例。', 'refuted', 'insufficient'),
+    ('晨星生物宣布裁员20%，更正为40%裁员比例。', 'supported', 'insufficient'),
+    ('晨星生物宣布裁员40%，更正为20%工资比例。', 'supported', 'insufficient'),
     ('晨星生物未发布任何40%裁员计划，实际裁员40%。', 'refuted', 'supported'),
     ('晨星生物否认已宣布裁员40%，实际裁员40%。', 'refuted', 'supported'),
     ('晨星生物宣布裁员40%系谣言。', 'refuted', 'insufficient'),
@@ -204,6 +247,12 @@ def test_announcement_and_execution_are_distinct(snippet, announcement, executio
         result = evaluate(claim, [item]).claim_results[0]
         assert result.verdict == verdict
         assert result.truth_probability == {'supported': 90, 'refuted': 10, 'insufficient': 50}[verdict]
+
+
+def test_implicit_execution_denial_does_not_add_a_second_quantity():
+    # Other comparisons pair each numeric token with its parsed measurement.
+    measurements = _measurements('晨星生物宣布裁员40%，但尚未执行。')
+    assert [(m.attribute, m.value, m.unit) for m in measurements] == [('layoffs', 40, '%')]
 
 
 def test_announcement_and_denial_keep_both_sources():
