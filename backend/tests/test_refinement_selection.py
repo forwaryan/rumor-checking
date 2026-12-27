@@ -40,17 +40,18 @@ _HOLDOUT = [
 ]
 
 
-def _run(monkeypatch, claims, bundle, bodies, attempts):
+def _run(monkeypatch, claims, bundle, bodies, attempts, *, layered=True, expected_by_claim=None, expected_window=None):
     prompts = []
     reasoner = _reasoner()
+    reasoner.settings = replace(reasoner.settings, agent_layered_context_enabled=layered)
 
     def complete(*, user_prompt, **kwargs):
         prompts.append(user_prompt)
         return json.dumps({"refined_claims": [{
-            "index": 0, "verdict": "refuted", "confidence": "high",
+            "index": index, "verdict": "refuted", "confidence": "high",
             "evidence": [{"result_id": hit.result_id, "stance": "refutes",
                           "quote": hit.snippet or bodies.get(hit.result_id, "")} for hit in attempts],
-        }]})
+        } for index in range(len(claims))]})
 
     monkeypatch.setattr(reasoner, "_request_completion", complete)
     results = reasoner._refine_after_critic(
@@ -58,10 +59,23 @@ def _run(monkeypatch, claims, bundle, bodies, attempts):
         retrieval_bundle=bundle, fetched_bodies=bodies,
     )
     prompt, = prompts
-    ids = [row["result_id"] for row in _refine_context(prompt)["retrieval_hits"]]
+    context = _refine_context(prompt)
+    ids = [row["result_id"] for row in context["retrieval_hits"]]
     assert len(ids) == 8
-    bound = {item.url.rsplit("/", 1)[-1] for item in results[0].evidence}
+    assert tuple(ids) == prompt.visible_result_ids
+    if expected_window is not None:
+        assert ids == expected_window
+    for result_id in prompt.citable_result_ids:
+        excerpts = tuple(
+            row[key] for layer, key in (("evidence_summaries", "snippet"), ("fetched_full_text", "full_text"))
+            for row in context[layer] if row["result_id"] == result_id
+        )
+        assert excerpts == prompt.retained_excerpts[result_id]
+    bindings = [{item.url.rsplit("/", 1)[-1] for item in result.evidence} for result in results]
+    bound = set().union(*bindings)
     assert bound == {hit.result_id for hit in attempts} & set(prompt.citable_result_ids)
+    if expected_by_claim is not None:
+        assert bindings == expected_by_claim
     return tuple(prompt.citable_result_ids), bound
 
 
@@ -97,7 +111,7 @@ def report_selection():
         with pytest.MonkeyPatch.context() as patch:
             if mode == "first-eight":
                 patch.setattr(evidence_ranker, "select_refinement_hits",
-                              lambda bundle, claims, bodies, limit: bundle.canonical_results[:limit])
+                              lambda bundle, claims, bodies, limit, **kwargs: bundle.canonical_results[:limit])
             for group, cases in (("crossed", list(_crossed())), ("holdout", _HOLDOUT)):
                 for index, (ids, bound, targets, unrelated) in enumerate(_compare(patch, group, cases), 1):
                     print(mode, group, index, "targets", sorted(targets), "visible", sorted(targets & bound),
@@ -136,12 +150,48 @@ def test_refinement_selection_fills_only_empty_slots(monkeypatch, claim, text, b
     assert len(ids) == (8 if expected else 7)
 
 
-def test_refinement_selection_preserves_tight_budget_excerpts(monkeypatch):
+@pytest.mark.parametrize("layered", [True, False], ids=["layered", "flat"])
+@pytest.mark.parametrize("case", ["hidden", "visible", "split", "other-claim"])
+def test_refinement_selection_requires_displayed_match(monkeypatch, layered, case):
+    claim = "澄湾公司裁员"
+    claims = [claim]
+    hits = [replace(_search_result(f"r{i}", claim, "消息待核"), query=claim) for i in range(1, 8)]
+    hits.append(_search_result("r8", "目录", ""))
+    summary = "停车场改造"
+    match = "澄湾公司否认裁员。"
+    body = "澄湾公司停车场改造传言不实。" * 100 + "停车场改造传言不实。" * 100 + match
+    if case == "visible":
+        body = match + body
+    elif case == "split":
+        summary = "澄湾公司"
+        body = "否认裁员。" * 500 + "停车场改造。" * 300 + match
+    elif case == "other-claim":
+        claims.append("青桥学校停课")
+        summary = "青桥学校正常上课"
+    late = replace(_search_result("r9", "澄湾公司公告", summary), query="澄湾公司")
+    bundle = _bundle(*hits, late)
+    bodies = {"r9": body}
+    assert evidence_ranker.select_refinement_hits(bundle, claims, bodies, limit=8)[-1] == late
+    attempt = replace(late, snippet=match) if case == "visible" else late
+    window = [hit.result_id for hit in hits[:7]] + ["r9" if case == "visible" else "r8"]
+    ids, bound = _run(monkeypatch, claims, bundle, bodies, [attempt], layered=layered, expected_window=window)
+    assert ids[:7] == tuple(hit.result_id for hit in hits[:7])
+    if case == "visible":
+        assert ids[-1] == "r9"
+        assert bound == {"r9"}
+    else:
+        assert len(ids) == 7
+        assert not bound
+
+
+@pytest.mark.parametrize("layered", [True, False], ids=["layered", "flat"])
+def test_refinement_selection_preserves_tight_budget_excerpts(monkeypatch, layered):
     claim = "青桥学校停课"
     hits = [replace(_search_result(f"r{i}", claim, "核查材料"), query=claim) for i in range(1, 8)]
     hits.append(_search_result("r8", "目录", ""))
     bundle = _bundle(*hits)
     reasoner = _reasoner()
+    reasoner.settings = replace(reasoner.settings, agent_layered_context_enabled=layered)
     prompts = []
 
     def complete(*, user_prompt, **kwargs):
@@ -166,7 +216,8 @@ def test_refinement_selection_preserves_tight_budget_excerpts(monkeypatch):
     assert not prompts
 
 
-def test_refinement_selection_prefers_verified_page_and_covers_each_claim(monkeypatch):
+@pytest.mark.parametrize("layered", [True, False], ids=["layered", "flat"])
+def test_refinement_selection_prefers_verified_page_and_covers_each_claim(monkeypatch, layered):
     claims = ["海岸学校停课", "白沙医院停业"]
     hits = [replace(_search_result(f"r{i}", claims[0], "待核"), query=claims[0]) for i in range(1, 7)]
     hits.extend([_search_result("r7", "目录", ""), _search_result("r8", "列表", "")])
@@ -177,6 +228,9 @@ def test_refinement_selection_prefers_verified_page_and_covers_each_claim(monkey
     raw = tuple(replace(hit, published_at=f"2026-07-{i:02d}")
                 for i, hit in enumerate((*hits, first, confirmed, second, twin), 1))
     bundle = replace(_bundle(*raw), raw_results=raw, canonical_results=merge_search_results(raw))
-    ids, bound = _run(monkeypatch, claims, bundle, {}, [first, confirmed, second])
+    ids, bound = _run(
+        monkeypatch, claims, bundle, {}, [first, confirmed, second],
+        layered=layered, expected_by_claim=[{"r10"}, {"r11"}],
+    )
     assert ids[:6] == tuple(hit.result_id for hit in hits[:6])
     assert bound == {"r10", "r11"}

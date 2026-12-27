@@ -1953,11 +1953,14 @@ class LlmAgentReasoner:
         if not downgraded:
             return claim_results
 
-        from backend.app.services.evidence_ranker import select_refinement_hits
+        from backend.app.services.evidence_ranker import matches_refinement_claim, select_refinement_hits
 
         claims = [cr.claim for _, cr in downgraded]
         original = retrieval_bundle.canonical_results[:8]
-        hits = select_refinement_hits(retrieval_bundle, claims, fetched_bodies or {}, limit=8)
+        selected_for: dict[str, str] = {}
+        hits = select_refinement_hits(
+            retrieval_bundle, claims, fetched_bodies or {}, limit=8, selected_for=selected_for,
+        )
 
         model = self._fast_model() if len(downgraded) == 1 else self._reasoning_model()
         output_reserve = (
@@ -1990,9 +1993,20 @@ class LlmAgentReasoner:
                 # when it only replaces an empty index entry. Check the packed
                 # text before sending the single refinement request.
                 original_candidates, baseline = pack(original)
-                if any(user_prompt.retained_excerpts.get(key) != text
-                       for key, text in baseline.retained_excerpts.items()):
+                preserves_original = all(
+                    user_prompt.retained_excerpts.get(key) == text
+                    for key, text in baseline.retained_excerpts.items()
+                )
+                # The matching sentence may have been cut from the full body.
+                # Validate each addition against its own claim and displayed excerpts.
+                visible_matches = all(
+                    key in user_prompt.citable_result_ids
+                    and matches_refinement_claim(claim, user_prompt.retained_excerpts[key])
+                    for key, claim in selected_for.items()
+                )
+                if not preserves_original or not visible_matches:
                     candidates, user_prompt = original_candidates, baseline
+                    selected_for.clear()
         except ContextBudgetExceeded:
             observe(EvidenceTrace.blocked_pack)
             emit_log(
@@ -2034,8 +2048,13 @@ class LlmAgentReasoner:
             confidence = self._normalize_confidence(item.get("confidence"))
             evidence_ids = self._normalize_string_list(item.get("evidence_result_ids"))
             evidence_entries = item.get("evidence") if isinstance(item.get("evidence"), list) else None
+            claim = claim_results[idx].claim
+            claim_map = {
+                key: hit for key, hit in result_map.items()
+                if key not in selected_for or matches_refinement_claim(claim, user_prompt.retained_excerpts[key])
+            }
             selected_evidence = self._evidence_from_entries(
-                result_map=result_map, evidence_entries=evidence_entries,
+                result_map=claim_map, evidence_entries=evidence_entries,
                 evidence_ids=evidence_ids, verdict=verdict, prompt=user_prompt,
             )
             if verdict != "insufficient" and not selected_evidence:

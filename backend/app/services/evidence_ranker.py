@@ -106,10 +106,24 @@ def _rank_by_tokens(
     return [r for _, r in scored[:limit]]
 
 
+def matches_refinement_claim(claim: str, excerpts: Sequence[str]) -> bool:
+    """Require the subject and action in one clause of one independent excerpt."""
+    anchors = extract_subject_anchors(claim)
+    action = _attribute_action(claim)
+    if len(anchors) != 1 or action is None:
+        return False
+    return any(
+        action.search(part) and extract_subject_anchors(part) == anchors
+        for excerpt in excerpts
+        for part in re.split(r"[，,。！？；;\n]", excerpt)
+    )
+
+
 def select_refinement_hits(
     bundle: RetrievalBundle, claims: Sequence[str], bodies: dict[str, str], limit: int,
+    *, selected_for: dict[str, str] | None = None,
 ) -> list[SearchResult]:
-    """Fill navigation-only slots with corroborated query hits or claim-specific text."""
+    """Fill empty slots and optionally record which claim justified each addition."""
     hits = bundle.canonical_results
     selected = list(hits[:max(limit, 0)])
     if len(hits) <= limit or limit <= 0 or len({hit.result_id for hit in hits}) != len(hits):
@@ -158,19 +172,17 @@ def select_refinement_hits(
     pool = [hit for hit in hits[limit:] if hit.result_id not in ids and not hit.is_repost_like]
     pool.sort(key=lambda hit: shared.get(hit.result_id, 0), reverse=True)
     for claim in dict.fromkeys(claims):
-        anchors = extract_subject_anchors(claim)
-        action = _attribute_action(claim)
-        if len(anchors) != 1 or action is None or not slots:
-            continue
+        if not slots:
+            break
         for hit in pool:
             if hit.result_id in ids:
                 continue
-            text = f"{hit.snippet}\n{bodies.get(hit.result_id, '')}"
-            clauses = re.split(r"[，,。！？；;\n]", text)
-            if not any(action.search(part) and extract_subject_anchors(part) == anchors for part in clauses):
+            if not matches_refinement_claim(claim, (hit.snippet, bodies.get(hit.result_id, ""))):
                 continue
             selected[slots.pop()] = hit
             ids.add(hit.result_id)
+            if selected_for is not None:
+                selected_for[hit.result_id] = claim
             break
     return selected
 

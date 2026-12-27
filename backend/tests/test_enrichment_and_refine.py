@@ -250,7 +250,7 @@ def test_refinement_holdout(monkeypatch, baseline, claim, query, quote, verdict,
     if baseline:
         monkeypatch.setattr(
             "backend.app.services.evidence_ranker.select_refinement_hits",
-            lambda bundle, claims, bodies, limit: bundle.canonical_results[:limit],
+            lambda bundle, claims, bodies, limit, **kwargs: bundle.canonical_results[:limit],
         )
     raw = [
         replace(_search_result(f"a{i:02d}", claim + "消息", "" if title == "展厅公告" else f"读者询问第{i}期"),
