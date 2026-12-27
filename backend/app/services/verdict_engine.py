@@ -505,12 +505,13 @@ def _aligned_injury_totals(
                 continue
             # A cutoff preceding a different accident cannot date this count.
             prefix = sentence[:count.start()]
-            if "事故" in prefix.replace(expected.context, ""):
+            local_prefix = _MEASUREMENT_TIME.split(prefix)[-1]
+            if "事故" in local_prefix.replace(expected.context, ""):
                 continue
             end = len(sentence)
             if index + 1 < len(counts):
                 between = sentence[count.end():counts[index + 1].start()]
-                separator = max(between.rfind("，"), between.rfind(","))
+                separator = max(between.rfind(mark) for mark in "，,；;")
                 if separator < 0:
                     continue
                 end = count.end() + separator
@@ -1169,8 +1170,10 @@ class VerdictEngine:
         self, claim_text: str, expected: _Measurement, evidence_pool: list[EvidenceItem],
     ) -> tuple[str, str, str, list[EvidenceItem]]:
         count = _MEASUREMENT.search(claim_text)
-        population = _injury_population(claim_text[count.end():])
-        if population is None or expected.bounded or expected.denied:
+        tail = claim_text[count.end():]
+        negative_claim = expected.denied or bool(_INJURY_DENIAL.search(tail))
+        population = _injury_population(tail)
+        if population is None or expected.bounded:
             return "insufficient", "low", "声明中的伤者统计范围或人数尚不明确。", []
 
         supporting = []
@@ -1178,21 +1181,29 @@ class VerdictEngine:
         differing = []
         denials = []
         corrections = []
-        for item in evidence_pool:
+        # Both replay and direct evidence must select the same aligned sources.
+        ranked = sorted(evidence_pool, key=lambda item: (TIER_PRIORITY.get(item.source_tier, 99), item.url))
+        for item in ranked:
             totals = _aligned_injury_totals(expected, item.snippet, population)
             if not totals:
                 continue
-            # An explicit replacement takes priority over a quoted old value.
-            replacements = [entry for entry in totals if entry[0].corrected and not entry[2]]
+            # A replacement can supersede the old count only if it is comparable.
+            replacements = [(m, scope, denied) for m, scope, denied in totals
+                            if m.corrected and not denied and (scope or m.value == expected.value)]
             if replacements:
                 totals = replacements
+            # Denying the claim and reporting a different number agree in direction.
+            # An unqualified replacement must not erase the explicit denial.
+            if any(denied and m.value == expected.value for m, _, denied in totals):
+                if not any(not denied and m.value == expected.value for m, _, denied in totals):
+                    denials.append(item)
+                continue
             if len({(m.value, scope, denied) for m, scope, denied in totals}) != 1:
                 continue
             actual, scope, denied = totals[0]
             if denied:
-                if actual.value == expected.value:
-                    denials.append(item)
-            elif actual.value == expected.value:
+                continue
+            if actual.value == expected.value:
                 supporting.append(item)
                 if scope:
                     comparable.append(item)
@@ -1201,8 +1212,11 @@ class VerdictEngine:
                 if actual.corrected and item.source_tier in HIGH_TRUST_SOURCE_TIERS:
                     corrections.append(item)
 
+        # Evaluate the count first, then apply the claim's polarity to decisive results.
+        confirmed = "refuted" if negative_claim else "supported"
+        rejected = "supported" if negative_claim else "refuted"
         if corrections:
-            return ("refuted", self._confidence_from_high_trust_hits(corrections),
+            return (rejected, self._confidence_from_high_trust_hits(corrections),
                     "高可信来源明确更正了同一时点、同一统计范围的受伤总人数。", corrections[:2])
         if comparable and differing:
             return ("conflicting", "medium", "同一事故、同一时点和统计范围的受伤总人数存在差异。",
@@ -1212,9 +1226,9 @@ class VerdictEngine:
         if high_support and high_denials:
             return "conflicting", "medium", "高可信来源对该受伤总人数有明确分歧。", [high_denials[0], high_support[0]]
         if high_denials:
-            return "refuted", self._confidence_from_high_trust_hits(high_denials), "高可信来源明确否认该受伤总人数。", high_denials[:2]
+            return rejected, self._confidence_from_high_trust_hits(high_denials), "高可信来源明确否认该受伤总人数。", high_denials[:2]
         if high_support:
-            return "supported", self._confidence_from_high_trust_hits(high_support), "高可信来源确认该时点的受伤总人数。", high_support[:2]
+            return confirmed, self._confidence_from_high_trust_hits(high_support), "高可信来源确认该时点的受伤总人数。", high_support[:2]
         return "insufficient", "low", "缺少足以确认该时点和统计范围内受伤总人数的材料。", (supporting + denials + differing)[:2]
 
     def _detect_quantitative_conflict(

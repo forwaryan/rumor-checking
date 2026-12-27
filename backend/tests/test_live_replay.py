@@ -406,6 +406,53 @@ def test_injury_total_denial_in_next_sentence(injury_totals):
     assert_injury_verdict(injury_totals, [denial], "refuted", "high", [denial])
 
 
+@pytest.mark.parametrize("suffix", ["的说法不实", "的消息不实", "，包括全部轻微伤人员的说法不实"])
+def test_injury_denial_claim_preserves_polarity(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    claim = injury_totals.raw_input + suffix
+    denial = dict(second, snippet=first["snippet"].split("，包括")[0] + suffix + "。")
+    assert_injury_verdict(injury_totals, [first], "refuted", "high", [first], claim=claim)
+    assert_injury_verdict(injury_totals, [denial], "supported", "high", [denial], claim=claim)
+    assert_injury_verdict(injury_totals, [first, denial], "conflicting", "medium", [first, denial], claim=claim)
+    correction = dict(second, snippet=second["snippet"].replace("为3人", "更正为3人"))
+    assert_injury_verdict(injury_totals, [first, correction], "supported", "high", [correction], claim=claim)
+
+
+@pytest.mark.parametrize(("body", "append_total"), [
+    ("并非5人，包含轻微伤。", True),
+    ("为5人的说法不实。", True),
+    ("为5人的说法不实，实际受伤总人数为3人。", False),
+])
+def test_injury_denial_survives_another_count_in_same_source(injury_totals, body, append_total):
+    first, second = injury_totals.retrieval_results
+    text = first["snippet"].split("为5人")[0] + body
+    if append_total:
+        text += second["snippet"]
+    denial = dict(second, snippet=text)
+    assert_injury_verdict(injury_totals, [denial], "refuted", "high", [denial])
+    assert_injury_verdict(injury_totals, [first, denial], "conflicting", "medium", [first, denial])
+
+
+@pytest.mark.parametrize("separator", ["；", ";"])
+def test_injury_scope_before_semicolon_survives_subtotal(injury_totals, separator):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=first["snippet"].rstrip("。") + separator + "其中重伤2人。")
+    assert_injury_verdict(injury_totals, [changed, second], "conflicting", "medium", [changed, second])
+
+
+def test_injury_cutoff_after_another_incident_binds_to_current_total(injury_totals):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet="白港事故已结案，" + first["snippet"])
+    assert_injury_verdict(injury_totals, [changed], "supported", "high", [changed])
+    assert_injury_verdict(injury_totals, [changed, second], "conflicting", "medium", [changed, second])
+
+
+def test_injury_conflict_prefers_stronger_aligned_source_in_both_orders(injury_totals):
+    first, second = injury_totals.retrieval_results
+    weak = dict(second, source_tier="C", result_id="weak", url="https://weak.example/notice")
+    assert_injury_verdict(injury_totals, [first, weak, second], "conflicting", "medium", [first, second])
+
+
 def test_context_challenges_cover_all_labels_and_nonempty_uncertainty():
     snapshots = iter_snapshots(CONTEXT_CHALLENGE_DIR)
     assert len(snapshots) == 8
