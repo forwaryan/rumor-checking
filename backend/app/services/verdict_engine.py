@@ -15,11 +15,10 @@ from backend.app.models.schemas import (
     NormalizedEvent,
 )
 from backend.app.services.claim_correction import annotate_claim_corrections
-from backend.app.services.claim_extractor import TIME_PATTERN
+from backend.app.services.claim_extractor import COMPATIBILITY_HINTS
 from backend.app.services.entity_anchor import (
     ENTITY_PATTERN,
     ENTITY_SUFFIXES,
-    TEMPORAL_ADVERBS,
     candidate_matches_subject_anchors,
     extract_subject_anchors,
     text_contains_subject_mismatch,
@@ -458,26 +457,15 @@ _EVENT_ACTOR = re.compile(
     rf"[\u4e00-\u9fffA-Za-z0-9]{{1,24}}?(?:{'|'.join(ENTITY_SUFFIXES)}|[中小]学|[初高]中|幼儿园|教授|老师|校长|医生|院长)"
     r"|(?:邻校|外校|他校|其他学校|另一所学校|个人|学生|老师|教授|医生|记者)"
 )
-_REPORT_LEAD = re.compile(r"^(?:据?(?:记者|媒体)?报道|据悉|消息显示|据称|据)\s*")
-_REPORTER = re.compile(r"^(?:(?:发布)?(?:公告|通报|报道)|称|表示|指出|透露)(?:称)?[：:]?\s*|^[：:]\s*")
-_CO_ACTOR = re.compile(r"^(?:和|与|及|以及|、|同)\s*")
+_REPORTER = re.compile(r"(?:(?:发布)?(?:公告|通报|报道)|称|表示|指出|透露)(?:称)?[：:]?\s*|[：:]\s*")
+_CO_ACTOR = re.compile(r"(?:和|与|及|以及|、|同)\s*")
 _CONDITIONAL = re.compile(r"若|如果|假如|倘若|一旦|假设|要是|如.+(?:将|会|则)|只有.+才")
 # A backward reference can have an attribution or a verification lead. A
 # clause naming a new event (e.g. ...的消息) has its own scope.
 _VERIFICATION = r"经[^，,。]{0,6}?(?:核实|核查)"
 _FOLLOWUP_DENIAL = re.compile(
-    rf"^(?:但|而|不过)?(?:{_VERIFICATION})?"
-    r"(?:(?:官方|校方|院方|学校)?(?:随后|已|明确)*(?:回应|表示|澄清|证实|指出)?称?)?"
-    r"(?:后者|相关|有关|该|上述|此)?(?:消息|传闻|传言|说法|报道)?"
-    r"(?:(?:已经?|被)?(?:核实|证实))?(?:不实|不属实|系谣言|否认|辟谣|这是不实消息)"
-    r"(?:了?(?:这条|该|上述|这一)?(?:消息|传闻|说法|报道|这件事))?$"
-)
-# An unnamed continuation can start with an adverb or a negation. An
-# unexplained noun phrase before the action can instead be another actor.
-_ACTION_LEAD = re.compile(
-    rf"(?:{'|'.join(dict.fromkeys(TEMPORAL_ADVERBS + TIME_SENSITIVE_CLAIM_MARKERS))}|"
-    r"并未|没有|否认|辟谣|未|不|已|仍|还|也|又|将|再|而是|但|随后|同时|该校|本校|校方|院方|学校|决定|再次|于|表示|声明)*"
-    r"(?:[在因][^，,。]{1,8}|(?:周|星期)[一二三四五六日天]|[^，,。]{1,6}[前后])?"
+    r"(?:不实|不属实|系谣言|否认|辟谣|这是不实消息)$"
+    r"|(?:否认|辟谣)了?(?:这条|该|上述|这一)?(?:消息|传闻|传言|说法|报道|这件事)$"
 )
 _DISTRIBUTION = re.compile(r"和|与|及|、")
 # A named company or college can satisfy a generic object only under the
@@ -1050,14 +1038,20 @@ class VerdictEngine:
         return ordered
 
     @staticmethod
-    def _event_actors(clause: str, action: str) -> tuple[list[str], str]:
+    def _event_actors(clause: str, subject: str, action: str) -> tuple[list[str], str]:
         # An institution following a predicate is an object. A reporting
         # verb, in contrast, can introduce the subject of the reported event.
-        text = _REPORT_LEAD.sub("", clause.lower().translate(str.maketrans('', '', '“”"')))
-        if text.startswith(action):
-            return [], text
+        text = clause.lower().translate(str.maketrans('', '', '“”"'))
+        # A reporting lead may include punctuation or an attribution. Use the
+        # literal subject as the boundary, independent of the lead's wording.
         first = _EVENT_ACTOR.match(text)
-        if not first:
+        lead, found, _ = text.partition(subject)
+        if found and action not in lead and (not first or first.end() >= len(lead) + len(subject)):
+            text = text[len(lead):]
+            first = _EVENT_ACTOR.match(text)
+        if not first or (first.group() != subject and action in first.group()):
+            return [], text
+        if first.group() != subject and (first.group().startswith("该") or _CO_ACTOR.search(first.group())):
             return [], text
         rest = text[first.end():].lstrip()
         report = _REPORTER.match(rest)
@@ -1077,23 +1071,29 @@ class VerdictEngine:
         adjacent = False
         clauses = []
         pending = []
+        conditional = False
         for clause in re.split(r"[，,]", sentence):
             same_subject = active and adjacent
             adjacent = False
-            names, predicate = self._event_actors(clause.strip(), action)
-            if pending and predicate.startswith(("都", "均", "皆", "共同", "分别")):
+            names, predicate = self._event_actors(clause.strip(), subject, action)
+            if pending and (not predicate or predicate.startswith(("都", "均", "皆", "共同", "分别"))):
                 names = pending + names
             pending = names if not predicate else []
             if names:
                 active = any(subject in extract_subject_anchors(name) for name in names)
-            if _CONDITIONAL.search(predicate):
-                # A conditional is not an assertion. A named actor still sets
-                # the scope for subsequent clauses with an omitted subject.
+            # A comma can separate a condition from its consequence. A complete
+            # conditional in one clause leaves the next assertion independent.
+            if _CONDITIONAL.search(clause):
+                conditional = not re.search(r"将|会|则|就|才", clause)
                 continue
-            if not names and action in predicate:
-                lead = predicate.partition(action)[0].removeprefix(event[2:])
-                if lead and not _ACTION_LEAD.fullmatch(TIME_PATTERN.sub("", lead)):
-                    active = False
+            if conditional:
+                conditional = False
+                # An independently dated denial can qualify the conditional.
+                if not (
+                    predicate.startswith(TIME_SENSITIVE_CLAIM_MARKERS)
+                    and self._contains_evidence_refutation(predicate)
+                ):
+                    continue
             if not active or not predicate:
                 continue
             if same_subject and re.fullmatch(_VERIFICATION, predicate):
@@ -1108,12 +1108,41 @@ class VerdictEngine:
                     predicate = parts[index]
                     if event[2:] and predicate == event[2:] and parts[0].startswith(action):
                         predicate = action + predicate
-            # Attach a denial with no independent event only to its immediate
-            # antecedent. An explicit change of subject breaks that link.
-            if same_subject and clauses and (
-                _FOLLOWUP_DENIAL.fullmatch(predicate) or clauses[-1].endswith(("否认", "辟谣"))
-            ):
+            if not names and predicate.startswith("其他"):
+                active = False
+                continue
+            # A role such as 院方 can refer back only to a compatible subject.
+            if not names:
+                for prefix, hints in COMPATIBILITY_HINTS.items():
+                    if predicate.startswith(prefix):
+                        if subject.endswith(hints):
+                            names = [subject]
+                        else:
+                            active = False
+                        break
+            if not active:
+                continue
+            if not names and clauses and event in clauses[-1]:
+                # A competing assertion needs a clear link to the previous
+                # subject. Ordinary modifiers on the first occurrence do not.
+                lead, found, _ = predicate.partition(event)
+                if found and lead and not (
+                    lead.startswith(CLAIM_NEGATION_MARKERS + TIME_SENSITIVE_CLAIM_MARKERS)
+                    or lead.endswith(("否认", "辟谣", "已"))
+                    or (report := _REPORTER.search(lead)) and report.end() == len(lead)
+                ):
+                    continue
+                if action not in predicate and not self._contains_evidence_refutation(predicate):
+                    active = False
+            # Keep a denial with its object, or with its immediate antecedent
+            # when it refers back without naming a separate event.
+            follows_denial = same_subject and clauses[-1].endswith(("否认", "辟谣"))
+            refers_back = action not in predicate and "的" not in predicate and _FOLLOWUP_DENIAL.search(predicate)
+            if follows_denial or (same_subject and refers_back):
                 clauses[-1] += "，" + predicate
+            elif not names and event + "的" in predicate and not self._contains_evidence_refutation(predicate):
+                # A nominal reference to an event is not an assertion of it.
+                continue
             else:
                 clauses.append(predicate)
             adjacent = True
