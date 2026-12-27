@@ -16,6 +16,7 @@ from backend.app.models.schemas import (
 )
 from backend.app.services.claim_correction import annotate_claim_corrections
 from backend.app.services.entity_anchor import (
+    ENTITY_PATTERN,
     candidate_matches_subject_anchors,
     extract_subject_anchors,
     text_contains_subject_mismatch,
@@ -287,6 +288,47 @@ def _layoff_followup(clause: str, context: str) -> str:
     return ""
 
 
+def _execution_denial_still_applies(remainder: str, context: str) -> bool:
+    """A later update can invalidate the denial without establishing the percentage."""
+    denied = True
+    bound_to_plan = True
+    for part in re.split(r"[，,；;]", remainder):
+        text = part.strip()
+        if (_LAYOFF_UNCONFIRMED.search(text) or _LAYOFF_EXECUTION.search(text)
+                or ("裁员" in text and _MEASUREMENT.search(text))):
+            return False
+        if not text or text.startswith(("此前", "去年")):
+            continue
+        frame = re.match(
+            rf"(?:随后|次日)?(?:{re.escape(context)}的?|(?:该|本)?公司)?(?:随后|次日)?"
+            r"(?:表示|称|证实|确认|核实)?(?:公司)?(?:随后|次日)?", text,
+        )
+        predicate = text[frame.end():]
+        if context and context in text[:frame.end()]:
+            bound_to_plan = True
+        if (ENTITY_PATTERN.search(predicate) or re.search(r"(?:公司|企业)(?:表示|称|否认|证实|确认)", predicate)
+                or re.fullmatch(r"(?:已|已经)?(?:宣布|公布|发布).+计划", predicate)):
+            # A new speaker or announcement breaks the reference of a bare “该计划”.
+            bound_to_plan = False
+        if not bound_to_plan:
+            continue
+        plan = r"(?:该计划|该安排|本次裁员计划|该裁员计划)"
+        if re.match(plan, predicate):
+            predicate = re.sub(rf"^{plan}(?:随后|次日)?", "", predicate) + "该计划"
+        # Reports of execution also make the original denial unsafe to infer.
+        update = re.sub(r"^有(?:消息|报道)称", "", predicate)
+        if re.fullmatch(rf"(?:已|已经)?(?:部分)?(?:执行|实施|落实)(?:了)?{plan}"
+                        r"(?:了|(?:中?的)?(?:一?部分(?:内容)?|第一阶段))?", update):
+            denied = False
+        elif re.fullmatch(r"(?:已|已经)完成(?:部分)?裁员", update):
+            denied = False
+        elif (re.search(r"随后|次日", text[:frame.end()])
+              and re.fullmatch(rf"(?:否认(?:已|已经)?|(?:仍|尚)?未|并未)(?:执行|实施){plan}", predicate)):
+            # A later denial must identify this plan and still belong to its issuer.
+            denied = True
+    return denied
+
+
 def _measurement_context(text: str) -> str:
     return _MEASUREMENT_NOISE.sub("", _MEASUREMENT_TIME.sub("", text)).strip()
 
@@ -465,11 +507,7 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                     if following_denial or _LAYOFF_NOT_EXECUTED.search(local):
                         start_followup = index + (2 if following_denial else 1)
                         remainder = "，".join(clauses[start_followup:] + sentences[sentence_index + 1:])
-                        not_executed = not any(
-                            _LAYOFF_EXECUTION.search(part) or _LAYOFF_UNCONFIRMED.search(part)
-                            or ("裁员" in part and _MEASUREMENT.search(part))
-                            for part in re.split(r"[，,；;]", remainder)
-                        )
+                        not_executed = _execution_denial_still_applies(remainder, context)
                 separate_assertion = layoff_action == "announcement" and bool(_LAYOFF_NOT_EXECUTED.search(following))
                 current = _Measurement(Decimal(match.group("value")) * scale,
                                        unit, attribute, scope, context, time, period,

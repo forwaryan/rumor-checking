@@ -398,3 +398,50 @@ def test_announcement_and_denial_keep_both_sources():
     result = evaluate(CLAIM, [positive, OFFICIAL]).claim_results[0]
     assert (result.verdict, result.confidence) == ('conflicting', 'medium')
     assert result.evidence == [OFFICIAL, positive]
+
+
+@pytest.mark.parametrize('separator', ['，', '。'])
+@pytest.mark.parametrize('followup, denied', [
+    ('随后证实已经执行该计划', False),
+    ('随后证实已完成裁员', False),
+    ('随后证实已落实该计划', False),
+    ('随后证实已经执行该计划。公司办公地址不变', False),
+    ('随后证实已经执行该计划。随后晨光生物否认已执行该计划', False),
+    ('随后证实已经执行该计划。随后晨光生物表示，随后公司否认已执行该计划', False),
+    ('随后证实已经执行该计划。随后晨星生物子公司表示，随后公司否认已执行该计划', False),
+    ('随后证实已经执行该计划。随后公司宣布另一项裁员计划。随后公司否认已执行该计划', False),
+    ('随后证实已经执行该计划。随后公司否认已执行另一项计划', False),
+    ('随后证实已经执行该计划。公司尚未执行该计划', False),
+    ('随后证实已经执行该计划。随后公司否认已执行该计划', True),
+    ('随后证实已经执行该计划。次日晨星生物尚未执行该计划', True),
+    ('随后证实已经执行该计划。随后公司否认已执行该计划，但尚未核实', False),
+    ('随后证实已经执行该计划。随后公司否认已执行该计划，但否认声明尚未核实', False),
+    ('随后证实已经执行该计划。随后公司否认已执行该计划，但该否认声明尚未核实', False),
+    ('随后证实已经执行该计划。随后公司否认已执行该计划，否认声明的真实性尚未核实', False),
+    ('随后证实已经执行该计划。随后公司否认已执行该计划。随后公司核实该计划已执行', False),
+    ('随后证实已执行该计划中的部分内容', False),
+    ('随后证实已部分执行该计划', False),
+    ('随后证实已执行该计划的第一阶段', False),
+    ('随后证实已完成部分裁员', False),
+    ('随后晨光生物已完成裁员', True),
+    ('随后公司已执行另一项计划', True),
+    ('如果公司已完成裁员', True),
+    ('随后证实已执行该计划的审批流程', True),
+    ('公司办公地址不变', True),
+])
+def test_execution_denial_tracks_only_the_original_plan(separator, followup, denied):
+    claim = '晨星生物已经裁员40%。'
+    item = OFFICIAL.model_copy(update={'snippet': f'晨星生物宣布裁员40%，但尚未执行{separator}{followup}。'})
+    positive = MEDIA.model_copy(update={'snippet': claim})
+    assert evaluate(CLAIM, [item]).claim_results[0].verdict == 'supported'
+    report = evaluate(claim, [item])
+    result = report.claim_results[0]
+    expected = ('refuted', 'high', 10, 40.4) if denied else ('insufficient', 'low', 50, 30.0)
+    assert (result.verdict, result.confidence, result.truth_probability, report.overall_credibility_score) == expected
+    assert report.sources == [item]
+    for sources in ([item, positive], [positive, item]):
+        report = evaluate(claim, sources)
+        result = report.claim_results[0]
+        expected = ('conflicting', 'medium', 50, 50.1) if denied else ('supported', 'medium', 75, 71.8)
+        assert (result.verdict, result.confidence, result.truth_probability, report.overall_credibility_score) == expected
+        assert report.sources == ([item, positive] if denied else [positive])
