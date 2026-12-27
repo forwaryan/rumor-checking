@@ -76,6 +76,7 @@ _SUPPLIER_DISPUTE = re.compile(
     rf"供应商(?:称|表示)?[“‘\"']?(?:{_DENIAL_MODIFIER}否认{_REPORT_REFERENCE}|"
     rf"{_REPORT_REFERENCE}(?:不实|(?:尚|仍)?{_UNVERIFIED})|{_UNVERIFIED}{_REPORT_REFERENCE})"
 )
+_QUOTES = re.compile(r'[“”「」『』"\'‘’]')
 _EXPLICIT_REFERENCE = re.compile(r"(?:所指为|指的是)([^，,。；;！？!?\n]+)")
 _DIRECT_HALT = re.compile(rf"(?:{_ALL_STOPPED.pattern}|{_NONE_RUNNING})[”’」』\"']?[，,。；;！!]?$")
 _NON_STATE_ACTION = re.compile(
@@ -114,7 +115,7 @@ def _has_publication_date(item: EvidenceItem) -> bool:
 def _stance(text: str) -> str | None:
     # Consume denials before looking for affirmative predicates. In particular,
     # a denial of "没有产线继续生产" reverses the whole proposition.
-    text = re.sub(r'[“”「」『』"\'‘’]', "", text)
+    text = _QUOTES.sub("", text)
     if _UNCERTAIN.search(text):
         return "insufficient"
     denied = _DENIED_RUNNING.search(text)
@@ -153,17 +154,16 @@ def _subjects(text: str) -> set[str]:
 def _reference_stance(target: str, plant: str, cutoff: tuple[int, ...] | None) -> str | None:
     # Consume only the named factory and its observation time. A different
     # subject or a qualifier left in the object must fail the full match.
-    predicate = re.sub(r'[“”「」『』"\'‘’]', "", target)
-    named_first = predicate.startswith(plant)
-    predicate = predicate.removeprefix(plant)
+    subject = rf"^(?:{re.escape(plant)}|该厂|本厂)"
+    predicate, named_first = re.subn(subject, "", target)
     if _CUTOFF.search(predicate):
         predicate = re.sub(r"^(?:截至|截止|在|于)", "", predicate)
         time = _CUTOFF.match(predicate)
         if not time or cutoff is None or _cutoff(predicate) != cutoff:
             return None
-        predicate = predicate[time.end():]
+        predicate = predicate[time.end():].lstrip("，,")
         if not named_first:
-            predicate = predicate.removeprefix(plant)
+            predicate = re.sub(subject, "", predicate)
     predicate = re.sub(r"的?(?:消息|说法)$", "", predicate).removesuffix("了")
     predicate = re.sub(r"^(?:已经|已)", "", predicate)
     if predicate == "全厂停工":
@@ -201,14 +201,21 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             # An explicit object belongs to the denial, not to a new observation.
             reference = _EXPLICIT_REFERENCE.match(text, match.end()) if clause.endswith(("，", ",")) else None
             if reference:
-                next(clauses)
-                target_stance = _reference_stance(reference[1], plant, cutoff)
-                if followup and target_stance == "refuted" and states == {"refuted"}:
-                    # Withdrawing a counter-report leaves no affirmative observation.
-                    return None
-                if target_stance is None or (followup and target_stance != "supported"):
+                target = _QUOTES.sub("", reference[1])
+                first = next(clauses).group()
+                if first.endswith(("，", ",")) and _CUTOFF.search(target) and _BARE_TIME.fullmatch(_CUTOFF.sub("", target)):
+                    # A leading date and the next predicate form one object, even
+                    # when the date or factory differs from the original report.
+                    rest = next(clauses, None)
+                    if rest:
+                        target += rest.group().rstrip("，,。；;！？!?")
+                follows_direct = _reference_stance(target, plant, cutoff)
+                if follows_direct is None:
                     continue
-                follows_direct = target_stance
+            if followup and follows_direct == "refuted" and states == {"refuted"}:
+                # Withdrawing a counter-report leaves no affirmative observation.
+                if reference or re.search(rf"否认了?{_REPORT_REFERENCE}", clause):
+                    return None
             if dispute and states and (reference or follows_direct):
                 return None
         if _OTHER_SUBJECT.search(_SUPPLY_REASON.sub("", clause)):

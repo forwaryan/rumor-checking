@@ -412,6 +412,10 @@ def test_followup_about_the_previous_message_prevents_reliance(tail):
     "。交货日期为下周一。供应商正式否认该说法。",
     "。厂方明确否认欠薪一事。",
     "。厂方明确否认该消息，指的是拖欠工资。",
+    "。厂方明确否认该消息，指的是截至2026年3月5日11时，北城区化工厂已全面停产。",
+    "。厂方明确否认该消息，指的是截至2026年3月5日12时，南城区化工厂已全面停产。",
+    "。供应商否认这一说法，指的是截至2026年3月5日11时，北城区化工厂已全面停产。",
+    "。供应商否认这一说法，指的是截至2026年3月5日12时，南城区化工厂已全面停产。",
     "。厂方明确否认该消息，指的是北城区化工厂截至2026年3月5日11时已全面停产。",
     "。厂方明确否认该消息，指的是南城区化工厂截至2026年3月5日12时已全面停产。",
     "。供应商否认这一说法，指的是南城区化工厂截至2026年3月5日12时已全面停产。",
@@ -444,6 +448,7 @@ def test_other_facts_do_not_change_the_factories_observation(tail):
     ("已全面停产。供应商否认这一说法，指的是北城区化工厂全面停产。", REFUTE),
     ("已全面停产。供应商否认这一说法，指的是“全面停产”。", REFUTE),
     ("已全面停产。供应商否认这一说法，指的是截至2026年3月5日12时北城区化工厂已全面停产。", REFUTE),
+    ("已全面停产。供应商否认这一说法，指的是截至2026年3月5日12时，北城区化工厂已全面停产。", REFUTE),
     ("已全面停产。供应商否认这一说法，指的是北城区化工厂截至2026年3月5日12时已全面停产。", REFUTE),
     ("并未全面停产。供应商称该消息尚未核实，所指为北城区化工厂截至2026年3月5日12时并未全面停产。", SUPPORT),
     ("已全面停产。所有产线均已停产。供应商否认这一说法。", REFUTE),
@@ -464,6 +469,8 @@ def test_supplier_dispute_tracks_the_referenced_state(text, opposite):
     "明确否认", "正式否认", "再次否认", "明确否认这一消息", "明确否认该消息，指的是全面停产",
     "明确否认该消息，指的是‘已经全面停产’",
     "明确否认该消息，指的是截至2026年3月5日12时北城区化工厂已全面停产",
+    "明确否认该消息，指的是截至2026年3月5日12时，北城区化工厂已全面停产",
+    "明确否认该消息，指的是该厂已全面停产",
     "明确否认该消息，指的是北城区化工厂“已全面停产”",
     "明确否认该消息，指的是北城区化工厂已经全面停产了",
     "明确否认该消息，所指为北城区化工厂在2026年3月5日12时已全面停产",
@@ -498,11 +505,11 @@ def test_factory_denial_matches_the_proposition_even_after_another_fact(target, 
         assert [e.url for e in result.evidence] == [support.url, refute.url]
 
 
-def test_factory_withdrawal_of_refutation_leaves_only_independent_support():
+@pytest.mark.parametrize("target", ["", "，指的是北城区化工厂截至2026年3月5日12时并未全面停产"])
+def test_factory_withdrawal_of_refutation_leaves_only_independent_support(target):
     item = REFUTE.model_copy(update={
         "title": "生产简报",
-        "snippet": "北城区化工厂截至2026年3月5日12时并未全面停产。厂方明确否认该消息，"
-        "指的是北城区化工厂截至2026年3月5日12时并未全面停产。",
+        "snippet": f"北城区化工厂截至2026年3月5日12时并未全面停产。厂方明确否认该消息{target}。",
     })
     result = evaluate(item)
     assert (result.verdict, result.confidence, result.evidence) == ("insufficient", "low", [])
