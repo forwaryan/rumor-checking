@@ -249,6 +249,75 @@ def test_announcement_and_execution_are_distinct(snippet, announcement, executio
         assert result.truth_probability == {'supported': 90, 'refuted': 10, 'insufficient': 50}[verdict]
 
 
+@pytest.mark.parametrize('suffix', [
+    '公司已辟谣，晨光生物未发布任何20%裁员计划',
+    '公司已辟谣，晨光生物未发布任何40%裁员计划',
+    '公司已辟谣，晨星生物未发布任何20%裁员计划',
+    '公司已辟谣，但实际裁员20%的消息未经核实',
+])
+def test_rebuttal_stays_with_the_preceding_announcement(suffix):
+    official = OFFICIAL.model_copy(update={'snippet': f'晨星生物宣布裁员40%，{suffix}。'})
+    media = MEDIA.model_copy(update={'snippet': CLAIM})
+    report = evaluate(CLAIM, [official])
+    result = report.claim_results[0]
+    assert (result.verdict, result.confidence, result.truth_probability) == ('refuted', 'high', 10)
+    assert (report.overall_credibility_score, report.sources) == (40.4, [official])
+    for sources in ([official, media], [media, official]):
+        report = evaluate(CLAIM, sources)
+        result = report.claim_results[0]
+        assert (result.verdict, result.confidence, result.truth_probability) == ('conflicting', 'medium', 50)
+        assert (report.overall_credibility_score, report.sources) == (50.1, [official, media])
+
+
+@pytest.mark.parametrize('percentage', [20, 40])
+@pytest.mark.parametrize('qualification', [
+    '的消息未经核实', '的消息尚无定论', '尚无定论', '，消息未经核实', '，尚无定论', '，未经核实',
+])
+def test_uncertain_execution_cannot_correct_a_percentage(percentage, qualification):
+    claim = '晨星生物已经裁员40%。'
+    official = OFFICIAL.model_copy(update={
+        'snippet': f'晨星生物宣布裁员40%，但实际裁员{percentage}%{qualification}。',
+    })
+    media = MEDIA.model_copy(update={'snippet': claim})
+    report = evaluate(claim, [official])
+    result = report.claim_results[0]
+    assert (result.verdict, result.confidence, result.truth_probability, result.probability_basis) == (
+        'insufficient', 'low', 50, 'prior',
+    )
+    assert (report.overall_credibility_score, report.sources) == (30.0, [official])
+    for sources in ([official, media], [media, official]):
+        report = evaluate(claim, sources)
+        result = report.claim_results[0]
+        assert (result.verdict, result.confidence, result.truth_probability) == ('supported', 'medium', 75)
+        assert (report.overall_credibility_score, report.sources) == (71.8, [media])
+    assert evaluate(CLAIM, [official]).claim_results[0].verdict == 'supported'
+
+
+@pytest.mark.parametrize('suffix, announcement, execution', [
+    ('公司否认已执行', 'supported', 'refuted'),
+    ('公司否认已执行该计划', 'supported', 'refuted'),
+    ('公司否认已执行40%裁员计划', 'supported', 'refuted'),
+    ('晨光生物否认已执行', 'supported', 'insufficient'),
+    ('晨星生物子公司实际裁员20%', 'supported', 'insufficient'),
+    ('晨星生物子公司否认已执行40%裁员计划', 'supported', 'insufficient'),
+    ('晨星生物实际裁员20%，公司否认该说法', 'supported', 'insufficient'),
+    ('晨光生物未发布任何20%裁员计划', 'supported', 'insufficient'),
+    ('更正为20%裁员计划', 'refuted', 'insufficient'),
+    ('更正为20%裁员安排', 'refuted', 'insufficient'),
+    ('更正为20%裁员计划的消息尚无定论', 'insufficient', 'insufficient'),
+])
+def test_followup_only_qualifies_the_related_action(suffix, announcement, execution):
+    item = OFFICIAL.model_copy(update={'snippet': f'晨星生物宣布裁员40%，{suffix}。'})
+    for claim, verdict in [(CLAIM, announcement), ('晨星生物已经裁员40%。', execution)]:
+        report = evaluate(claim, [item])
+        result = report.claim_results[0]
+        assert (result.verdict, result.truth_probability, report.overall_credibility_score) == {
+            'supported': ('supported', 90, 77.9), 'refuted': ('refuted', 10, 40.4),
+            'insufficient': ('insufficient', 50, 30.0),
+        }[verdict]
+        assert report.sources == [item]
+
+
 def test_implicit_execution_denial_does_not_add_a_second_quantity():
     # Other comparisons pair each numeric token with its parsed measurement.
     measurements = _measurements('晨星生物宣布裁员40%，但尚未执行。')
