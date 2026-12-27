@@ -371,21 +371,6 @@ def _same_measurement_relation(expected: _Measurement, actual: _Measurement) -> 
             and bool(expected.context) and expected.context in actual.context)
 
 
-def _includes_minor_injuries(text: str, *, allow_unqualified: bool = False) -> bool:
-    # The claim may give only the total. Each source must explicitly qualify its
-    # sole count in the same sentence, optionally after a treatment outcome.
-    counts = list(_MEASUREMENT.finditer(text))
-    if len(counts) != 1:
-        return False
-    tail = re.split(r"[。！？!?；;\n]", text[counts[0].end():], maxsplit=1)[0].strip()
-    if allow_unqualified and tail in {"", "受伤"}:
-        return True
-    return bool(re.fullmatch(
-        r"(?:受伤)?[，,]\s*(?:均已送医[，,]\s*)?"
-        r"(?:统计)?(?:包括|包含|含)(?:全部|所有)?轻微伤(?:人员|者)?", tail,
-    ))
-
-
 SUPERSESSION_MARKERS = (
     "不再",
     "现行",
@@ -470,6 +455,74 @@ class VerdictEvaluation:
     evidence: list[EvidenceItem]
     evidence_grade: str
     evidence_source: EvidenceSourceType
+
+
+_INJURY_POPULATIONS = {
+    "inclusive": r"(?:其中)?(?:统计(?:范围)?)?(?:包括|包含|含)(?:全部|所有)?轻微伤(?:人员|者)?",
+    "excluded": r"(?:统计)?不(?:包括|包含|含)轻微伤(?:人员|者)?",
+    "minor": r"(?:仅|只)(?:统计|包括|包含|含)轻微伤(?:人员|者)?",
+    "severe": r"(?:仅|只)(?:统计|包括|包含|含)重伤(?:人员|者)?",
+    "hospital": r"(?:仅|只)(?:统计|包括|包含|含)送医(?:人员|者)?",
+}
+_INJURY_DENIAL = re.compile(r"(?:的)?(?:消息|说法|数字|传言)(?:不实|有误|不属实)$")
+_INJURY_FOLLOWUP = re.compile(r"(?:但|此次|本次)?(?:统计)?(?:不含|不包括|不包含|仅统计|只统计|仅含|只含)")
+
+
+def _injury_population(tail: str) -> str | None:
+    # An unqualified total can support the same count. Comparing different
+    # counts requires an explicit population on each side.
+    parts = re.split(r"[，,；;]", _INJURY_DENIAL.sub("", tail).strip())
+    if parts[0].strip() not in {"", "受伤"}:
+        return None
+    population = ""
+    for part in parts[1:]:
+        part = part.strip()
+        if part == "均已送医":
+            continue
+        matched = next((name for name, pattern in _INJURY_POPULATIONS.items()
+                        if re.fullmatch(pattern, part)), None)
+        if not matched or population:
+            return None
+        population = matched
+    return population
+
+
+def _aligned_injury_totals(
+    expected: _Measurement, snippet: str, population: str,
+) -> list[tuple[_Measurement, str, bool]]:
+    # Match the qualifier to its own total, keeping later subtotals out of the
+    # comparison. A linked denial can retract the immediately preceding count.
+    totals = []
+    sentences = re.split(r"[。！？!?\n]", snippet)
+    for position, sentence in enumerate(sentences):
+        followup = sentences[position + 1].strip() if position + 1 < len(sentences) else ""
+        if _INJURY_FOLLOWUP.match(followup):
+            continue
+        counts = list(_MEASUREMENT.finditer(sentence))
+        for index, (count, actual) in enumerate(zip(counts, _measurements(sentence), strict=True)):
+            if (actual.bounded or actual.context != expected.context
+                    or not _same_measurement_relation(expected, actual)):
+                continue
+            # A cutoff preceding a different accident cannot date this count.
+            prefix = sentence[:count.start()]
+            if "事故" in prefix.replace(expected.context, ""):
+                continue
+            end = len(sentence)
+            if index + 1 < len(counts):
+                between = sentence[count.end():counts[index + 1].start()]
+                separator = max(between.rfind("，"), between.rfind(","))
+                if separator < 0:
+                    continue
+                end = count.end() + separator
+            tail = sentence[count.end():end]
+            scope = _injury_population(tail)
+            if scope is None or (population and scope != population) or (not population and scope not in {"", "inclusive"}):
+                continue
+            denied = actual.denied or bool(_INJURY_DENIAL.search(tail))
+            if index == len(counts) - 1 and re.fullmatch(r"(?:这一|上述|该|此)(?:数字|说法|消息)不实", followup):
+                denied = True
+            totals.append((actual, scope, denied))
+    return totals
 
 
 class VerdictEngine:
@@ -1112,6 +1165,58 @@ class VerdictEngine:
     def _extract_quantity_tokens(self, text: str) -> list[str]:
         return [match.group(0) for match in QUANTITY_TOKEN_PATTERN.finditer(text)]
 
+    def _evaluate_dated_injury_total(
+        self, claim_text: str, expected: _Measurement, evidence_pool: list[EvidenceItem],
+    ) -> tuple[str, str, str, list[EvidenceItem]]:
+        count = _MEASUREMENT.search(claim_text)
+        population = _injury_population(claim_text[count.end():])
+        if population is None or expected.bounded or expected.denied:
+            return "insufficient", "low", "声明中的伤者统计范围或人数尚不明确。", []
+
+        supporting = []
+        comparable = []
+        differing = []
+        denials = []
+        corrections = []
+        for item in evidence_pool:
+            totals = _aligned_injury_totals(expected, item.snippet, population)
+            if not totals:
+                continue
+            # An explicit replacement takes priority over a quoted old value.
+            replacements = [entry for entry in totals if entry[0].corrected and not entry[2]]
+            if replacements:
+                totals = replacements
+            if len({(m.value, scope, denied) for m, scope, denied in totals}) != 1:
+                continue
+            actual, scope, denied = totals[0]
+            if denied:
+                if actual.value == expected.value:
+                    denials.append(item)
+            elif actual.value == expected.value:
+                supporting.append(item)
+                if scope:
+                    comparable.append(item)
+            elif scope:
+                differing.append(item)
+                if actual.corrected and item.source_tier in HIGH_TRUST_SOURCE_TIERS:
+                    corrections.append(item)
+
+        if corrections:
+            return ("refuted", self._confidence_from_high_trust_hits(corrections),
+                    "高可信来源明确更正了同一时点、同一统计范围的受伤总人数。", corrections[:2])
+        if comparable and differing:
+            return ("conflicting", "medium", "同一事故、同一时点和统计范围的受伤总人数存在差异。",
+                    [differing[0], comparable[0]])
+        high_support = [item for item in supporting if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+        high_denials = [item for item in denials if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+        if high_support and high_denials:
+            return "conflicting", "medium", "高可信来源对该受伤总人数有明确分歧。", [high_denials[0], high_support[0]]
+        if high_denials:
+            return "refuted", self._confidence_from_high_trust_hits(high_denials), "高可信来源明确否认该受伤总人数。", high_denials[:2]
+        if high_support:
+            return "supported", self._confidence_from_high_trust_hits(high_support), "高可信来源确认该时点的受伤总人数。", high_support[:2]
+        return "insufficient", "low", "缺少足以确认该时点和统计范围内受伤总人数的材料。", (supporting + denials + differing)[:2]
+
     def _detect_quantitative_conflict(
         self,
         *,
@@ -1123,12 +1228,9 @@ class VerdictEngine:
             return None
 
         first = claim_measurements[0]
-        dated_injury_total = (
-            len(claim_measurements) == 1 and first.attribute == "injuries" and first.unit == "person"
-            and first.scope == {"total"} and bool(first.time)
-        )
-        if dated_injury_total and not _includes_minor_injuries(claim_text, allow_unqualified=True):
-            return "insufficient", "low", "声明中的伤者统计范围无法与包含轻微伤的总人数直接比较。", evidence_pool[:2]
+        if (len(claim_measurements) == 1 and first.attribute == "injuries" and first.unit == "person"
+                and first.scope == {"total"} and first.time):
+            return self._evaluate_dated_injury_total(claim_text, first, evidence_pool)
 
         matching: list[EvidenceItem] = []
         differing: list[EvidenceItem] = []
@@ -1137,19 +1239,14 @@ class VerdictEngine:
         aligned: set[int] = set()
         uncertain = False
         for item in evidence_pool:
-            if dated_injury_total:
-                if not _includes_minor_injuries(item.snippet):
-                    continue
-                measurements = [m for m in _measurements(item.snippet) if m.context == first.context and not m.denied]
-            else:
-                title_measurements = _measurements(item.title)
-                contexts = {measurement.context for measurement in title_measurements}
-                default_context = next(iter(contexts)) if len(contexts) == 1 else ""
-                if not default_context:
-                    title_subjects = extract_subject_anchors(item.title)
-                    if len(title_subjects) == 1:
-                        default_context = title_subjects[0]
-                measurements = title_measurements + _measurements(item.snippet, default_context=default_context)
+            title_measurements = _measurements(item.title)
+            contexts = {measurement.context for measurement in title_measurements}
+            default_context = next(iter(contexts)) if len(contexts) == 1 else ""
+            if not default_context:
+                title_subjects = extract_subject_anchors(item.title)
+                if len(title_subjects) == 1:
+                    default_context = title_subjects[0]
+            measurements = title_measurements + _measurements(item.snippet, default_context=default_context)
             for index, expected in enumerate(claim_measurements):
                 comparable = [measurement for measurement in measurements
                               if _same_measurement_relation(expected, measurement)]
@@ -1192,12 +1289,6 @@ class VerdictEngine:
                 self._confidence_from_high_trust_hits(high_trust_corrections),
                 "高可信来源针对同一事项明确给出了不同数量并纠正原说法，当前按不成立处理。",
                 selected,
-            )
-        if dated_injury_total and not matching:
-            return (
-                "insufficient", "low",
-                "缺少同一截止时间、同一伤者统计范围下支持该人数的材料，无法确认两方数字存在冲突。",
-                differing[:2],
             )
         # For unresolved disagreement show both values when both are available;
         # sorting all hits by tier first can hide one side behind duplicate hits.

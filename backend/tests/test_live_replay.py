@@ -264,13 +264,23 @@ def injury_totals():
                 if snapshot.case_id == "context_007_same_scope_quantity")
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-def test_dated_injury_totals_keep_both_sources(injury_totals, reverse):
+def assert_injury_verdict(snapshot, rows, verdict, confidence, cited, *, claim=None):
+    claim = claim or snapshot.raw_input
+    expected = dict(snapshot.expected_claims[0], claim=claim)
+    event = NormalizedEvent(title=claim, summary=claim, raw_input=claim, input_type="text_news")
+    for items in (rows, rows[::-1]) if len(rows) > 1 else (rows,):
+        replay = _replay_one(replace(snapshot, raw_input=claim, expected_claims=[expected], retrieval_results=items))[0]
+        request = AnalyzeRequest(raw_input=claim, input_type="text_news",
+                                 mock_evidence=[dict(row, relevance_reason="事故通报") for row in items])
+        mock = VerdictEngine().evaluate(request=request, event=event, claims=[ClaimItem(claim=claim, claim_type="fact")])[0][0]
+        for result in (replay, mock.model_dump()):
+            assert (result["verdict"], result["confidence"]) == (verdict, confidence)
+            assert sorted(item["url"] for item in result["evidence"]) == sorted(row["url"] for row in cited)
+
+
+def test_dated_injury_totals_keep_both_sources(injury_totals):
     rows = injury_totals.retrieval_results
-    result = _replay_one(replace(injury_totals, retrieval_results=rows[::-1] if reverse else rows))[0]
-    assert (result["verdict"], result["confidence"]) == ("conflicting", "medium")
-    assert len(result["evidence"]) == 2
-    assert {item["url"] for item in result["evidence"]} == {row["url"] for row in rows}
+    assert_injury_verdict(injury_totals, rows, "conflicting", "medium", rows)
 
 
 @pytest.mark.parametrize("count_title", [True, False])
@@ -282,8 +292,7 @@ def test_dated_injury_totals_require_same_population(injury_totals, count_title,
     changed = dict(second, snippet=second["snippet"].replace("包括全部轻微伤人员", scope))
     if not count_title:
         changed["title"] = "事故通报"
-    result = _replay_one(replace(injury_totals, retrieval_results=[first, changed]))[0]
-    assert result["verdict"] != "conflicting"
+    assert_injury_verdict(injury_totals, [first, changed], "supported", "high", [first])
 
 
 @pytest.mark.parametrize("tail", [
@@ -294,16 +303,14 @@ def test_injury_scope_must_belong_to_the_count(injury_totals, tail):
     first, second = injury_totals.retrieval_results
     changed = dict(second, title=injury_totals.raw_input.replace("5人", "3人") + "，包含轻微伤",
                    snippet=second["snippet"].split("，包括")[0] + tail + "。")
-    result = _replay_one(replace(injury_totals, retrieval_results=[first, changed]))[0]
-    assert result["verdict"] != "conflicting"
+    assert_injury_verdict(injury_totals, [first, changed], "supported", "high", [first])
 
 
 @pytest.mark.parametrize("cutoff", ["截至2026年8月5日17时，", "截至2026年8月6日18时，", ""])
 def test_injury_totals_require_same_cutoff(injury_totals, cutoff):
     first, second = injury_totals.retrieval_results
     changed = dict(second, snippet=cutoff + second["snippet"].split("，", 1)[1])
-    result = _replay_one(replace(injury_totals, retrieval_results=[first, changed]))[0]
-    assert result["verdict"] != "conflicting"
+    assert_injury_verdict(injury_totals, [first, changed], "supported", "high", [first])
 
 
 def test_injury_claim_excluding_minor_injuries_cannot_use_inclusive_totals(injury_totals):
@@ -325,6 +332,78 @@ def test_injury_totals_distinguish_treatment_outcome_from_population(injury_tota
             for row in injury_totals.retrieval_results]
     result = _replay_one(replace(injury_totals, retrieval_results=rows))[0]
     assert result["verdict"] == "conflicting"
+
+
+@pytest.mark.parametrize("suffix", ["其中重伤2人。", "其中轻微伤2人。", "3人已经出院。"])
+def test_injury_subtotals_preserve_corrections(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    correction = dict(second, snippet=second["snippet"].replace("为3人", "实际为3人") + suffix)
+    assert_injury_verdict(injury_totals, [first, correction], "refuted", "high", [correction])
+    assert_injury_verdict(injury_totals, [correction], "refuted", "high", [correction])
+
+
+@pytest.mark.parametrize("original", ["，包括全部轻微伤人员。", "的说法不实，"])
+def test_injury_correction_supersedes_quoted_total(injury_totals, original):
+    first, second = injury_totals.retrieval_results
+    old = first["snippet"].split("，包括")[0] + original
+    correction = dict(second, snippet=old + second["snippet"].replace("为3人", "更正为3人"))
+    assert_injury_verdict(injury_totals, [first, correction], "refuted", "high", [correction])
+    assert_injury_verdict(injury_totals, [correction], "refuted", "high", [correction])
+
+
+@pytest.mark.parametrize("tail", ["。", "，包括全部轻微伤人员。其中轻微伤2人。", "，包含轻微伤，均已送医。"])
+def test_single_injury_total_supports_claim(injury_totals, tail):
+    first = injury_totals.retrieval_results[0]
+    support = dict(first, snippet=first["snippet"].split("，包括")[0] + tail)
+    assert_injury_verdict(injury_totals, [support], "supported", "high", [support])
+
+
+@pytest.mark.parametrize("text", ["并非5人，统计包含轻微伤人员", "不是5人，包含轻微伤", "为5人的消息不实", "为5人的说法不实"])
+def test_injury_total_explicit_denials(injury_totals, text):
+    first, second = injury_totals.retrieval_results
+    denial = dict(second, title=injury_totals.raw_input + "的说法不实",
+                  snippet=first["snippet"].split("为5人")[0] + text + "。")
+    assert_injury_verdict(injury_totals, [denial], "refuted", "high", [denial])
+    assert_injury_verdict(injury_totals, [first, denial], "conflicting", "medium", [first, denial])
+
+
+@pytest.mark.parametrize("scope", ["不含轻微伤", "仅统计轻微伤人员", "仅统计重伤者", "仅统计送医人员"])
+def test_explicitly_restricted_injury_totals(injury_totals, scope):
+    claim = injury_totals.raw_input + "，" + scope
+    rows = [dict(row, snippet=row["snippet"].replace("包括全部轻微伤人员", scope))
+            for row in injury_totals.retrieval_results]
+    assert_injury_verdict(injury_totals, rows[:1], "supported", "high", rows[:1], claim=claim)
+    assert_injury_verdict(injury_totals, rows, "conflicting", "medium", rows, claim=claim)
+
+
+def test_unaligned_injury_sources_cannot_raise_confidence_or_displace_support(injury_totals):
+    first, second = injury_totals.retrieval_results
+    hospital = dict(second, snippet=second["snippet"].replace("包括全部轻微伤人员", "仅统计送医人员"))
+    earlier = dict(second, url="https://earlier.example/notice", result_id="earlier",
+                   snippet=second["snippet"].replace("18时", "17时"))
+    low = dict(first, source_tier="C")
+    for noise in (hospital, earlier):
+        assert_injury_verdict(injury_totals, [noise, low], "insufficient", "low", [low])
+    assert_injury_verdict(injury_totals, [hospital, earlier, first], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("tail", ["上述数字不实。", "但仅统计送医人员。", "此次统计不含轻微伤。"])
+def test_injury_total_does_not_ignore_immediate_qualification(injury_totals, tail):
+    first, second = injury_totals.retrieval_results
+    changed = dict(second, snippet=second["snippet"] + tail)
+    assert_injury_verdict(injury_totals, [first, changed], "supported", "high", [first])
+
+
+def test_injury_total_does_not_borrow_another_incidents_cutoff(injury_totals):
+    first, second = injury_totals.retrieval_results
+    changed = dict(second, snippet=second["snippet"].replace("18时，", "18时，白港事故已结案，"))
+    assert_injury_verdict(injury_totals, [first, changed], "supported", "high", [first])
+
+
+def test_injury_total_denial_in_next_sentence(injury_totals):
+    first = injury_totals.retrieval_results[0]
+    denial = dict(first, snippet=first["snippet"] + "这一数字不实。")
+    assert_injury_verdict(injury_totals, [denial], "refuted", "high", [denial])
 
 
 def test_context_challenges_cover_all_labels_and_nonempty_uncertainty():
