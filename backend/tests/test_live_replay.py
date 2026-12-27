@@ -681,6 +681,9 @@ def test_injury_withdrawal_is_local_to_its_report(injury_totals, suffix):
     "受伤总人数未达到5人的说法不实", "受伤总人数未达到5人的说法有误",
     "清港码头事故受伤总人数已达到5人", "统计口径不含轻微伤", "上述上限已撤回，事故原因仍在调查",
     "受伤总人数仍为5人，仍在核实", "受伤总人数为5人，统计包括全部轻微伤人员",
+    "清港码头事故截至2026年8月5日18时，受伤总人数已达到5人",
+    "清港码头事故截至2026年8月5日18时，上述上限已撤回",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达5人，清港码头事故受伤总人数已撤回",
 ])
 def test_injury_later_correction_invalidates_upper_limit_only(injury_totals, detail):
     first, second = injury_totals.retrieval_results
@@ -712,6 +715,17 @@ def test_injury_plain_total_does_not_retract_earlier_upper_limit(injury_totals):
     assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
 
 
+@pytest.mark.parametrize("detail, verdict, confidence, cites", [
+    ("清港码头事故受伤总人数已撤回", "insufficient", "low", False),
+    ("清港码头事故受伤总人数已达到5人", "refuted", "high", True),
+])
+def test_injury_followup_after_another_incident(injury_totals, detail, verdict, confidence, cites):
+    first, second = injury_totals.retrieval_results
+    upper = first["snippet"].replace("为5人", "未达到5人")
+    report = dict(second, snippet=upper + "白港事故受伤总人数有误，" + detail + "。")
+    assert_injury_verdict(injury_totals, [report], verdict, confidence, [report] if cites else [])
+
+
 def test_injury_new_total_with_own_cutoff_can_support(injury_totals):
     first, second = injury_totals.retrieval_results
     upper = first["snippet"].replace("为5人", "未达到5人")
@@ -725,6 +739,13 @@ def test_injury_new_total_with_own_cutoff_can_support(injury_totals):
     "受伤总人数已更正为4人", "受伤总人数仍未达到5人", "受伤总人数为5人，仅指白港事故",
     "白港事故受伤总人数已达到5人", "截至2026年8月5日19时，清港码头事故受伤总人数已达5人",
     "受伤总人数已达5人，统计不含轻微伤", "受伤总人数不超过5人",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达到5人",
+    "清港码头事故截至2026年8月5日19时，上述上限已撤回",
+    "清港码头事故截止至2026年8月5日19时，受伤总人数有误",
+    "白港事故截至2026年8月5日18时，受伤总人数已达到5人",
+    "截至2026年8月5日19时，上述上限已撤回",
+    "受伤总人数已达5人，统计范围不含轻微伤人员",
+    "受伤总人数已达5人，均已送医，仅统计送医人员",
 ])
 def test_injury_later_subtotal_or_unaligned_count_keeps_upper_limit(injury_totals, detail):
     first, second = injury_totals.retrieval_results
@@ -735,6 +756,7 @@ def test_injury_later_subtotal_or_unaligned_count_keeps_upper_limit(injury_total
 
 
 @pytest.mark.parametrize("detail", [
+    "上述重伤人数有误，清港码头事故受伤总人数已撤回",
     "上述数字有误，受伤总人数不实", "上述说法有误，受伤总人数已经撤回",
     "上述说法有误，受伤总人数已撤回", "上述说法有误，受伤总人数仅统计送医人员",
     "上述重伤人数已撤回，受伤总人数已撤回", "上述重伤人数已撤回，受伤总人数仅统计送医人员",
