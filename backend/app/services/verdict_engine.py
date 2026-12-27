@@ -16,6 +16,7 @@ from backend.app.models.schemas import (
 )
 from backend.app.services.claim_correction import annotate_claim_corrections
 from backend.app.services.entity_anchor import (
+    ENTITY_PATTERN,
     candidate_matches_subject_anchors,
     extract_subject_anchors,
     text_contains_subject_mismatch,
@@ -692,12 +693,25 @@ class VerdictEngine:
         if resolution_result is not None:
             return resolution_result
 
+        claim_is_negative = self._contains_claim_negation(normalized_claim)
+        free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
+        measurement_attributes = frozenset(item.attribute for item in _measurements(normalized_claim))
+        event_subject = ""
         claim_terms = self._extract_terms(normalized_claim)
+        if len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
+            anchor = subject_anchors[0].lower()
+            if normalized_claim.startswith(anchor) and ENTITY_PATTERN.fullmatch(anchor):
+                # The institution establishes identity, not which event took place.
+                event = normalized_claim[len(anchor):].strip()
+                # Polarity alone must not align two unrelated denials.
+                event = re.sub(r"^(?:并未|没有|否认|辟谣)", "", event)
+                event_terms = self._extract_terms(event)
+                if event_terms:
+                    event_subject = anchor
+                    claim_terms = event_terms
         if not claim_terms:
             return "insufficient", "low", "当前 claim 过于模糊，无法与公开来源稳定对齐。", []
 
-        claim_is_negative = self._contains_claim_negation(normalized_claim)
-        free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
         full_scope_claim = any(marker in claim_text or marker in normalized_claim for marker in FULL_SCOPE_CLAIM_MARKERS)
         supporting: list[EvidenceItem] = []
         refuting: list[EvidenceItem] = []
@@ -729,7 +743,8 @@ class VerdictEngine:
                 free_price_claim=free_price_claim,
                 subject_anchors=subject_anchors,
                 anchor_context=item.source_name,
-                measurement_attributes=frozenset(item.attribute for item in _measurements(normalized_claim)),
+                measurement_attributes=measurement_attributes,
+                event_subject=event_subject,
             )
             if matched_segment:
                 relevant.append(item)
@@ -982,6 +997,27 @@ class VerdictEngine:
 
         return ordered
 
+    def _event_clauses(self, sentence: str, subject: str, source_name: str) -> list[str]:
+        # A named subject starts a new scope, even when repeated. An omitted
+        # subject can carry across commas, but never across sentence boundaries.
+        active = subject in source_name
+        clauses = []
+        for clause in re.split(r"[，,]", sentence):
+            clause = clause.strip()
+            entities = list(ENTITY_PATTERN.finditer(clause.lower()))
+            if entities:
+                # Reuse the anchor cleanup for leads such as 近日. A statement
+                # naming two institutions cannot safely inherit either subject.
+                name = entities[0].group().removeprefix("据")
+                active = len(entities) == 1 and subject in extract_subject_anchors(name)
+            if not active:
+                continue
+            if clauses and not entities and clauses[-1].endswith(("否认", "辟谣")):
+                clauses[-1] += "，" + clause
+            else:
+                clauses.append(clause)
+        return clauses
+
     def _segment_evidence_alignment(
         self,
         *,
@@ -993,6 +1029,7 @@ class VerdictEngine:
         subject_anchors: list[str] | None = None,
         anchor_context: str | None = None,
         measurement_attributes: frozenset[str] = frozenset(),
+        event_subject: str = "",
     ) -> tuple[bool, bool, bool]:
         matched_segment = False
         segment_supports = False
@@ -1004,7 +1041,13 @@ class VerdictEngine:
         # overlap or support/refute scoring — those must stay driven by the segment
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
-        for segment in re.split(r"[。！？!?；;\n]", segment_text):
+        segments = re.split(r"[。！？!?；;\n]", segment_text)
+        if event_subject:
+            segments = [
+                clause for sentence in segments
+                for clause in self._event_clauses(sentence, event_subject, anchor_context_norm)
+            ]
+        for segment in segments:
             if measurement_attributes:
                 # Do not borrow polarity from a separately quantified attribute:
                 # "招聘2000人，工资并非8000元" still supports the hiring count.
@@ -1020,12 +1063,12 @@ class VerdictEngine:
             if not haystack:
                 continue
             if not self._has_sufficient_overlap(claim_terms, overlap):
-                if not (full_scope_claim and self._contains_evidence_refutation(haystack)):
+                if event_subject or not (full_scope_claim and self._contains_evidence_refutation(haystack)):
                     continue
             matched_segment = True
             if self._disclaims_subject(segment) or self._disclaims_subject(haystack):
                 continue
-            if anchor_cores and not any(
+            if not event_subject and anchor_cores and not any(
                 core in segment or core in anchor_context_norm for core in anchor_cores
             ):
                 continue
@@ -1036,8 +1079,11 @@ class VerdictEngine:
                 evidence_is_negative = bool(_PAID_ADMISSION_EVIDENCE.search(haystack))
             if not evidence_is_negative and self._is_context_only_segment(haystack):
                 continue
-            if claim_is_negative and not evidence_is_negative and not self._has_negative_claim_refutation_overlap(overlap):
-                continue
+            if claim_is_negative and not evidence_is_negative:
+                if not self._has_negative_claim_refutation_overlap(overlap) and not (
+                    event_subject and (overlap == claim_terms or len(overlap) >= 2)
+                ):
+                    continue
             if claim_is_negative == evidence_is_negative:
                 segment_supports = True
             else:

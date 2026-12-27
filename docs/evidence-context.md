@@ -10,6 +10,8 @@
 | 裁决与报告 | 逐声明证据需要实际引用。规则路径保留 `retrieval_hits` 供人工查阅，禁止仅凭来源等级把候选回填为核查点证据。缺少充分证据时保留「证据不足」。 | [裁决证据约束](../backend/tests/test_agent_grounded_verdict.py)、[规则回退](../backend/tests/test_rule_fallback_evidence_backfill.py) |
 | 原文与展示 | 引用编号先绑定来源。引文的精确定位另由留存原文验证，并区分网页正文和搜索摘要。前端复核偏移和文字再高亮，兼容缺少快照的旧报告。 | [后端快照](../backend/tests/test_evidence_snapshots.py)、[前端显示](../frontend/lib/__tests__/evidence-snapshot.test.ts) |
 
+规则裁决处理普通事实时，如果声明以唯一的明确机构名开头，且去掉机构名和开头的否定词后仍有可匹配词项，就用机构名核对主体，用剩余词项核对事件。比如「青柳学校并未开设游泳课」无法判定该校是否开设食堂。逗号后重复或更换机构时重新核对主体，省略主体时只在同一句内沿用。数量和免费入场声明使用各自的判定规则。见[主体与事件回归测试](../backend/tests/test_verdict_engine.py)。
+
 从仓库根目录运行相关文件，例如：
 
 ```bash

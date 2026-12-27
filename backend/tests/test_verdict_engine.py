@@ -30,6 +30,55 @@ def _result(
     )
 
 
+@pytest.mark.parametrize(('claim', 'snippet', 'expected'), [
+    ('青柳学校开设食堂', '青柳学校并未开设游泳课。', 'insufficient'),
+    ('青柳学校开设食堂', '青柳学校举办运动会。', 'insufficient'),
+    ('青柳学校开设食堂', '青柳学校开设食堂。', 'supported'),
+    ('青柳学校开设食堂', '青柳学校并未开设食堂。', 'refuted'),
+    ('青柳学校并未开设食堂', '青柳学校并未开设游泳课。', 'insufficient'),
+    ('青柳学校并未开设食堂', '青柳学校开设食堂。', 'refuted'),
+    ('青柳学校否认开设食堂', '青柳学校否认开设游泳课。', 'insufficient'),
+    ('青柳学校否认开设食堂', '青柳学校否认开设食堂。', 'supported'),
+    ('青柳学校辟谣开设食堂', '青柳学校辟谣开设游泳课。', 'insufficient'),
+    ('青柳学校全面开设食堂', '青柳学校并未开设游泳课。', 'insufficient'),
+    ('白沙医院增设门诊', '白沙医院增设门诊，白沙医院并未扩建病房。', 'supported'),
+    ('白沙医院增设门诊', '白沙医院并未扩建病房, 白沙医院增设门诊。', 'supported'),
+    ('白沙医院扩建病房', '白沙医院并未扩建病房，白沙医院增设门诊。', 'refuted'),
+    ('白沙医院增设门诊', '白沙医院增设门诊，白沙医院并未增设门诊。', 'conflicting'),
+    ('白沙医院增设门诊', '白沙医院举办讲座，绿洲医院并未增设门诊。', 'insufficient'),
+    ('白沙医院增设门诊', '白沙医院增设门诊，绿洲医院并未增设门诊。', 'supported'),
+    ('白沙医院增设门诊', '绿洲医院增设门诊，白沙医院举办讲座。', 'insufficient'),
+    ('白沙医院增设门诊', '绿洲医院并未增设门诊。', 'insufficient'),
+    ('白沙医院增设门诊', '白沙医院增设门诊，并未扩建病房。', 'supported'),
+    ('白沙医院扩建病房', '白沙医院增设门诊，并未扩建病房。', 'refuted'),
+    ('白沙医院增设门诊', '白沙医院并未扩建病房，增设门诊。', 'supported'),
+    ('白沙医院停课', '白沙医院并未停课。', 'refuted'),
+    ('白沙医院并未停课', '白沙医院停课。', 'refuted'),
+    ('白沙医院增设门诊', '近日白沙医院增设门诊。', 'supported'),
+    ('白沙医院增设门诊', '据白沙医院公告，增设门诊。', 'supported'),
+    ('白沙医院增设门诊', '白沙医院明确否认，增设门诊的报道。', 'refuted'),
+    ('白沙医院增设门诊', '白沙医院公告：绿洲医院增设门诊。', 'insufficient'),
+    ('白沙医院增设门诊', '白沙医院称绿洲医院增设门诊。', 'insufficient'),
+    ('白沙医院没有增设门诊', '白沙医院增设了门诊。', 'refuted'),
+    ('星河公司招聘2000人', '星河公司招聘2000人，工资并非8000元。', 'supported'),
+    ('星河公司招聘6000人', '星河公司实际招聘2000人。', 'refuted'),
+    ('白沙医院免费入场', '白沙医院门票收费50元。', 'refuted'),
+])
+def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected):
+    item = EvidenceItem(
+        title='公开信息', snippet=snippet, source_name='公开报道', source_tier='A',
+        url='https://example.com/notice', published_at='2026-01-02', relevance_reason='公开信息',
+    )
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[item]),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    result = results[0]
+    assert result.verdict == expected
+    assert {e.url for e in result.evidence} == (set() if expected == 'insufficient' else {item.url})
+
+
 def test_supporting_report_with_sleep_duration_is_not_misclassified_as_refutation():
     engine = VerdictEngine()
     event = NormalizedEvent(
