@@ -24,7 +24,7 @@ _SHARED_SUBJECT = re.compile(r"(?P<first>\w{1,24}?厂)(?:与|和|及|、)(?P<sec
 _SUBJECT_BOUNDARY = re.compile(r"称|表示|报道|关于|指出|回应|网传|据悉|据|与|和|及|、")
 _CLAUSES = re.compile(r"[^，,。；;！？!?\n]+[，,。；;！？!?\n]?")
 _BARE_TIME = re.compile(r"(?:截至|截止|至|在|于|公司称|报道明确称|记者称|报道称|报道|[，,\s])*")
-_OTHER_SUBJECT = re.compile(r"后者|前者|另一家|其他厂|其余工厂|车间|分厂|分支")
+_OTHER_SUBJECT = re.compile(r"后者|前者|另一家|其他厂|其余工厂|车间|分厂|分支|供应商")
 _CUTOFF = re.compile(
     r"(?<!\d)(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})[日号]?"
     r"(?:[ T]*(\d{1,2})[时点:：](?:(\d{1,2})分?)?)?(?!\d)"
@@ -32,12 +32,13 @@ _CUTOFF = re.compile(
 _UNRESOLVED_TIME = re.compile(
     rf"{_RELATIVE_TIME}|截至|截止|\d{{1,2}}月\d{{1,2}}日|\d{{1,2}}[时点:：]|[上下]午|当天|随后|之后|小时后|钟头后|傍晚"
 )
-_CONDITION = r"如果|假如|假设|若|如|除非|即便|一旦"
+_CONDITION = r"如果|假如|假设|若|如(?!实)|除非|即便|一旦"
 _UNVERIFIED = r"(?:未(?:经|能|获|得到)?|无法|没有|[尚仍还][待在]|正在|暂无)(?:确认|核实|证实|核查|求证)"
 _QUALIFICATION = re.compile(
     rf"{_UNVERIFIED}|(?:没有|缺乏|尚无|暂无)(?:确凿|充分)?证据|尚无定论|仅涉及|设备试运行"
 )
-_OTHER_QUESTION = re.compile(rf"(?:原因|出处|来源)(?:尚|仍)?{_UNVERIFIED}")
+_OTHER_TOPIC = r"原因|出处|来源|(?:工伤|受伤|伤亡)人数|人员伤亡|(?:损失|欠款)金额"
+_OTHER_QUESTION = re.compile(rf"(?:{_OTHER_TOPIC})(?:尚|仍)?{_UNVERIFIED}|{_UNVERIFIED}(?:{_OTHER_TOPIC})")
 _UNCERTAIN = re.compile(
     rf"计划|拟|将|预计|可能|{_CONDITION}|是否|[？?]|"
     r"(?:尚待|仍待|尚在|还在|正在|仍在)调查|范围(?:尚不明确|仍待明确|不明)|转述"
@@ -54,7 +55,7 @@ _QUALIFIED_NO_LINE = re.compile(rf"{_NONE_RUNNING}(?!$|[，,。；;！!])|没有
 _DENIAL = re.compile(
     rf"(?:没有|并未|未|并非|不是|不曾|否认了?)(?:已经|已|实现)?{_SCOPE}|"
     rf"否认了?{_NONE_RUNNING}|"
-    rf"(?:{_SCOPE}|{_NONE_RUNNING})(?:的?(?:说法|消息|传闻|报道))?(?:不实|并?不属实|并非事实|为假|是假的|[系是](?:谣言|假消息))|"
+    rf"(?:{_SCOPE}|{_NONE_RUNNING})(?:的?(?:说法|消息|传闻|报道))?(?:不实|已?被否认|并?不属实|并非事实|为假|是假的|[系是](?:谣言|假消息))|"
     rf"{_NO_LINE}(?:停产|停止生产)|"
     r"(?:没有|并非|不是|并未)(?:全部|所有)(?:生产线|产线)(?:均|都|已)*(?:停产|停止生产)"
 )
@@ -65,7 +66,13 @@ _PARTIAL = re.compile(
 )
 _MENTION = re.compile(r"网传|传言|传闻|(?:的?消息|的?说法)(?:在网上流传|流传)|引述|曾被指|有人说|据称")
 _DENIED_RUNNING = re.compile(r"否认了?(?:仍)?有(?:任何)?(?:产线|生产线)(?:继续|正常|仍在|在)?(?:生产|运行)")
-_FOLLOWUP = re.compile(r"(?:厂方|公司)?(?:澄清)?(?:此消息不实|否认)$")
+_FOLLOWUP = re.compile(
+    r"(?:厂方|公司)?(?:澄清)?(?:否认了?(?:这一说法)?|已?辟谣|这是谣言|(?:此|该|这条)?消息不实)"
+)
+_DIRECT_HALT = re.compile(rf"(?:{_SCOPE}|{_NONE_RUNNING})[”’」』\"']?[，,。；;！!]?$")
+_NON_STATE_ACTION = re.compile(
+    r"发布(?:新(?:的)?情况通报|公告|新闻|通告|通知|报告)|召开(?:新闻)?发布会|召开会议|记者询问|公布事故原因"
+)
 _CONDITIONAL_PREFIX = re.compile(rf"(?:{_CONDITION})[^。；;！？!?\n]*[，,]$")
 
 
@@ -142,15 +149,22 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
     cutoff = None
     states = set()
     pending_mention = False
+    previous_direct = False
+    shared = None
     leading_time = ""
     for match in _CLAUSES.finditer(text):
         clause = match.group()
+        follows_direct = previous_direct
+        previous_direct = False
         names = _subjects(clause)
+        both_factories = shared and plant in shared.groups() and clause.startswith("两厂均")
         shared = _SHARED_SUBJECT.search(clause)
         if names:
             active = names == {plant} or bool(shared and names == set(shared.groups()) and plant in names)
+        if both_factories:
+            active = True
         if _OTHER_SUBJECT.search(clause):
-            if states and "另一家" in clause:
+            if states and "另一家" in clause and (not cutoff or _CUTOFF.search(clause)):
                 return None
             active = False
         if not active:
@@ -167,7 +181,7 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
         if _QUALIFICATION.search(state_text):
             return None
         stance = _stance(state_text)
-        if shared:
+        if shared or both_factories:
             # 均、都、皆 bind the current predicate only. An omitted subject
             # after a shared activity is ambiguous until a factory is named.
             active = False
@@ -178,22 +192,27 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
         if stance == "insufficient" and states and not re.search(r"停产|产线|生产线", clause):
             continue
         if _CUTOFF.search(timed) or _UNRESOLVED_TIME.search(timed):
+            if stance is None and _NON_STATE_ACTION.search(clause):
+                if states and cutoff:
+                    continue
+                return None
             current = _cutoff(timed)
             if current is None or (cutoff and cutoff != current):
-                return None
-            if stance is None and re.search(r"发布通告|发布通知|召开会议", clause):
                 return None
             if stance is None and states:
                 continue
             cutoff = current
-        if pending_mention and _FOLLOWUP.search(clause.rstrip("，,。；;！!")):
+        if (pending_mention or follows_direct) and _FOLLOWUP.fullmatch(clause.rstrip("，,。；;！!")):
+            if follows_direct:
+                states.discard("supported")
             stance = "refuted"
-            pending_mention = False
         if stance == "insufficient":
             if _MENTION.search(clause) and not _UNCERTAIN.search(clause):
-                pending_mention = True
+                pending_mention = states != {"refuted"}
             continue
         if stance:
+            # Only the immediately preceding direct assertion can be retracted.
+            previous_direct = not states and stance == "supported" and bool(_DIRECT_HALT.search(clause))
             states.add(stance)
             pending_mention = False
     if len(states) != 1 or pending_mention:

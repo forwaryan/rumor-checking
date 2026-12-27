@@ -326,6 +326,52 @@ def test_qualified_source_cannot_raise_confidence_or_create_conflict(text):
         assert [e.url for e in result.evidence] == [SUPPORT.url]
 
 
+@pytest.mark.parametrize("text", [
+    "截至2026年3月5日12时‘已全面停产’，厂方否认。",
+    "截至2026年3月5日12时‘全面停产’，这条消息不实。",
+    "截至2026年3月5日12时‘没有产线继续生产’，厂方否认。",
+    "截至2026年3月5日12时并未全面停产。工伤人数尚待核实。",
+    "截至2026年3月5日12时并未全面停产，记者正在核实受伤人数。",
+    "截至2026年3月5日12时并未全面停产。损失金额仍待核实。",
+    "如实通报，截至2026年3月5日12时并未全面停产。",
+    "截至2026年3月5日12时并未全面停产。次日发布新的情况通报。",
+    "截至2026年3月5日12时并未全面停产，随后记者询问停产情况。",
+    "截至2026年3月5日12时并未全面停产，另一家公司已全面停产。",
+])
+def test_direct_denial_with_followup_preserves_same_time_conflict(text):
+    item = REFUTE.model_copy(update={"title": "生产简报", "snippet": "北城区化工厂" + text})
+    claim = "北城区化工厂截至2026年3月5日12时已经全面停产。"
+    assert evaluate(item, claim=claim).verdict == "refuted"
+    for items in [(SUPPORT, item), (item, SUPPORT)]:
+        result = evaluate(*items, claim=claim)
+        assert (result.verdict, result.confidence) == ("conflicting", "medium")
+        assert [e.url for e in result.evidence] == [SUPPORT.url, item.url]
+
+
+@pytest.mark.parametrize("text", [
+    "截至2026年3月5日12时已全面停产，另一家公司仍有产线继续生产。",
+    "截至2026年3月5日12时已全面停产，供应商仍有产线正常运行。",
+    "截至2026年3月5日12时已全面停产，厂方否认欠款传闻。",
+    "截至2026年3月5日12时已全面停产。人员伤亡尚未确认。",
+    "与南城区化工厂均出席会议，两厂均截至2026年3月5日12时已全面停产。",
+])
+def test_explicit_observation_survives_independent_details(text):
+    item = SUPPORT.model_copy(update={"title": "生产简报", "snippet": "北城区化工厂" + text})
+    result = evaluate(item, claim="北城区化工厂截至2026年3月5日12时已经全面停产。")
+    assert (result.verdict, result.evidence) == ("supported", [item])
+
+
+@pytest.mark.parametrize("text", [
+    "截至2026年3月5日12时发布公告，未全面停产。",
+    "截至2026年3月5日12时发布新闻，未全面停产。",
+    "截至2026年3月5日12时并未全面停产。次日全面停产。",
+])
+def test_unrelated_date_or_changed_state_cannot_decide_timed_claim(text):
+    item = SUPPORT.model_copy(update={"title": "生产简报", "snippet": "北城区化工厂" + text})
+    result = evaluate(item, claim="北城区化工厂截至2026年3月5日12时已经全面停产。")
+    assert (result.verdict, result.evidence) == ("insufficient", [])
+
+
 def test_unverified_title_qualifies_the_body():
     item = SUPPORT.model_copy(update={"title": "北城区化工厂全面停产消息仍待核实"})
     assert evaluate(item).evidence == []
