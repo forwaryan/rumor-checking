@@ -450,7 +450,8 @@ STRONG_OVERLAP_TERMS = {
 }
 TIER_PRIORITY = {"S": 0, "A": 1, "B": 2, "C": 3}
 _CONDITION = re.compile(r"若|如果|假如|倘若|一旦|假设|要是|只有.+才")
-_EVENT_ALIASES = (("举办", "举行"), ("恢复", "重启"), ("开设", "设立"), ("停课", "停止上课"))
+_EVENT_ALIASES = (("举办", "举行"), ("恢复", "重启"), ("开设", "设立"))
+_STOP_CLASSES = re.compile(r"停课[了过]?|停止[了过]?上课")
 _COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PATTERN.pattern)
 _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
@@ -704,7 +705,7 @@ class VerdictEngine:
         measurement_attributes = frozenset(item.attribute for item in _measurements(normalized_claim))
         generic_event = None
         event = ""
-        event_alias = ""
+        event_pattern = None
         if len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
             anchor = subject_anchors[0].lower()
             if normalized_claim.startswith(anchor) and ENTITY_PATTERN.fullmatch(anchor):
@@ -714,13 +715,7 @@ class VerdictEngine:
                 if event_terms and not _COMPOUND_CLAIM.search(rest) and not _CONDITION.search(rest):
                     event = rest
                     claim_terms = event_terms
-                    for action, alias in _EVENT_ALIASES:
-                        if event.startswith(action):
-                            event_alias = alias + event[len(action):]
-                            break
-                        if event.startswith(alias):
-                            event_alias = action + event[len(alias):]
-                            break
+                    event_pattern = self._equivalent_event(event)
                     category = _GENERIC_OBJECTS.get(event[-2:])
                     if category and len(event) >= 4:
                         generic_event = re.compile(
@@ -764,7 +759,7 @@ class VerdictEngine:
                 measurement_attributes=measurement_attributes,
                 generic_event=generic_event,
                 event=event,
-                event_alias=event_alias,
+                event_pattern=event_pattern,
             )
             if matched_segment:
                 relevant.append(item)
@@ -1018,6 +1013,24 @@ class VerdictEngine:
         return ordered
 
     @staticmethod
+    def _equivalent_event(event: str) -> re.Pattern[str] | None:
+        if _STOP_CLASSES.fullmatch(event):
+            return _STOP_CLASSES
+        for left, right in _EVENT_ALIASES:
+            for action in (left, right):
+                if not event.startswith(action):
+                    continue
+                obj = re.sub(r"^[了过]", "", event[len(action):])
+                if not obj:
+                    return None
+                # Match the complete object, not a longer activity named after it.
+                return re.compile(
+                    rf"(?:{left}|{right})[了过]?(?:免费|一场|正常)?{re.escape(obj)}"
+                    r"(?=$|[，,：:、\s]|的?(?:消息|报道|说法|传闻))"
+                )
+        return None
+
+    @staticmethod
     def _direct_event_segment(segment: str, subject: str, event: str) -> str:
         # Only the assertion outside the condition can supply a stance.
         condition = _CONDITION.search(segment)
@@ -1047,17 +1060,29 @@ class VerdictEngine:
             return ""
         if tail.startswith(("，", ",")):
             followup = re.split(r"[，,]", tail[1:], maxsplit=1)[0].strip()
-            repeated_subject = followup.startswith(subject)
             followup = followup.removeprefix(subject)
             other_action = any(
                 action in followup for action in ACTION_MARKERS
                 if action not in OFFICIAL_RESPONSE_MARKERS and action not in CLAIM_NEGATION_MARKERS
             )
-            other_event = other_action or event[:2] in followup or (
-                repeated_subject and followup.startswith(("并未", "没有"))
+            # A bare denial can refer back to the event. A denial with a
+            # different explicit object cannot reverse the preceding assertion.
+            denied_object = followup.partition("否认")[2].removeprefix("了")
+            refers_back = denied_object.startswith(("这", "此", "该", "上述", "相关")) or denied_object in (
+                "消息", "报道", "说法", "传闻", "传言"
             )
+            other_denial = (
+                re.match(r"(?:并未|没有|未曾).+", followup)
+                or (denied_object and not refers_back)
+                or re.search(r".+的(?:消息|报道|说法|传闻)不实", followup)
+            )
+            if len(event) > 2 and event[2:] in followup:
+                other_denial = False
+            other_event = other_action or event[:2] in followup or other_denial
             if ENTITY_PATTERN.search(followup) or (event not in followup and other_event):
                 segment = before + direct
+        if re.search(r"(?:并未|没有|未曾)[^，,]+[，,]\s*$", between):
+            return subject + segment[len(before):]
         # A fully repeated institution can introduce a separate event. Keep a
         # denial immediately before its object and same-event contradictions.
         if subject in prefix and event not in tail and not prefix.rstrip("，, ").endswith(("否认", "辟谣")):
@@ -1077,7 +1102,7 @@ class VerdictEngine:
         measurement_attributes: frozenset[str] = frozenset(),
         generic_event: re.Pattern[str] | None = None,
         event: str = "",
-        event_alias: str = "",
+        event_pattern: re.Pattern[str] | None = None,
     ) -> tuple[bool, bool, bool]:
         matched_segment = False
         segment_supports = False
@@ -1104,15 +1129,26 @@ class VerdictEngine:
                 subject = subject_anchors[0].lower()
                 if subject not in segment and subject not in anchor_context_norm and ENTITY_PATTERN.search(segment):
                     continue
-                matched_event = event_alias if event_alias and event_alias in segment and event not in segment else event
-                segment = self._direct_event_segment(segment, subject, matched_event)
+                if event_pattern:
+                    segment, matches = event_pattern.subn(lambda _: event, segment)
+                    if not matches and not generic_event and event_pattern is not _STOP_CLASSES:
+                        # Keep the fallback for modified or fronted objects. A
+                        # shared verb or a prefix of a longer object is insufficient.
+                        obj = event[2:].lstrip("了过")
+                        normalized = re.sub(r"[了过]", "", segment)
+                        if any(
+                            action in normalized and (obj not in normalized or action + obj in normalized)
+                            for pair in _EVENT_ALIASES if event[:2] in pair for action in pair
+                        ):
+                            continue
+                segment = self._direct_event_segment(segment, subject, event)
                 if not segment:
                     continue
             haystack = self._normalize_claim(segment)
             overlap = self._overlap_terms(claim_terms, haystack)
             if not haystack:
                 continue
-            if event_alias and event_alias in haystack:
+            if event_pattern and event in haystack:
                 overlap = claim_terms
             if generic_event and generic_event.search(haystack):
                 overlap = claim_terms

@@ -104,6 +104,24 @@ def _result(
     ('银港医院恢复门诊', '银港医院重启门诊。', 'supported'),
     ('银港医院恢复门诊', '银港医院并未重启门诊。', 'refuted'),
     ('银港医院恢复门诊', '银港医院重启住院业务。', 'insufficient'),
+    ('银港医院恢复夜诊', '银港医院并未恢复夜班。', 'insufficient'),
+    ('银港医院恢复夜诊', '银港医院重启夜班。', 'insufficient'),
+    ('石桥大学开设足球班', '石桥大学并未开设足球课。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办未成年人健康讲座。', 'supported'),
+    ('银港医院恢复门诊', '银港医院门诊已恢复。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举行讲座筹备会。', 'insufficient'),
+    ('石桥大学举办义诊', '石桥大学没有举行义诊培训。', 'insufficient'),
+    ('石桥大学开设食堂', '石桥大学并未开设食堂管理课程。', 'insufficient'),
+    ('石桥大学举行义诊', '石桥大学举办了义卖。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办了讲座培训班。', 'insufficient'),
+    ('石桥大学举行义诊', '石桥大学举办义诊，并未取消考试。', 'supported'),
+    ('石桥大学举行义诊', '石桥大学并未取消考试，举办义诊。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座，校方否认取消考试。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座，取消考试的消息不实。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座，校方否认了该消息。', 'refuted'),
+    ('石桥大学举办讲座', '石桥大学举办讲座，此次讲座的消息不实。', 'refuted'),
+    ('北河银行调高利率', '北河银行调高利率，并未关闭网点。', 'supported'),
+    ('银港医院恢复夜诊', '银港医院恢复夜诊，并未增设病床。', 'supported'),
     ('若水大学举办讲座', '若水大学举办讲座。', 'supported'),
 ])
 def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected):
@@ -148,6 +166,44 @@ def test_independent_sources_retain_explicit_denial(first, second, expected, ind
     )
     assert results[0].verdict == expected
     assert {e.url for e in results[0].evidence} == {items[1 - i if reverse else i].url for i in indices}
+
+
+@pytest.mark.parametrize(('event', 'equivalent'), [
+    ('举行义诊', '举办了义诊'),
+    ('举办讲座', '举行过讲座'),
+    ('恢复夜诊', '重启了夜诊'),
+    ('重启门诊', '恢复了门诊'),
+    ('开设食堂', '设立了食堂'),
+    ('设立食堂', '开设过食堂'),
+    ('停课', '停止了上课'),
+    ('停止上课', '停课了'),
+])
+@pytest.mark.parametrize(('claim_prefix', 'negative_source', 'expected'), [
+    ('', False, 'supported'),
+    ('并未', False, 'refuted'),
+    ('', True, 'conflicting'),
+])
+def test_equivalent_actions_with_aspect_preserve_sources(event, equivalent, claim_prefix, negative_source, expected):
+    subject = '石桥大学'
+    claim = subject + claim_prefix + event
+    snippets = [subject + equivalent + '。']
+    if negative_source:
+        snippets.append(subject + '并未' + event + '。')
+    items = [
+        EvidenceItem(
+            title='公开信息', snippet=snippet, source_name='公开报道', source_tier='A',
+            url=f'https://example.com/{index}', published_at='2026-01-02', relevance_reason='公开信息',
+        )
+        for index, snippet in enumerate(snippets)
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=items),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    assert [e.url for e in results[0].evidence] == [item.url for item in reversed(items)]
+    assert results[0].confidence == 'medium'
 
 
 def test_supporting_report_with_sleep_duration_is_not_misclassified_as_refutation():
