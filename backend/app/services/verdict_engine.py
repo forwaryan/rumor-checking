@@ -469,11 +469,11 @@ _INJURY_NEGATED_COUNT = re.compile(r"(?:并非|不是|没有|并未)(?:为)?\s*$
 _INJURY_UNCERTAIN_COUNT = re.compile(r"(?:未达(?:到)?|没有达到|不等于|不及|不满|不为|不是只有|不是指|不可能是)\s*$")
 _INJURY_UPPER_LIMIT = re.compile(r"受伤(?:总人数|总数)(?:没有达到|并未达到|未达(?:到)?)\s*$")
 _INJURY_TOTAL_WITHDRAWAL = re.compile(
-    r"(?:上述|上文|以上|该|此|这一)?(?:受伤)?总(?:人数|数)(?:不实|有误|不属实|已撤回|被撤回)(?=$|[，,；;])"
+    r"(?:上述|上文|以上|该|此|这一)?(?:受伤)?总(?:人数|数)(?:不实|也?有误|不属实|已(?:经)?撤回|被撤回)(?=$|[，,；;])"
 )
 _INJURY_LIMIT_WITHDRAWAL = re.compile(
-    r"(?:上述|上文|以上|该|此|这一)(?P<target>说法|消息|上限|数字)"
-    r"(?:不实|有误|不属实|已撤回|被撤回)(?=$|[，,；;])"
+    r"(?:上述|上文|以上|该|此|这一|原|的)(?P<target>说法|消息|上限|数字)"
+    r"(?:不实|有误|不属实|也?已撤回|被撤回)(?=$|[，,；;])"
 )
 _INJURY_FOLLOWUP = re.compile(
     r"(?:但|此次|本次|以上|该|上述|上文)?(?:受伤总人数|总人数|数字)?(?:统计(?:范围)?)?"
@@ -523,43 +523,94 @@ def _injury_population(tail: str) -> str | None:
 def _injury_followup_target(followup: str, expected: _Measurement) -> str:
     # Strip only an explicit reference to this incident and its own cutoff.
     # An unrelated report or a different cutoff must remain outside the scope.
-    other_incident = re.search(r"(?:指的是|仅指|的是)([^，,；;]+事故)(?=$|[，,；;])", followup)
+    other_incident = re.search(r"(?:指的是|仅指|的是)([^，,；;]+事故)(?=$|[，,；;的])", followup)
     if other_incident and other_incident.group(1) != expected.context:
+        # A later, explicitly named report can return to the original incident.
+        remainder = followup[other_incident.end():].lstrip("，,；; ")
+        if not remainder.startswith(expected.context):
+            return ""
+        followup = remainder
+    if re.match(r"[^，,；;]+事故", followup) and not followup.startswith(expected.context):
         return ""
     target = followup.removeprefix(expected.context).strip()
-    cutoff = re.match(r"(?:截至|截止[到至]?)", target)
-    if not cutoff:
+    if not target.startswith(("截至", "截止")):
         return target
+    cutoff = re.match(r"(?:截至|截止[到至]?)", target)
     end = cutoff.end()
     for part in expected.time:
         date = _MEASUREMENT_TIME.match(target, end)
         if not date or tuple(map(int, re.findall(r"\d+", date.group()))) != part:
-            return followup
+            return ""
         end = date.end()
     rest = target[end:].lstrip("，, ")
     return rest.removeprefix(expected.context).strip()
 
 
-def _withdraws_injury_limit(followup: str, expected: _Measurement, *, has_subtotal: bool) -> bool:
-    withdrawal = _INJURY_LIMIT_WITHDRAWAL.match(followup)
-    if not withdrawal:
+def _invalidates_injury_limit(detail: str, expected: _Measurement) -> bool:
+    # This is a local correction, not a new source of dated evidence. Use the
+    # shared quantity parser for the value and unit, and check the relation
+    # separately so that a repeated upper bound is never read as an exact count.
+    if not detail.startswith(("总人数", "受伤总人数")):
         return False
-    if not has_subtotal or withdrawal.group("target") == "上限":
+    count = _MEASUREMENT.search(detail)
+    if not count:
+        return False
+    prefix = detail[:count.start()]
+    tail = detail[count.end():]
+    replacement = _measurements(detail)[0]
+    if replacement.unit != expected.unit:
+        return False
+    if _INJURY_UPPER_LIMIT.search(prefix) and _INJURY_DENIAL.fullmatch(tail):
+        return replacement.value == expected.value
+    if tail or not re.fullmatch(r"(?:受伤)?总人数(?:仍为|为|实际为|(?:已)?更正为|(?:已)?达(?:到)?|已超过)", prefix):
+        return False
+    return replacement.value >= expected.value
+
+
+def _withdraws_injury_limit(
+    followup: str, expected: _Measurement, *, has_subtotal: bool, scope: str = "",
+) -> bool:
+    withdrawal = _INJURY_LIMIT_WITHDRAWAL.match(followup)
+    if withdrawal and (not has_subtotal or withdrawal.group("target") == "上限"):
         return True
-    # After a subtotal, a bare reference to the number belongs to that item.
-    # Read the rest of the correction before deciding what was withdrawn.
-    details = re.split(r"[，,；;]", followup[withdrawal.end():].lstrip("，,；; "))
-    if withdrawal.group("target") != "数字" and not re.fullmatch(
-        r"(?:仅指重伤(?:人数|分项)|仅撤回重伤人数|重伤人数(?:已更正|(?:应为|改为)\d+人))",
-        details[0].strip(),
-    ):
-        return True
-    for detail in details:
-        detail = detail.strip()
+    # A bare reference to the number after a subtotal belongs to that item.
+    # Read subsequent clauses for an explicit withdrawal or a new total.
+    details = re.split(r"[，,；;]", followup[withdrawal.end() if withdrawal else 0:].lstrip("，,；; "))
+    if withdrawal and withdrawal.group("target") != "数字":
+        item = details[0].strip()
+        subtotal = re.fullmatch(r"仅指重伤(?:人数|分项)|仅撤回重伤人数|重伤人数已更正", item)
+        correction = re.match(r"重伤人数(?:应为|改为|变更为)", item)
+        if not subtotal and not (correction and _MEASUREMENT.fullmatch(item, correction.end())
+                                 and _measurements(item)[0].unit == expected.unit):
+            return True
+    skip_population = False
+    for index, clause in enumerate(details):
+        if skip_population:
+            skip_population = False
+            continue
+        detail = _injury_followup_target(clause.strip(), expected)
+        if index and details[index - 1].strip().startswith(("截至", "截止")):
+            detail = _injury_followup_target(details[index - 1].strip() + "，" + clause.strip(), expected)
+        if has_subtotal and re.fullmatch(r"(?:仅|只)统计送医的重伤(?:者|人员)", detail):
+            continue
+        limit = _INJURY_LIMIT_WITHDRAWAL.match(detail)
+        if limit and limit.group("target") == "上限":
+            return True
         if _INJURY_TOTAL_WITHDRAWAL.match(detail) or _INJURY_FOLLOWUP.match(detail):
             return True
-        replacement = re.fullmatch(r"(?:受伤)?总人数(?:仍为|为|实际为|更正为)(\d+)人", detail)
-        if replacement and Decimal(replacement.group(1)) >= expected.value:
+        if has_subtotal and re.fullmatch(r"统计口径不(?:含|包括|包含)轻微伤(?:人员|者)?", detail):
+            return True
+        # Two separate reports can disagree. A plain count without a correction
+        # or a subtotal link does not retract the first report by itself.
+        if not withdrawal and not has_subtotal and re.match(r"(?:受伤)?总人数为", detail):
+            continue
+        if _invalidates_injury_limit(detail, expected):
+            # An explicitly different population does not replace this total.
+            if index + 1 < len(details):
+                stated_scope = _injury_population("，" + details[index + 1].strip())
+                if stated_scope and stated_scope != (scope or "inclusive"):
+                    skip_population = True
+                    continue
             return True
     return False
 
@@ -644,6 +695,12 @@ def _aligned_injury_totals(
             has_subtotal = separate_subtotal or index + 1 < len(counts)
             if owns_followup and _INJURY_TOTAL_WITHDRAWAL.match(followup):
                 continue
+            if owns_followup and has_subtotal and any(
+                _INJURY_TOTAL_WITHDRAWAL.match(part) or _INJURY_FOLLOWUP.match(part)
+                for part in re.split(r"[，,；;]", followup)[1:]
+                if part.startswith(("受伤总人数", "总人数"))
+            ):
+                continue
             if (owns_followup and has_subtotal
                     and re.fullmatch(r"统计口径不(?:含|包括|包含)轻微伤(?:人员|者)?", followup)):
                 continue
@@ -667,7 +724,9 @@ def _aligned_injury_totals(
                 # It supplies no replacement count and cannot be negated again.
                 if actual.value != expected.value or trailing_denial or linked_denial:
                     continue
-                if owns_followup and _withdraws_injury_limit(followup, expected, has_subtotal=has_subtotal):
+                if owns_followup and _withdraws_injury_limit(
+                    followup, expected, has_subtotal=has_subtotal, scope=scope,
+                ):
                     continue
                 denied = True
             else:
