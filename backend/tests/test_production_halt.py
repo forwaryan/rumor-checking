@@ -372,6 +372,43 @@ def test_unrelated_date_or_changed_state_cannot_decide_timed_claim(text):
     assert (result.verdict, result.evidence) == ("insufficient", [])
 
 
+@pytest.mark.parametrize("text, opposite", [
+    ("因供应商断货已全面停产。", REFUTE),
+    ("虽有供应商断货但并未全面停产。", SUPPORT),
+])
+def test_supplier_shortage_is_a_reason_for_the_factory_state(text, opposite):
+    item = (SUPPORT if opposite is REFUTE else REFUTE).model_copy(update={
+        "title": "生产简报", "snippet": "北城区化工厂截至2026年3月5日12时" + text,
+    })
+    assert evaluate(item).verdict == ("supported" if opposite is REFUTE else "refuted")
+    for items in [(item, opposite), (opposite, item)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("conflicting", "medium")
+        assert [e.url for e in result.evidence] == [SUPPORT.url, REFUTE.url]
+
+
+@pytest.mark.parametrize("tail", [
+    "供应商称该消息尚未核实。", "供应商否认这一说法。", "供应商表示消息不实。", "消息来源尚未核实。",
+])
+def test_followup_about_the_previous_message_prevents_reliance(tail):
+    for item, state, opposite in [(SUPPORT, "已", REFUTE), (REFUTE, "并未", SUPPORT)]:
+        report = item.model_copy(update={
+            "title": "生产简报", "snippet": f"北城区化工厂截至2026年3月5日12时{state}全面停产。{tail}",
+        })
+        assert evaluate(report).evidence == []
+        for items in [(report, opposite), (opposite, report)]:
+            result = evaluate(*items)
+            assert (result.verdict, result.confidence) == ("refuted" if opposite is REFUTE else "supported", "medium")
+            assert [e.url for e in result.evidence] == [opposite.url]
+
+
+def test_supplier_state_cannot_decide_factory_state():
+    item = SUPPORT.model_copy(update={
+        "title": "生产简报", "snippet": "北城区化工厂仍正常生产，供应商已全面停产。",
+    })
+    assert evaluate(item).evidence == []
+
+
 def test_unverified_title_qualifies_the_body():
     item = SUPPORT.model_copy(update={"title": "北城区化工厂全面停产消息仍待核实"})
     assert evaluate(item).evidence == []

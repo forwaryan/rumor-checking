@@ -25,6 +25,7 @@ _SUBJECT_BOUNDARY = re.compile(r"称|表示|报道|关于|指出|回应|网传|�
 _CLAUSES = re.compile(r"[^，,。；;！？!?\n]+[，,。；;！？!?\n]?")
 _BARE_TIME = re.compile(r"(?:截至|截止|至|在|于|公司称|报道明确称|记者称|报道称|报道|[，,\s])*")
 _OTHER_SUBJECT = re.compile(r"后者|前者|另一家|其他厂|其余工厂|车间|分厂|分支|供应商")
+_SUPPLY_REASON = re.compile(r"(?:因|由于|虽有)供应商(?:断货|断供|缺货)")
 _CUTOFF = re.compile(
     r"(?<!\d)(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})[日号]?"
     r"(?:[ T]*(\d{1,2})[时点:：](?:(\d{1,2})分?)?)?(?!\d)"
@@ -37,7 +38,7 @@ _UNVERIFIED = r"(?:未(?:经|能|获|得到)?|无法|没有|[尚仍还][待在]|
 _QUALIFICATION = re.compile(
     rf"{_UNVERIFIED}|(?:没有|缺乏|尚无|暂无)(?:确凿|充分)?证据|尚无定论|仅涉及|设备试运行"
 )
-_OTHER_TOPIC = r"原因|出处|来源|(?:工伤|受伤|伤亡)人数|人员伤亡|(?:损失|欠款)金额"
+_OTHER_TOPIC = r"原因|出处|传闻来源|(?:工伤|受伤|伤亡)人数|人员伤亡|(?:损失|欠款)金额"
 _OTHER_QUESTION = re.compile(rf"(?:{_OTHER_TOPIC})(?:尚|仍)?{_UNVERIFIED}|{_UNVERIFIED}(?:{_OTHER_TOPIC})")
 _UNCERTAIN = re.compile(
     rf"计划|拟|将|预计|可能|{_CONDITION}|是否|[？?]|"
@@ -68,6 +69,9 @@ _MENTION = re.compile(r"网传|传言|传闻|(?:的?消息|的?说法)(?:在网�
 _DENIED_RUNNING = re.compile(r"否认了?(?:仍)?有(?:任何)?(?:产线|生产线)(?:继续|正常|仍在|在)?(?:生产|运行)")
 _FOLLOWUP = re.compile(
     r"(?:厂方|公司)?(?:澄清)?(?:否认了?(?:这一说法)?|已?辟谣|这是谣言|(?:此|该|这条)?消息不实)"
+)
+_SUPPLIER_DISPUTE = re.compile(
+    rf"供应商(?:称|表示)?(?:否认(?:这一|该)说法|(?:该|这条|此|这一)?消息(?:不实|(?:尚|仍)?{_UNVERIFIED}))"
 )
 _DIRECT_HALT = re.compile(rf"(?:{_SCOPE}|{_NONE_RUNNING})[”’」』\"']?[，,。；;！!]?$")
 _NON_STATE_ACTION = re.compile(
@@ -163,7 +167,10 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             active = names == {plant} or bool(shared and names == set(shared.groups()) and plant in names)
         if both_factories:
             active = True
-        if _OTHER_SUBJECT.search(clause):
+        # A supplier can dispute the preceding report without becoming the subject of the halt.
+        if active and states and _SUPPLIER_DISPUTE.search(clause):
+            return None
+        if _OTHER_SUBJECT.search(_SUPPLY_REASON.sub("", clause)):
             if states and "另一家" in clause and (not cutoff or _CUTOFF.search(clause)):
                 return None
             active = False
