@@ -316,56 +316,90 @@ def test_replay_distinguishes_truncated_passage_from_visible_wrong_quote():
         assert item["cited"] == "miss"
 
 
-def test_replay_does_not_credit_identical_text_from_a_different_source():
+@pytest.mark.parametrize("both_visible", [True, False])
+def test_replay_does_not_credit_identical_text_from_a_different_source(both_visible):
     fixture = load_fixture(FIXTURES / "01_supported.json")
     source, = fixture["sources"]
     fixture["sources"].append(source | {
         "result_id": "other_notice", "url": "https://other.example.org/notice",
         "independence_key": "other.example.org", "snippet": "另有公告，" + source["snippet"],
     })
+    if not both_visible:
+        # The provider returns identical text, but deduplication retains only the first URL.
+        fixture["sources"][1]["snippet"] = source["snippet"]
     fixture["retrieval"][0]["source_ids"].append("other_notice")
     claim, = fixture["expected"]["citation_groups"]
     citation = fixture["expected"]["citation_groups"][claim][0][0]
     citation["source_id"] = "other_notice"
     result = replay_case(fixture)
     assert result["output_evidence_ids"] == ["museum_notice"]
+    assert result["model_calls"][1]["input_evidence_ids"] == (
+        ["q0-museum_notice", "q0-other_notice"] if both_visible else ["q0-museum_notice"]
+    )
     assert result["citation_coverage"]["items"] == [{
         "claim_sha256": fingerprint(claim), "group": 1, "source_id": "other_notice",
-        "quote_sha256": fingerprint(citation["quote"]), "candidate": "hit", "visible": "hit",
+        "quote_sha256": fingerprint(citation["quote"]), "candidate": "hit",
+        "visible": "hit" if both_visible else "miss",
         "cited": "miss", "citation_failure": "citation_not_linked_to_claim",
     }]
 
 
-def test_replay_scopes_page_passages_to_the_refined_claim(monkeypatch):
+def test_replay_scopes_passages_to_the_refined_claim_without_extra_calls():
     fixture = load_fixture(FIXTURES / "01_supported.json")
     source, = fixture["sources"]
     claim, = fixture["expected"]["claims"]
     other = "博物馆周末开放。"
-    fixture["expected"]["claims"][other] = "supported"
     quote = "每周六开放。"
+    # The initial query selects the announcement. Only the weekend claim's
+    # refinement query selects the later passage with the annotated quote.
+    source["snippet"] += "其他事项。" * 100 + other * 3 + quote
+    fixture["expected"]["claims"][other] = "supported"
+    calls = fixture["completions"]
+    original, = calls[1]["response"]["claims"]
+    calls[1]["response"]["claims"].append(original | {"claim": other})
+    calls[2]["response"]["revisions"].append({"index": 1, "keep": False, "reason": "核实周末开放时间"})
+    calls[3]["response"].append({"correction": None})
+    calls.insert(3, {
+        "template": "CRITIC_REFINE_SYSTEM_PROMPT",
+        "response": {"refined_claims": [{
+            "index": 1, "verdict": "supported", "confidence": "high",
+            "evidence": [original["evidence"][0] | {"quote": quote}],
+        }]},
+    })
+    baseline = replay_case(fixture)
+    assert baseline["passed"]
     fixture["expected"]["citation_groups"] = {
         text: [[{"source_id": source["result_id"], "quote": quote}]] for text in (claim, other)
     }
-    fixture["pages"] = {source["url"]: {"html": f"<p>{quote}</p>"}}
-    complete = RecordedBoundaries.complete
-
-    def refine(self, **kwargs):
-        if kwargs["system_prompt"] == agent_replay.agent_reasoner.CLAIMS_ONLY_SYSTEM_PROMPT:
-            rid = "b1-q0-museum_notice"
-            self.evidence_prompts.append(("CRITIC_REFINE_SYSTEM_PROMPT", build_evidence_prompt(
-                context={"flagged_claims": [{"claim": claim, "index": 0}]},
-                hits=[source | {"result_id": rid}], fetched_bodies={rid: quote},
-                query=claim, system_prompt="refine", context_limit=32000, output_reserve=4096,
-                playbooks=[], layered=True,
-            )))
-        return complete(self, **kwargs)
-
-    monkeypatch.setattr(RecordedBoundaries, "complete", refine)
-    coverage = replay_case(fixture)["citation_coverage"]
-    assert [(item["claim_sha256"], item["candidate"], item["visible"]) for item in coverage["items"]] == [
-        (fingerprint(claim), "miss", "hit"), (fingerprint(other), "miss", "miss"),
+    result = replay_case(fixture)
+    for key in ("model_calls", "model_call_count", "retrieval_calls", "page_calls"):
+        assert result[key] == baseline[key]
+    assert result["model_calls"][3]["template"] == "CRITIC_REFINE_SYSTEM_PROMPT"
+    assert result["failures"] == [
+        f"citation_quote_or_anchor_mismatch:{fingerprint(claim)}:1:museum_notice:{fingerprint(quote)}"
+    ]
+    coverage = result["citation_coverage"]
+    assert [(item["claim_sha256"], item["candidate"], item["visible"], item["cited"])
+            for item in coverage["items"]] == [
+        (fingerprint(claim), "hit", "miss", "miss"), (fingerprint(other), "hit", "hit", "hit"),
     ]
     assert coverage["counts"]["visible"] == {"hits": 1, "denominator": 2, "unknown": 0}
+
+
+def test_visible_passages_maps_batched_page_excerpts_to_the_recorded_source():
+    source, = load_fixture(FIXTURES / "01_supported.json")["sources"]
+    claim = "博物馆周末开放。"
+    quote = "每周六开放。"
+    rid = "b1-q0-museum_notice"
+    prompt = build_evidence_prompt(
+        context={"flagged_claims": [{"claim": claim, "index": 0}]},
+        hits=[source | {"result_id": rid}], fetched_bodies={rid: quote},
+        query=claim, system_prompt="refine", context_limit=32000, output_reserve=4096,
+        playbooks=[], layered=True,
+    )
+    scope, passages = agent_replay._visible_passages([("CRITIC_REFINE_SYSTEM_PROMPT", prompt)])[0]
+    assert scope == {claim}
+    assert passages[source["result_id"], source["url"]] == [source["snippet"], quote]
 
 
 def test_replay_distinguishes_unknown_stages_from_observed_misses(monkeypatch):
