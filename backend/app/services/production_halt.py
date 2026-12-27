@@ -68,15 +68,16 @@ _PARTIAL = re.compile(
 _MENTION = re.compile(r"网传|传言|传闻|(?:的?消息|的?说法)(?:在网上流传|流传)|引述|曾被指|有人说|据称")
 _DENIED_RUNNING = re.compile(r"否认了?(?:仍)?有(?:任何)?(?:产线|生产线)(?:继续|正常|仍在|在)?(?:生产|运行)")
 _DENIAL_MODIFIER = r"(?:明确|正式|再次)?"
-_FOLLOWUP = re.compile(
-    rf"(?:厂方|公司)?(?:澄清)?(?:{_DENIAL_MODIFIER}否认了?(?:这一说法)?|已?辟谣|这是谣言|(?:此|该|这条)?消息不实)"
-)
 _REPORT_REFERENCE = r"(?:该|这条|此|这一)?(?:消息|说法)"
+_FOLLOWUP = re.compile(
+    rf"(?:厂方|公司)?(?:澄清)?(?:{_DENIAL_MODIFIER}否认了?(?:{_REPORT_REFERENCE})?|已?辟谣|这是谣言|(?:此|该|这条)?消息不实)"
+)
 _SUPPLIER_DISPUTE = re.compile(
     rf"供应商(?:称|表示)?[“‘\"']?(?:{_DENIAL_MODIFIER}否认{_REPORT_REFERENCE}|"
     rf"{_REPORT_REFERENCE}(?:不实|(?:尚|仍)?{_UNVERIFIED})|{_UNVERIFIED}{_REPORT_REFERENCE})"
 )
 _EXPLICIT_REFERENCE = re.compile(r"(?:所指为|指的是)([^，,。；;！？!?\n]+)")
+_HALT_REFERENCE = re.compile(rf"(?:{_SCOPE}|全厂停工|{_NONE_RUNNING})(?:的?(?:消息|说法))?")
 _DIRECT_HALT = re.compile(rf"(?:{_SCOPE}|{_NONE_RUNNING})[”’」』\"']?[，,。；;！!]?$")
 _NON_STATE_ACTION = re.compile(
     r"发布(?:新(?:的)?情况通报|公告|新闻|通告|通知|报告)|召开(?:新闻)?发布会|召开会议|记者询问|公布事故原因"
@@ -173,9 +174,12 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             active = True
         # A supplier's reference attaches to the immediately preceding observation,
         # unless the next clause explicitly identifies a different topic.
-        if active and follows_direct and _SUPPLIER_DISPUTE.search(clause):
+        if active and states and _SUPPLIER_DISPUTE.search(clause):
             reference = _EXPLICIT_REFERENCE.match(text, match.end()) if clause.endswith(("，", ",")) else None
-            if not reference or re.search(r"停产|产线", reference[1]):
+            if reference:
+                if _HALT_REFERENCE.fullmatch(reference[1]) or _PARTIAL.fullmatch(reference[1]):
+                    return None
+            elif follows_direct:
                 return None
         if _OTHER_SUBJECT.search(_SUPPLY_REASON.sub("", clause)):
             if states and "另一家" in clause and not cutoff:
@@ -229,7 +233,7 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             continue
         if stance:
             # Only the immediately preceding direct assertion can be retracted.
-            if not states and _DIRECT_HALT.search(clause):
+            if _DIRECT_HALT.search(clause) or _PARTIAL.search(clause):
                 previous_direct = stance
             states.add(stance)
             pending_mention = False
