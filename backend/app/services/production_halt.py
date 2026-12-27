@@ -32,11 +32,15 @@ _CUTOFF = re.compile(
 _UNRESOLVED_TIME = re.compile(
     rf"{_RELATIVE_TIME}|截至|截止|\d{{1,2}}月\d{{1,2}}日|\d{{1,2}}[时点:：]|[上下]午|当天|随后|之后|小时后|钟头后|傍晚"
 )
+_CONDITION = r"如果|假如|假设|若|如|除非|即便|一旦"
+_UNVERIFIED = r"(?:未(?:经|能|获|得到)?|无法|没有|[尚仍还][待在]|正在|暂无)(?:确认|核实|证实|核查|求证)"
+_QUALIFICATION = re.compile(
+    rf"{_UNVERIFIED}|(?:没有|缺乏|尚无|暂无)(?:确凿|充分)?证据|尚无定论|仅涉及|设备试运行"
+)
+_OTHER_QUESTION = re.compile(rf"(?:原因|出处|来源)(?:尚|仍)?{_UNVERIFIED}")
 _UNCERTAIN = re.compile(
-    r"计划|拟|将|预计|可能|如果|假如|假设|若|如|除非|即便|一旦|是否|[？?]|"
-    r"(?:未(?:经|能|获|得到)?|无法|没有)(?:确认|核实|证实)|"
-    r"(?:尚待|仍待|尚在|还在|正在|仍在)(?:确认|核实|核查|求证|调查)|范围(?:尚不明确|仍待明确|不明)|"
-    r"没有证据|缺乏证据|尚无证据|尚无定论|设备试运行|仅涉及|转述"
+    rf"计划|拟|将|预计|可能|{_CONDITION}|是否|[？?]|"
+    r"(?:尚待|仍待|尚在|还在|正在|仍在)调查|范围(?:尚不明确|仍待明确|不明)|转述"
 )
 _ALL_STOPPED = re.compile(
     rf"{_SCOPE}|"
@@ -62,7 +66,7 @@ _PARTIAL = re.compile(
 _MENTION = re.compile(r"网传|传言|传闻|(?:的?消息|的?说法)(?:在网上流传|流传)|引述|曾被指|有人说|据称")
 _DENIED_RUNNING = re.compile(r"否认了?(?:仍)?有(?:任何)?(?:产线|生产线)(?:继续|正常|仍在|在)?(?:生产|运行)")
 _FOLLOWUP = re.compile(r"(?:厂方|公司)?(?:澄清)?(?:此消息不实|否认)$")
-_QUALIFICATION = re.compile(r"尚无证据|尚无定论|仅涉及|设备试运行|(?:该消息|此事|这一说法|记者).{0,5}(?:未核实|未能确认|未经证实)")
+_CONDITIONAL_PREFIX = re.compile(rf"(?:{_CONDITION})[^。；;！？!?\n]*[，,]$")
 
 
 def _cutoff(text: str) -> tuple[int, ...] | None:
@@ -98,7 +102,13 @@ def _stance(text: str) -> str | None:
     text = re.sub(r'[“”「」『』"\'‘’]', "", text)
     if _UNCERTAIN.search(text):
         return "insufficient"
-    if _DENIED_RUNNING.search(text) or re.search(rf"否认了?没有{_SCOPE}", text):
+    denied = _DENIED_RUNNING.search(text)
+    if denied:
+        suffix = text[denied.end():].rstrip("，,。；;！!")
+        if not re.fullmatch(r"(?:的?(?:消息|说法|报道|传闻))?", suffix):
+            return "insufficient"
+        text = text[:denied.start()]
+    if re.search(rf"否认了?没有{_SCOPE}", text):
         return "supported"
     if re.search(rf"{_SCOPE}(?:的?消息|的?说法)不实(?:这一|这种)说法(?:是|系)谣言", text):
         return "supported"
@@ -110,7 +120,7 @@ def _stance(text: str) -> str | None:
     if _QUALIFIED_NO_LINE.search(remaining):
         return "insufficient"
     refutes = remaining != text or _PARTIAL.search(_NO_LINE_STATEMENT.sub("", remaining))
-    supports = _NO_LINE_STATEMENT.search(remaining) or _ALL_STOPPED.search(remaining)
+    supports = denied or _NO_LINE_STATEMENT.search(remaining) or _ALL_STOPPED.search(remaining)
     if refutes and supports:
         return "insufficient"
     if refutes:
@@ -133,7 +143,8 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
     states = set()
     pending_mention = False
     leading_time = ""
-    for clause in _CLAUSES.findall(text):
+    for match in _CLAUSES.finditer(text):
+        clause = match.group()
         names = _subjects(clause)
         shared = _SHARED_SUBJECT.search(clause)
         if names:
@@ -152,12 +163,15 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             elif leading_time:
                 return None
             continue
-        stance = _stance(clause)
+        state_text = _OTHER_QUESTION.sub("", clause)
+        if _QUALIFICATION.search(state_text):
+            return None
+        stance = _stance(state_text)
         if shared:
             # 均、都、皆 bind the current predicate only. An omitted subject
             # after a shared activity is ambiguous until a factory is named.
             active = False
-        if _QUALIFICATION.search(clause):
+        if stance in ("supported", "refuted") and _CONDITIONAL_PREFIX.search(text, 0, match.start()):
             return None
         timed = leading_time + clause
         leading_time = ""
@@ -199,8 +213,8 @@ def _observation(item: EvidenceItem, plant: str) -> tuple[str, tuple[int, ...] |
         return None
     stance, cutoff = state
     if item.snippet:
-        title_stance = _stance(item.title)
-        if (title_stance == "refuted" and stance == "supported") or re.search(r"未核实|未证实", item.title):
+        title = _OTHER_QUESTION.sub("", item.title)
+        if _QUALIFICATION.search(title) or (_stance(title) == "refuted" and stance == "supported"):
             return None
         if _CUTOFF.search(item.title) and _cutoff(item.title) != cutoff:
             return None

@@ -255,6 +255,10 @@ def test_joint_activity_does_not_assign_later_predicates_to_both_factories(text)
 
 @pytest.mark.parametrize("text", [
     "已全面停产，事故原因仍在调查。",
+    "已全面停产，停产原因尚待核实。",
+    "已全面停产，原因尚未核实。",
+    "已全面停产，若订单恢复再考虑复产。",
+    "若订单恢复。北城区化工厂已全面停产。",
     "已全面停产。何时恢复？",
     "已全面停产，合作公司将负责运输。",
     "已全面停产，其他企业仍正常生产。",
@@ -285,6 +289,46 @@ def test_unrelated_followup_cannot_supply_an_observation_time(tail):
     })
     assert evaluate(item, claim="北城区化工厂截至2026年3月5日12时已经全面停产").verdict == "insufficient"
     assert evaluate(item).verdict == "supported"
+
+
+@pytest.mark.parametrize("text", [
+    "已全面停产，厂方表示尚无法确认。",
+    "并未全面停产，记者无法确认这一说法。",
+    "已全面停产。消息尚未核实。",
+    "已全面停产，停产原因尚待核实且消息未经证实。",
+    "并未全面停产但否认仍有产线继续生产。",
+    "否认仍有产线继续生产棉纱。",
+    "否认仍有生产线继续生产的消息属实。",
+    "否认仍有产线继续生产但其余产线正常运行。",
+    "否认仍有产线继续生产并否认全面停产。",
+    "如果情况允许，仍有产线继续生产。",
+    "若设备修复，截至2026年3月5日12时仍有产线正常生产。",
+    "假设供应中断，截至2026年3月5日12时就会全面停产。",
+    "如果及时整改，就不会全面停产。",
+])
+def test_qualified_observation_cannot_supply_either_side(text):
+    item = SUPPORT.model_copy(update={"title": "生产简报", "snippet": "北城区化工厂" + text})
+    result = evaluate(item)
+    assert (result.verdict, result.confidence, result.evidence) == ("insufficient", "low", [])
+
+
+@pytest.mark.parametrize("text", [
+    "截至2026年3月5日12时已全面停产，消息尚未核实。",
+    "截至2026年3月5日12时并未全面停产，消息尚未核实。",
+    "截至2026年3月5日12时否认仍有产线继续生产棉纱。",
+    "如果情况允许，截至2026年3月5日12时仍有产线继续生产。",
+])
+def test_qualified_source_cannot_raise_confidence_or_create_conflict(text):
+    item = REFUTE.model_copy(update={"title": "生产简报", "snippet": "北城区化工厂" + text})
+    for items in [(SUPPORT, item), (item, SUPPORT)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("supported", "medium")
+        assert [e.url for e in result.evidence] == [SUPPORT.url]
+
+
+def test_unverified_title_qualifies_the_body():
+    item = SUPPORT.model_copy(update={"title": "北城区化工厂全面停产消息仍待核实"})
+    assert evaluate(item).evidence == []
 
 
 def test_time_of_an_unrelated_announcement_does_not_date_the_halt():
