@@ -140,7 +140,7 @@ def test_refinement_keeps_independent_counterevidence_within_eight_hits(monkeypa
         prompts.append(user_prompt)
         return json.dumps({"refined_claims": [{
             "index": 0, "verdict": "refuted", "confidence": "high",
-            "evidence_result_ids": [notice.result_id],
+            "evidence": [{"result_id": notice.result_id, "stance": "refutes", "quote": notice.snippet}],
         }]})
 
     monkeypatch.setattr(reasoner, "_request_completion", complete)
@@ -153,6 +153,7 @@ def test_refinement_keeps_independent_counterevidence_within_eight_hits(monkeypa
     assert notice.result_id in prompts[0].citable_result_ids
     assert revised[0].verdict == "refuted"
     assert [item.url for item in revised[0].evidence] == [notice.url]
+    assert revised[0].evidence[0].stance_quote == notice.snippet
 
 
 def test_refine_rejects_verdict_without_evidence(monkeypatch):

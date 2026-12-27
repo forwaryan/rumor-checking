@@ -1,14 +1,16 @@
 """Tests for the evidence ranker."""
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
 
 from backend.app.services import embedding_ranker, evidence_ranker
-from backend.app.services.evidence_ranker import rank_results, score_result
-from backend.app.services.retrieval_models import SearchResult
+from backend.app.services.evidence_ranker import rank_results, score_result, select_refinement_hits
+from backend.app.services.retrieval_deduper import merge_search_results
+from backend.app.services.retrieval_models import RetrievalBundle, SearchResult
 
 
 def _hit(result_id: str, title: str, snippet: str, tier: str = "B") -> SearchResult:
@@ -23,6 +25,45 @@ def _hit(result_id: str, title: str, snippet: str, tier: str = "B") -> SearchRes
         snippet=snippet,
         source_tier=tier,
     )
+
+
+def test_refinement_fuses_distinct_queries_once_per_page_and_keeps_stable_ties():
+    first = _hit("a", "北岭站", "站台调整")
+    shared = _hit("b", "北岭站", "站台调整")
+    other = replace(_hit("c", "北岭站", "站台调整"), query="北岭站")
+    copies = [replace(first, result_id=f"copy{i}", url=f"{first.url}?utm_source={i}") for i in range(3)]
+    second_route = replace(shared, result_id="b2", query=other.query)
+    raw = (first, shared, other, *copies, second_route)
+    bundle = RetrievalBundle(query="q", raw_results=raw, canonical_results=merge_search_results(raw))
+    hits = select_refinement_hits(bundle, ["北岭站"], {}, limit=2)
+    assert [hit.result_id for hit in hits] == ["b", "a"]
+    assert select_refinement_hits(bundle, ["北岭站"], {}, limit=2) == hits
+
+
+def test_refinement_ignores_reposts_and_ambiguous_raw_ids_as_extra_routes():
+    original = _hit("a", "北岭站", "车站信息")
+    copy = replace(original, result_id="b", query="另一查询", relation_type="repost")
+    collision = replace(copy, relation_type=None)
+    later = _hit("c", "北岭站回应", "列车正常到发")
+    bundle = RetrievalBundle(
+        query="q", raw_results=(original, copy, later),
+        canonical_results=(replace(original, merged_result_ids=("b",)), later),
+    )
+    for raw in (bundle.raw_results, (*bundle.raw_results, collision)):
+        hits = select_refinement_hits(replace(bundle, raw_results=raw), ["北岭站"], {}, limit=1)
+        assert hits == [bundle.canonical_results[0]]
+
+
+def test_refinement_prefers_independent_text_and_reserves_one_response():
+    original = _hit("a", "北岭站停运", "北岭站停运")
+    repost = replace(original, result_id="b", query="转发", relation_type="repost", independence_key="mirror")
+    empty = replace(_hit("c", "北岭站停运", ""), independence_key="index")
+    body = replace(_hit("d", "北岭站", ""), independence_key="rail", query="铁路")
+    response = _hit("e", "北岭站回应", "列车正常到发")
+    bundle = RetrievalBundle(query="q", canonical_results=(original, repost, empty, body, response))
+    hits = select_refinement_hits(bundle, [original.title], {body.result_id: "列车已到站"}, limit=3)
+    assert [hit.result_id for hit in hits] == ["a", "d", "e"]
+    assert bundle.canonical_results == (original, repost, empty, body, response)
 
 
 def test_score_higher_for_matching_content():

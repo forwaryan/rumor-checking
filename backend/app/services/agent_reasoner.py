@@ -1940,7 +1940,7 @@ class LlmAgentReasoner:
         grounded_quotes: set[GroundedQuote] | None = None,
         summary_records: SummaryRecords | None = None,
     ) -> list[ClaimResult]:
-        """Re-judge claims that the critic downgraded against the first eight hits.
+        """Re-judge claims that the critic downgraded against up to eight hits.
 
         Each downgraded claim gets one chance to find grounding among those hits.
         Returns input unchanged when nothing was downgraded or the LLM call fails."""
@@ -1953,10 +1953,12 @@ class LlmAgentReasoner:
         if not downgraded:
             return claim_results
 
-        # Keep the first eight candidates in their existing order. Repeated IDs
-        # resolve to the first record sent to the prompt builder.
+        from backend.app.services.evidence_ranker import select_refinement_hits
+
+        claims = [cr.claim for _, cr in downgraded]
+        hits = select_refinement_hits(retrieval_bundle, claims, fetched_bodies or {}, limit=8)
         candidates: dict[str, SearchResult] = {}
-        for result in retrieval_bundle.canonical_results[:8]:
+        for result in hits:
             candidates.setdefault(result.result_id, result)
 
         model = self._fast_model() if len(downgraded) == 1 else self._reasoning_model()

@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import logging
 import re
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Sequence
 
 from backend.app.core.config import get_settings
-from backend.app.services.retrieval_models import TIER_WEIGHTS, SearchResult
+from backend.app.services.retrieval_models import TIER_WEIGHTS, RetrievalBundle, SearchResult, compact_retrieval_text
+from backend.app.services.retrieval_url import retrieval_url_identity
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +102,70 @@ def _rank_by_tokens(
     scored = [(_score_result(result, ref_tokens, ref_numbers), result) for result in results]
     scored.sort(key=lambda x: x[0], reverse=True)
     return [r for _, r in scored[:limit]]
+
+
+def select_refinement_hits(
+    bundle: RetrievalBundle, claims: Sequence[str], bodies: dict[str, str], limit: int,
+) -> list[SearchResult]:
+    """Fuse claim and per-query ranks only when multiple routes compete for slots."""
+    hits = bundle.canonical_results
+    if limit <= 0:
+        return []
+    if len(hits) <= limit:
+        return list(hits)
+
+    # Raw hits are chronological and include rejected pages. Only use them to
+    # recover additional routes for the same canonical page, never as candidates.
+    routes: dict[tuple[str, str], dict[str, SearchResult]] = defaultdict(dict)
+    raw_counts = Counter(item.result_id for item in bundle.raw_results)
+    raw = {item.result_id: item for item in bundle.raw_results if raw_counts[item.result_id] == 1}
+    unique: dict[str, SearchResult] = {}
+    for hit in hits:
+        if hit.result_id in unique:
+            continue
+        unique[hit.result_id] = hit
+        routes[hit.provider_name, compact_retrieval_text(hit.query)][hit.result_id] = hit
+        page = retrieval_url_identity(hit.url)
+        for merged_id in hit.merged_result_ids:
+            other = raw.get(merged_id)
+            if other and page and not other.is_repost_like and retrieval_url_identity(other.url) == page:
+                routes[other.provider_name, compact_retrieval_text(other.query)][hit.result_id] = hit
+    if len(routes) < 2:
+        return list(hits[:limit])
+
+    # Rebuild ranks from the existing lexical scorer. Search provider order is
+    # lost during chronological merging. Each route contributes at most once.
+    scores: Counter[str] = Counter()
+    rankings = [(claim, unique) for claim in dict.fromkeys(claims)]
+    rankings.extend((query, group) for (_, query), group in routes.items())
+    for query, group in rankings:
+        ranked = _rank_by_tokens(list(group.values()), query, "", len(group))
+        for rank, hit in enumerate(ranked, 1):
+            scores[hit.result_id] += 1 / (60 + rank)
+
+    ranked = sorted(unique.values(), key=lambda hit: scores[hit.result_id], reverse=True)
+    # A response is a lead for investigation, not a verdict. Reserve at most
+    # one slot, then prefer independent sources before filling repeated slots.
+    seen_sources: set[str] = set()
+    selected, deferred = [], []
+    response = None
+    for hit in ranked:
+        source = hit.effective_independence_key
+        has_text = hit.snippet.strip() or bodies.get(hit.result_id, "").strip()
+        if not has_text or hit.is_repost_like:
+            deferred.append(hit)
+            continue
+        if response is None and hit.has_response_signal:
+            response = hit
+        if source in seen_sources:
+            deferred.append(hit)
+            continue
+        selected.append(hit)
+        seen_sources.add(source)
+    selected = (selected + deferred)[:limit]
+    if response and response not in selected:
+        selected[-1] = response
+    return selected
 
 
 def rank_results(
