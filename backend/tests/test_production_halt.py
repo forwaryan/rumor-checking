@@ -443,6 +443,7 @@ def test_other_facts_do_not_change_the_factories_observation(tail):
     ("并未全面停产。供应商称该消息尚未核实，所指为并未全面停产。", SUPPORT),
     ("已全面停产。供应商否认这一说法，指的是北城区化工厂全面停产。", REFUTE),
     ("已全面停产。供应商否认这一说法，指的是“全面停产”。", REFUTE),
+    ("已全面停产。供应商否认这一说法，指的是截至2026年3月5日12时北城区化工厂已全面停产。", REFUTE),
     ("已全面停产。供应商否认这一说法，指的是北城区化工厂截至2026年3月5日12时已全面停产。", REFUTE),
     ("并未全面停产。供应商称该消息尚未核实，所指为北城区化工厂截至2026年3月5日12时并未全面停产。", SUPPORT),
     ("已全面停产。所有产线均已停产。供应商否认这一说法。", REFUTE),
@@ -462,6 +463,10 @@ def test_supplier_dispute_tracks_the_referenced_state(text, opposite):
 @pytest.mark.parametrize("denial_text", [
     "明确否认", "正式否认", "再次否认", "明确否认这一消息", "明确否认该消息，指的是全面停产",
     "明确否认该消息，指的是‘已经全面停产’",
+    "明确否认该消息，指的是截至2026年3月5日12时北城区化工厂已全面停产",
+    "明确否认该消息，指的是北城区化工厂“已全面停产”",
+    "明确否认该消息，指的是北城区化工厂已经全面停产了",
+    "明确否认该消息，所指为北城区化工厂在2026年3月5日12时已全面停产",
     "明确否认该消息，指的是北城区化工厂截至2026年3月5日12时已全面停产",
 ])
 def test_postposed_factory_denial_refutes_the_quoted_halt(denial_text):
@@ -491,6 +496,20 @@ def test_factory_denial_matches_the_proposition_even_after_another_fact(target, 
         assert (result.verdict, result.confidence) == ("conflicting", "medium")
         support, refute = (item, opposite) if expected == "supported" else (opposite, item)
         assert [e.url for e in result.evidence] == [support.url, refute.url]
+
+
+def test_factory_withdrawal_of_refutation_leaves_only_independent_support():
+    item = REFUTE.model_copy(update={
+        "title": "生产简报",
+        "snippet": "北城区化工厂截至2026年3月5日12时并未全面停产。厂方明确否认该消息，"
+        "指的是北城区化工厂截至2026年3月5日12时并未全面停产。",
+    })
+    result = evaluate(item)
+    assert (result.verdict, result.confidence, result.evidence) == ("insufficient", "low", [])
+    for items in [(item, SUPPORT), (SUPPORT, item)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("supported", "medium")
+        assert [e.url for e in result.evidence] == [SUPPORT.url]
 
 
 def test_supplier_state_cannot_decide_factory_state():

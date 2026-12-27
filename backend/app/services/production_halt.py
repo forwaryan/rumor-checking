@@ -153,14 +153,18 @@ def _subjects(text: str) -> set[str]:
 def _reference_stance(target: str, plant: str, cutoff: tuple[int, ...] | None) -> str | None:
     # Consume only the named factory and its observation time. A different
     # subject or a qualifier left in the object must fail the full match.
-    predicate = target.strip('“”「」『』"\'‘’').removeprefix(plant)
+    predicate = re.sub(r'[“”「」『』"\'‘’]', "", target)
+    named_first = predicate.startswith(plant)
+    predicate = predicate.removeprefix(plant)
     if _CUTOFF.search(predicate):
-        predicate = predicate.removeprefix("截至").removeprefix("截止")
+        predicate = re.sub(r"^(?:截至|截止|在|于)", "", predicate)
         time = _CUTOFF.match(predicate)
         if not time or cutoff is None or _cutoff(predicate) != cutoff:
             return None
         predicate = predicate[time.end():]
-    predicate = re.sub(r"的?(?:消息|说法)$", "", predicate)
+        if not named_first:
+            predicate = predicate.removeprefix(plant)
+    predicate = re.sub(r"的?(?:消息|说法)$", "", predicate).removesuffix("了")
     predicate = re.sub(r"^(?:已经|已)", "", predicate)
     if predicate == "全厂停工":
         return "supported"
@@ -199,6 +203,9 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             if reference:
                 next(clauses)
                 target_stance = _reference_stance(reference[1], plant, cutoff)
+                if followup and target_stance == "refuted" and states == {"refuted"}:
+                    # Withdrawing a counter-report leaves no affirmative observation.
+                    return None
                 if target_stance is None or (followup and target_stance != "supported"):
                     continue
                 follows_direct = target_stance
