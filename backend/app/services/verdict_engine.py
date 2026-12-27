@@ -467,6 +467,7 @@ _INJURY_POPULATIONS = {
 _INJURY_DENIAL = re.compile(r"(?:的)?(?:消息|说法|数字|传言)(?:不实|有误|不属实)$")
 _INJURY_NEGATED_COUNT = re.compile(r"(?:并非|不是|没有|并未)(?:为)?\s*$")
 _INJURY_UNCERTAIN_COUNT = re.compile(r"(?:未达(?:到)?|没有达到|不等于|不及|不满|不为|不是只有|不是指|不可能是)\s*$")
+_INJURY_UPPER_LIMIT = re.compile(r"受伤(?:总人数|总数)(?:没有达到|并未达到|未达(?:到)?)\s*$")
 _INJURY_FOLLOWUP = re.compile(
     r"(?:但|此次|本次|以上|该)?(?:受伤总人数|总人数|数字)?(?:统计(?:范围)?)?"
     r"(?:不含|不包括|不包含|排除|仅统计|只统计|仅含|只含|仅包括|只包括|只计算|仅限)"
@@ -483,14 +484,14 @@ def _injury_cutoff_attached(prefix: str) -> bool:
     if len(clauses) < 2:
         return False
     previous = clauses[-2].strip()
-    if len(clauses) >= 3 and previous.endswith("通报") and "事故" not in previous:
+    if len(clauses) >= 3 and previous.endswith(("通报", "通报称")) and "事故" not in previous:
         previous = clauses[-3].strip()
     if not _MEASUREMENT_TIME.search(previous):
         return False
     cutoff = _MEASUREMENT_TIME.sub("", previous).strip()
     if cutoff in {"", "在", "于"}:
         return True
-    return "事故" not in cutoff and bool(re.fullmatch(r"(?:网传|.*通报)?(?:截至|截止到?)(?:当日)?", cutoff))
+    return "事故" not in cutoff and bool(re.fullmatch(r"(?:网传|.*通报)?(?:截至|截止[到至]?)(?:当日)?", cutoff))
 
 
 def _injury_population(tail: str) -> str | None:
@@ -512,17 +513,32 @@ def _injury_population(tail: str) -> str | None:
     return population
 
 
+def _restricts_injury_total(clauses: list[str]) -> bool:
+    for index, clause in enumerate(clauses):
+        restriction = clause.strip()
+        if not _INJURY_FOLLOWUP.match(restriction):
+            continue
+        # An explicit restriction on severe cases belongs to that subtotal.
+        if (index and re.search(r"重伤\s*\d+人$", clauses[index - 1].strip())
+                and re.fullmatch(r"(?:仅|只)统计送医的重伤(?:者|人员)", restriction)):
+            continue
+        return True
+    return False
+
+
 def _aligned_injury_totals(
     expected: _Measurement, snippet: str, population: str,
-) -> list[tuple[_Measurement, str, bool]]:
+) -> tuple[list[tuple[_Measurement, str, bool]], bool]:
     # Match the qualifier to its own total, keeping later subtotals out of the
     # comparison. A linked denial can retract the immediately preceding count.
     totals = []
+    contradictory_correction = False
     sentences = re.split(r"[。！？!?\n]", snippet)
     for position, sentence in enumerate(sentences):
         followup = sentences[position + 1].strip() if position + 1 < len(sentences) else ""
-        if _INJURY_FOLLOWUP.match(followup):
-            continue
+        # A postposed incident name can identify the subject of the restriction.
+        other_incident = re.search(r"的是[^，,；;]+事故$", followup) and expected.context not in followup
+        restricted = _INJURY_FOLLOWUP.match(followup) and not other_incident
         counts = list(_MEASUREMENT.finditer(sentence))
         measurements = _measurements(sentence)
         for index, (count, actual) in enumerate(zip(counts, measurements, strict=True)):
@@ -551,21 +567,35 @@ def _aligned_injury_totals(
                 # A new incident starts a separate report, including its own scope.
                 boundary = next((i for i, part in enumerate(later_clauses)
                                  if "事故" in part and expected.context not in part), len(later_clauses))
-                later_clauses = later_clauses[:boundary]
-                if any(_INJURY_FOLLOWUP.match(part.strip()) for part in later_clauses):
+                if _restricts_injury_total(later_clauses[:boundary]):
                     continue
             tail = sentence[count.end():end]
             scope = _injury_population(tail)
             if scope is None or (population and scope != population) or (not population and scope not in {"", "inclusive"}):
                 continue
-            trailing_denial = bool(_INJURY_DENIAL.search(tail))
-            if _INJURY_UNCERTAIN_COUNT.search(prefix) or (trailing_denial and _INJURY_NEGATED_COUNT.search(prefix)):
+            if restricted:
+                # An aligned correction that both includes and excludes minor
+                # injuries cannot settle the count or be silently discarded.
+                if (actual.corrected and actual.value != expected.value and scope == "inclusive"
+                        and re.fullmatch(r"统计(?:范围)?不(?:含|包括|包含)轻微伤(?:人员|者)?", followup)):
+                    contradictory_correction = True
                 continue
-            denied = actual.denied or trailing_denial
-            if index == len(counts) - 1 and re.fullmatch(r"(?:这一|上述|该|此)(?:数字|说法|消息)不实", followup):
+            trailing_denial = bool(_INJURY_DENIAL.search(tail))
+            linked_denial = index == len(counts) - 1 and bool(re.fullmatch(
+                r"(?:这一|上述|该|此)(?:数字|说法|消息)不实", followup
+            ))
+            if _INJURY_UPPER_LIMIT.search(prefix):
+                # A strict upper bound excludes equality at the stated threshold.
+                # It supplies no replacement count and cannot be negated again.
+                if actual.value != expected.value or trailing_denial or linked_denial:
+                    continue
                 denied = True
+            else:
+                if _INJURY_UNCERTAIN_COUNT.search(prefix) or (trailing_denial and _INJURY_NEGATED_COUNT.search(prefix)):
+                    continue
+                denied = actual.denied or trailing_denial or bool(linked_denial)
             totals.append((actual, scope, denied))
-    return totals
+    return totals, contradictory_correction
 
 
 class VerdictEngine:
@@ -1236,11 +1266,14 @@ class VerdictEngine:
         differing = []
         denials = []
         corrections = []
+        ambiguous = []
         # Both replay and direct evidence must select the same aligned sources.
         ranked = sorted(evidence_pool, key=lambda item: (TIER_PRIORITY.get(item.source_tier, 99), item.url))
         for item in ranked:
-            totals = _aligned_injury_totals(expected, item.snippet, population)
+            totals, contradictory = _aligned_injury_totals(expected, item.snippet, population)
             if not totals:
+                if contradictory and item.source_tier in HIGH_TRUST_SOURCE_TIERS:
+                    ambiguous.append(item)
                 continue
             # A replacement can supersede the old count only if it is comparable.
             replacements = [(m, scope, denied) for m, scope, denied in totals
@@ -1283,6 +1316,8 @@ class VerdictEngine:
                     self._injury_conflict_pair(high_denials, high_support))
         if high_denials:
             return rejected, self._confidence_from_high_trust_hits(high_denials), "高可信来源明确否认该受伤总人数。", high_denials[:2]
+        if high_support and ambiguous:
+            return "insufficient", "low", "更正材料对轻微伤的统计范围前后矛盾，无法确认总人数。", [high_support[0], ambiguous[0]]
         if high_support:
             return confirmed, self._confidence_from_high_trust_hits(high_support), "高可信来源确认该时点的受伤总人数。", high_support[:2]
         return "insufficient", "low", "缺少足以确认该时点和统计范围内受伤总人数的材料。", (supporting + denials + differing)[:2]

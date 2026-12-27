@@ -520,6 +520,77 @@ def test_injury_total_with_uncertain_negation_is_conservative(injury_totals, mod
     assert_injury_verdict(injury_totals, [first], "insufficient", "low", [], claim=claim)
 
 
+@pytest.mark.parametrize("prefix", ["截止至2026年8月5日18时，", "截至2026年8月5日18时，据应急部门通报称，"])
+@pytest.mark.parametrize("corrected", [False, True])
+def test_injury_cutoff_preserves_opposing_total(injury_totals, prefix, corrected):
+    first, second = injury_totals.retrieval_results
+    body = prefix + second["snippet"].split("，", 1)[1]
+    if corrected:
+        body = body.replace("为3人", "实际为3人")
+    report = dict(second, snippet=body)
+    if corrected:
+        assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+        assert_injury_verdict(injury_totals, [first, report], "refuted", "high", [report])
+        claim = injury_totals.raw_input + "的说法不实"
+        assert_injury_verdict(injury_totals, [first, report], "supported", "high", [report], claim=claim)
+    else:
+        assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [report, first])
+
+
+@pytest.mark.parametrize("limit", ["没有达到", "并未达到", "未达到", "未达"])
+@pytest.mark.parametrize("scope", ["", "，包括全部轻微伤人员"])
+def test_injury_upper_limit_excludes_exact_total(injury_totals, limit, scope):
+    first, second = injury_totals.retrieval_results
+    body = first["snippet"].split("为5人")[0] + limit + "5人" + scope + "。"
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [report, first])
+    claim = injury_totals.raw_input + "的说法不实"
+    assert_injury_verdict(injury_totals, [report], "supported", "high", [report], claim=claim)
+
+
+@pytest.mark.parametrize("limit", ["没有达到6人", "没有达到5人的说法不实", "尚未达到5人"])
+def test_injury_upper_limit_does_not_supply_an_exact_count(injury_totals, limit):
+    first, second = injury_totals.retrieval_results
+    report = dict(second, snippet=first["snippet"].replace("为5人", limit))
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+
+
+@pytest.mark.parametrize("original, replacement", [
+    ("截至", "通报发布时间为"), ("截至", "白港事故结案于"),
+    ("18时，", "18时，白港事故通报称，"), ("18时，", "19时，据应急部门通报称，"),
+    ("包括全部轻微伤人员", "不含轻微伤"),
+])
+def test_injury_upper_limit_requires_aligned_time_and_scope(injury_totals, original, replacement):
+    first, second = injury_totals.retrieval_results
+    body = first["snippet"].replace("为5人", "没有达到5人").replace(original, replacement)
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("suffix", [
+    "；仅统计送医的重伤者。", "；仅统计送医的重伤者，轻伤另计。",
+    "。统计范围仅限送医人员的是林城隧道事故。",
+])
+def test_injury_subtotal_restriction_keeps_opposing_total(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    report = dict(second, snippet=second["snippet"].rstrip("。") + "；其中重伤2人" + suffix)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [report, first])
+
+
+@pytest.mark.parametrize("restriction", ["统计范围不含轻微伤", "统计不含轻微伤"])
+def test_injury_contradictory_correction_prevents_one_sided_confidence(injury_totals, restriction):
+    first, second = injury_totals.retrieval_results
+    body = second["snippet"].replace("为3人", "实际为3人") + restriction + "。"
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "insufficient", "low", [first, report])
+    denial = first["snippet"].replace("为5人", "并非5人")
+    report = dict(second, snippet=denial + body)
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
 def test_context_challenges_cover_all_labels_and_nonempty_uncertainty():
     snapshots = iter_snapshots(CONTEXT_CHALLENGE_DIR)
     assert len(snapshots) == 8
