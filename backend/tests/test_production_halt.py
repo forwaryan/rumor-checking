@@ -152,6 +152,81 @@ def test_running_lines_and_direct_denials_refute_full_halt(snippet):
     assert evaluate(item).verdict == "refuted"
 
 
+@pytest.mark.parametrize("text", [
+    "全面停产的消息不实。",
+    "澄清：“全面停产”消息不实。",
+    "否认“全面停产”的传闻。",
+    "否认已经全面停产。",
+    "全面停产的消息并不属实。",
+    "没有产线继续生产的说法不实。",
+    "否认‘没有任何产线继续生产’的说法。",
+    "澄清全面停产是谣言。",
+    "全面停产的消息并非事实。",
+    "辟谣：全面停产是假的。"
+    "并未实现全面停产。",
+    "没有一条生产线停止生产。",
+])
+def test_denial_applies_to_the_entire_quoted_proposition(text):
+    item = REFUTE.model_copy(update={"title": "生产动态", "snippet": "北城区化工厂" + text})
+    result = evaluate(item)
+    assert (result.verdict, result.confidence) == ("refuted", "medium")
+    assert [e.url for e in result.evidence] == [item.url]
+
+
+@pytest.mark.parametrize("text", [
+    "尚无法确认是否全面停产。",
+    "回应“全面停产”传闻，记者未能确认。",
+    "全面停产的消息尚待核实。",
+    "全面停产消息未经核实。",
+    "全面停产的消息尚在核实。",
+    "回应网传“全面停产”一事，称正在调查。",
+    "有人说全面停产，记者还在核实。",
+    "没有任何产线继续生产的证据。",
+    "没有产线继续生产，但仍有设备试运行。",
+    "全面停产，另一家公司仍在生产。",
+    "全面停产的消息仍待确认。",
+    "没有证据证明全面停产。",
+    "全面停产的传闻未获确认。",
+    "据称全面停产，记者未能核实。",
+    "全面停产是谣言吗？",
+    "没有产线继续生产的证据。",
+    "没有产线继续生产化肥。",
+    "没有其他产线继续生产。",
+    "正常运行，南城化工有限公司全面停产。",
+    "仍在生产，而另一家公司全面停产。",
+    "已全面停产，另一家公司截至2026年3月5日12时仍在生产。",
+])
+def test_incomplete_or_unrelated_predicate_cannot_decide_factory_state(text):
+    item = SUPPORT.model_copy(update={"title": "生产动态", "snippet": "北城区化工厂" + text})
+    result = evaluate(item)
+    assert (result.verdict, result.confidence, result.evidence) == ("insufficient", "low", [])
+
+
+def test_shared_predicate_applies_to_both_named_factories():
+    item = SUPPORT.model_copy(update={"title": "生产动态", "snippet": "北城区化工厂与南城区化工厂均全面停产。"})
+    for claim in (CLAIM, CLAIM.replace("北城区", "南城区")):
+        result = evaluate(item, claim=claim)
+        assert result.verdict == "supported"
+        assert [e.url for e in result.evidence] == [item.url]
+
+
+def test_denial_and_confirmation_at_same_time_are_opposite_stances():
+    denial = REFUTE.model_copy(update={
+        "title": "北城区化工厂全面停产",
+        "snippet": "北城区化工厂截至2026年3月5日12时全面停产的消息不实。",
+    })
+    for items in [(SUPPORT, denial), (denial, SUPPORT)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("conflicting", "medium")
+        assert [e.url for e in result.evidence] == [SUPPORT.url, denial.url]
+
+
+def test_same_source_opposing_reports_cannot_create_a_conflict_with_a_third_source():
+    duplicate = REFUTE.model_copy(update={"url": SUPPORT.url})
+    independent = SUPPORT.model_copy(update={"url": "https://city.example.com/news", "source_name": "城市日报"})
+    assert evaluate(SUPPORT, duplicate, independent).verdict == "insufficient"
+
+
 def test_same_publisher_cannot_raise_confidence_or_supply_both_sides():
     another = SUPPORT.model_copy(update={"url": SUPPORT.url + "?copy=1"})
     result = evaluate(SUPPORT, another)
