@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -249,6 +249,16 @@ _MEASUREMENT_NOISE = re.compile(
 )
 
 
+# A statement about publishing a plan has a different predicate from carrying it out.
+# Match the action next to the percentage, within the same clause.
+_LAYOFF_PLAN_DENIAL = re.compile(
+    r"(?P<subject>.+?)(?:回复称|回应称|表示|称)?(?:尚未|并未|未曾|未|没有)"
+    r"(?:发布|公布|宣布|有)(?:任何)?\s*$"
+)
+_LAYOFF_UNCONFIRMED = re.compile(r"(?:尚未|未|没有|无法|不能)确认|未证实|待确认|网传|据称")
+_LAYOFF_ANNOUNCEMENT = re.compile(r"(?:否认|没有|并未|未曾|未|已)?(?:宣布|发布|公布)(?:了)?\s*$")
+
+
 def _measurement_context(text: str) -> str:
     return _MEASUREMENT_NOISE.sub("", _MEASUREMENT_TIME.sub("", text)).strip()
 
@@ -265,6 +275,7 @@ class _Measurement:
     bounded: bool
     corrected: bool
     denied: bool
+    layoff_action: str = ""
 
 
 def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]:
@@ -353,15 +364,88 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                 scale = {None: 1, "百": 100, "千": 1000, "万": 10000, "亿": 100000000}[match.group("scale")]
                 unit = match.group("unit")
                 unit = "person" if unit in {"人", "名", "位"} else unit
+                layoff_action = ""
+                if attribute == "layoffs" and unit == "%":
+                    plan = re.fullmatch(r"\s*裁员(?:计划|安排)\s*", clause[match.end():local_end])
+                    denial = _LAYOFF_PLAN_DENIAL.fullmatch(prefix) if plan else None
+                    announcement = _LAYOFF_ANNOUNCEMENT.search(prefix)
+                    if _LAYOFF_UNCONFIRMED.search(local):
+                        layoff_action = "uncertain"
+                    elif denial:
+                        layoff_action = "announcement"
+                        context = _measurement_context(denial.group("subject"))
+                        denied = True
+                    elif announcement:
+                        layoff_action = "announcement"
+                        context = _measurement_context(prefix[:announcement.start()])
+                        denied |= announcement.group().startswith(("否认", "没有", "并未", "未"))
+                    elif plan and prefix.endswith("没有"):
+                        layoff_action = "announcement"
                 current = _Measurement(Decimal(match.group("value")) * scale,
                                        unit, attribute, scope, context, time, period,
-                                       bool(_MEASUREMENT_BOUND.search(local)), correction, denied)
+                                       bool(_MEASUREMENT_BOUND.search(local)), correction, denied, layoff_action)
                 measurements.append(current)
                 inherited = current
     return measurements
 
 
+def _item_measurements(item: EvidenceItem) -> list[_Measurement]:
+    title_measurements = _measurements(item.title)
+    contexts = {measurement.context for measurement in title_measurements}
+    default_context = next(iter(contexts)) if len(contexts) == 1 else ""
+    title_subjects = extract_subject_anchors(item.title)
+    if not default_context and len(title_subjects) == 1:
+        default_context = title_subjects[0]
+    body = _measurements(item.snippet, default_context=default_context)
+    company_references = {"公司", "该公司", "本公司"}
+    if any(m.layoff_action and m.context in company_references for m in body):
+        # Resolve a company reference only if the item names one entity. A heading
+        # may contain a leading inquiry attribution or repeat the announcement verb.
+        title = re.sub(r"^[^，。；：]{1,12}问询后", "", item.title)
+        title = re.sub(r"(?:已经|已)?(?:宣布|公布|发布)裁员", "裁员", title)
+        subjects = set(extract_subject_anchors(title) + extract_subject_anchors(item.snippet)) - company_references
+        if item.source_tier == "S" and item.source_name:
+            subjects.add(item.source_name)
+        if len(subjects) == 1:
+            company = subjects.pop()
+            body = [replace(m, context=company) if m.layoff_action and m.context in company_references else m
+                    for m in body]
+
+    # A headline can repeat the claim that the body denies or leaves unconfirmed.
+    qualified = {(m.context, m.value, m.time, m.scope) for m in body
+                 if m.layoff_action == "uncertain" or (m.layoff_action == "announcement" and m.denied)}
+    return [m for m in title_measurements if not (
+        m.layoff_action == "announcement" and not m.denied and (m.context, m.value, m.time, m.scope) in qualified
+    )] + body
+
+
+def _layoff_percentage_signals(
+    expected: _Measurement, item: EvidenceItem, supports: bool, refutes: bool, claim_is_negative: bool,
+) -> tuple[bool, bool]:
+    measurements = _item_measurements(item)
+    if not expected.layoff_action and not any(
+        m.layoff_action == "uncertain" or (m.layoff_action == "announcement" and m.denied)
+        for m in measurements
+    ):
+        return supports, refutes
+    # Rebuild the signals from the aligned assertion. A comment about a screenshot
+    # or an unconfirmed plan must not supply polarity to another measurement.
+    same = [m for m in measurements if _same_measurement_relation(expected, m)
+            and not m.bounded and m.value == expected.value]
+    if expected.layoff_action == "announcement":
+        positive = any(not m.denied for m in same)
+        negative = any(m.denied for m in same)
+        return (negative, positive) if claim_is_negative else (positive, negative)
+    return supports and bool(same), refutes and bool(same)
+
+
 def _same_measurement_relation(expected: _Measurement, actual: _Measurement) -> bool:
+    if expected.attribute == "layoffs" and expected.unit == "%":
+        if actual.layoff_action == "uncertain" or expected.layoff_action == "uncertain":
+            return False
+        if expected.layoff_action == "announcement" or (actual.layoff_action == "announcement" and actual.denied):
+            if actual.layoff_action != expected.layoff_action or expected.context != actual.context:
+                return False
     # Missing scope, date or period is uncertainty, not a wildcard. Named
     # contexts must align locally; a different entity elsewhere in the document
     # cannot borrow the claim subject from the first sentence.
@@ -696,6 +780,7 @@ class VerdictEngine:
         if not claim_terms:
             return "insufficient", "low", "当前 claim 过于模糊，无法与公开来源稳定对齐。", []
 
+        claim_measurements = _measurements(normalized_claim)
         claim_is_negative = self._contains_claim_negation(normalized_claim)
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
         full_scope_claim = any(marker in claim_text or marker in normalized_claim for marker in FULL_SCOPE_CLAIM_MARKERS)
@@ -729,8 +814,14 @@ class VerdictEngine:
                 free_price_claim=free_price_claim,
                 subject_anchors=subject_anchors,
                 anchor_context=item.source_name,
-                measurement_attributes=frozenset(item.attribute for item in _measurements(normalized_claim)),
+                measurement_attributes=frozenset(m.attribute for m in claim_measurements),
             )
+            if matched_segment and len(claim_measurements) == 1:
+                expected = claim_measurements[0]
+                if expected.attribute == "layoffs" and expected.unit == "%":
+                    segment_supports, segment_refutes = _layoff_percentage_signals(
+                        expected, item, segment_supports, segment_refutes, claim_is_negative,
+                    )
             if matched_segment:
                 relevant.append(item)
                 if segment_supports:
@@ -1114,14 +1205,7 @@ class VerdictEngine:
         aligned: set[int] = set()
         uncertain = False
         for item in evidence_pool:
-            title_measurements = _measurements(item.title)
-            contexts = {measurement.context for measurement in title_measurements}
-            default_context = next(iter(contexts)) if len(contexts) == 1 else ""
-            if not default_context:
-                title_subjects = extract_subject_anchors(item.title)
-                if len(title_subjects) == 1:
-                    default_context = title_subjects[0]
-            measurements = title_measurements + _measurements(item.snippet, default_context=default_context)
+            measurements = _item_measurements(item)
             for index, expected in enumerate(claim_measurements):
                 comparable = [measurement for measurement in measurements
                               if _same_measurement_relation(expected, measurement)]
