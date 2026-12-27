@@ -15,10 +15,9 @@ from backend.app.models.schemas import (
     NormalizedEvent,
 )
 from backend.app.services.claim_correction import annotate_claim_corrections
-from backend.app.services.claim_extractor import COMPATIBILITY_HINTS
+from backend.app.services.claim_extractor import ACTION_MARKERS, CONNECTOR_SPLIT_PATTERN, OFFICIAL_RESPONSE_MARKERS
 from backend.app.services.entity_anchor import (
     ENTITY_PATTERN,
-    ENTITY_SUFFIXES,
     candidate_matches_subject_anchors,
     extract_subject_anchors,
     text_contains_subject_mismatch,
@@ -450,26 +449,10 @@ STRONG_OVERLAP_TERMS = {
     "整改",
 }
 TIER_PRIORITY = {"S": 0, "A": 1, "B": 2, "C": 3}
-
-# Scope boundaries in evidence include speakers and institutions that are not
-# themselves eligible as the claim's single entity anchor.
-_EVENT_ACTOR = re.compile(
-    rf"[\u4e00-\u9fffA-Za-z0-9]{{1,24}}?(?:{'|'.join(ENTITY_SUFFIXES)}|[中小]学|[初高]中|幼儿园|教授|老师|校长|医生|院长)"
-    r"|(?:邻校|外校|他校|其他学校|另一所学校|个人|学生|老师|教授|医生|记者)"
-)
-_REPORTER = re.compile(r"(?:(?:发布)?(?:公告|通报|报道)|称|表示|指出|透露)(?:称)?[：:]?\s*|[：:]\s*")
-_CO_ACTOR = re.compile(r"(?:和|与|及|以及|、|同)\s*")
-_CONDITIONAL = re.compile(r"若|如果|假如|倘若|一旦|假设|要是|如.+(?:将|会|则)|只有.+才")
-# A backward reference can have an attribution or a verification lead. A
-# clause naming a new event (e.g. ...的消息) has its own scope.
-_VERIFICATION = r"经[^，,。]{0,6}?(?:核实|核查)"
-_FOLLOWUP_DENIAL = re.compile(
-    r"(?:不实|不属实|系谣言|否认|辟谣|这是不实消息)$"
-    r"|(?:否认|辟谣)了?(?:这条|该|上述|这一)?(?:消息|传闻|传言|说法|报道|这件事)$"
-)
-_DISTRIBUTION = re.compile(r"和|与|及|、")
-# A named company or college can satisfy a generic object only under the
-# same predicate. Keep this directional so a generic report cannot identify it.
+_CONDITION = re.compile(r"若|如果|假如|倘若|一旦|假设|要是|只有.+才")
+_EVENT_ALIASES = (("举办", "举行"), ("恢复", "重启"), ("开设", "设立"), ("停课", "停止上课"))
+_COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PATTERN.pattern)
+_SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
 
@@ -716,24 +699,28 @@ class VerdictEngine:
         if resolution_result is not None:
             return resolution_result
 
-        claim_is_negative = self._contains_claim_negation(normalized_claim)
+        claim_terms = self._extract_terms(normalized_claim)
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
         measurement_attributes = frozenset(item.attribute for item in _measurements(normalized_claim))
-        event_subject = ""
-        event = ""
         generic_event = None
-        claim_terms = self._extract_terms(normalized_claim)
+        event = ""
+        event_alias = ""
         if len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
             anchor = subject_anchors[0].lower()
             if normalized_claim.startswith(anchor) and ENTITY_PATTERN.fullmatch(anchor):
-                # The institution establishes identity, not which event took place.
-                event = normalized_claim[len(anchor):].strip()
-                # Polarity alone must not align two unrelated denials.
-                event = re.sub(r"^(?:并未|没有|否认|辟谣)", "", event)
-                event_terms = self._extract_terms(event)
-                if event_terms:
-                    event_subject = anchor
+                rest = normalized_claim[len(anchor):].strip()
+                rest = re.sub(r"^(?:并未|没有|否认|辟谣)", "", rest)
+                event_terms = self._extract_terms(rest)
+                if event_terms and not _COMPOUND_CLAIM.search(rest) and not _CONDITION.search(rest):
+                    event = rest
                     claim_terms = event_terms
+                    for action, alias in _EVENT_ALIASES:
+                        if event.startswith(action):
+                            event_alias = alias + event[len(action):]
+                            break
+                        if event.startswith(alias):
+                            event_alias = action + event[len(alias):]
+                            break
                     category = _GENERIC_OBJECTS.get(event[-2:])
                     if category and len(event) >= 4:
                         generic_event = re.compile(
@@ -742,6 +729,7 @@ class VerdictEngine:
         if not claim_terms:
             return "insufficient", "low", "当前 claim 过于模糊，无法与公开来源稳定对齐。", []
 
+        claim_is_negative = self._contains_claim_negation(normalized_claim)
         full_scope_claim = any(marker in claim_text or marker in normalized_claim for marker in FULL_SCOPE_CLAIM_MARKERS)
         supporting: list[EvidenceItem] = []
         refuting: list[EvidenceItem] = []
@@ -774,9 +762,9 @@ class VerdictEngine:
                 subject_anchors=subject_anchors,
                 anchor_context=item.source_name,
                 measurement_attributes=measurement_attributes,
-                event_subject=event_subject,
-                event=event,
                 generic_event=generic_event,
+                event=event,
+                event_alias=event_alias,
             )
             if matched_segment:
                 relevant.append(item)
@@ -838,15 +826,7 @@ class VerdictEngine:
                 confidence = self._confidence_from_high_trust_hits(refuting_high_trust)
                 return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", (refuting + supporting)[:2]
             confidence = "medium" if (supporting_high_trust or refuting_high_trust) else "low"
-            # A single article can contain both positions. Preserve the first
-            # citation for each URL before applying the two-source budget.
-            selected = refuting + supporting
-            if event_subject:
-                by_url: dict[str, EvidenceItem] = {}
-                for item in selected:
-                    by_url.setdefault(item.url, item)
-                selected = list(by_url.values())
-            return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", selected[:2]
+            return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", (refuting + supporting)[:2]
         if refuting:
             high_trust_hits = [item for item in refuting if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
             if self._has_any_high_trust_hit(high_trust_hits):
@@ -1038,115 +1018,51 @@ class VerdictEngine:
         return ordered
 
     @staticmethod
-    def _event_actors(clause: str, subject: str, action: str) -> tuple[list[str], str]:
-        # An institution following a predicate is an object. A reporting
-        # verb, in contrast, can introduce the subject of the reported event.
-        text = clause.lower().translate(str.maketrans('', '', '“”"'))
-        # A reporting lead may include punctuation or an attribution. Use the
-        # literal subject as the boundary, independent of the lead's wording.
-        first = _EVENT_ACTOR.match(text)
-        lead, found, _ = text.partition(subject)
-        if found and action not in lead and (not first or first.end() >= len(lead) + len(subject)):
-            text = text[len(lead):]
-            first = _EVENT_ACTOR.match(text)
-        if not first or (first.group() != subject and action in first.group()):
-            return [], text
-        if first.group() != subject and (first.group().startswith("该") or _CO_ACTOR.search(first.group())):
-            return [], text
-        rest = text[first.end():].lstrip()
-        report = _REPORTER.match(rest)
-        if report and (reported := _EVENT_ACTOR.match(rest, report.end())):
-            first = reported
-            rest = rest[first.end():].lstrip()
-        names = [first.group()]
-        while (join := _CO_ACTOR.match(rest)) and (other := _EVENT_ACTOR.match(rest, join.end())):
-            names.append(other.group())
-            rest = rest[other.end():].lstrip()
-        return names, rest
-
-    def _event_clauses(self, sentence: str, subject: str, source_name: str, event: str) -> list[str]:
-        # Omitted subjects carry across commas, never across sentence boundaries.
-        action = event[:2]
-        active = subject in source_name
-        adjacent = False
-        clauses = []
-        pending = []
-        conditional = False
-        for clause in re.split(r"[，,]", sentence):
-            same_subject = active and adjacent
-            adjacent = False
-            names, predicate = self._event_actors(clause.strip(), subject, action)
-            if pending and (not predicate or predicate.startswith(("都", "均", "皆", "共同", "分别"))):
-                names = pending + names
-            pending = names if not predicate else []
-            if names:
-                active = any(subject in extract_subject_anchors(name) for name in names)
-            # A comma can separate a condition from its consequence. A complete
-            # conditional in one clause leaves the next assertion independent.
-            if _CONDITIONAL.search(clause):
-                conditional = not re.search(r"将|会|则|就|才", clause)
-                continue
-            if conditional:
-                conditional = False
-                # An independently dated denial can qualify the conditional.
-                if not (
-                    predicate.startswith(TIME_SENSITIVE_CLAIM_MARKERS)
-                    and self._contains_evidence_refutation(predicate)
-                ):
-                    continue
-            if not active or not predicate:
-                continue
-            if same_subject and re.fullmatch(_VERIFICATION, predicate):
-                adjacent = True
-                continue
-            if len(names) > 1 and predicate.startswith("分别"):
-                parts = _DISTRIBUTION.split(predicate.removeprefix("分别"))
-                if len(parts) > 1:
-                    if len(parts) != len(names):
-                        continue
-                    index = next(i for i, name in enumerate(names) if subject in extract_subject_anchors(name))
-                    predicate = parts[index]
-                    if event[2:] and predicate == event[2:] and parts[0].startswith(action):
-                        predicate = action + predicate
-            if not names and predicate.startswith("其他"):
-                active = False
-                continue
-            # A role such as 院方 can refer back only to a compatible subject.
-            if not names:
-                for prefix, hints in COMPATIBILITY_HINTS.items():
-                    if predicate.startswith(prefix):
-                        if subject.endswith(hints):
-                            names = [subject]
-                        else:
-                            active = False
-                        break
-            if not active:
-                continue
-            if not names and clauses and event in clauses[-1]:
-                # A competing assertion needs a clear link to the previous
-                # subject. Ordinary modifiers on the first occurrence do not.
-                lead, found, _ = predicate.partition(event)
-                if found and lead and not (
-                    lead.startswith(CLAIM_NEGATION_MARKERS + TIME_SENSITIVE_CLAIM_MARKERS)
-                    or lead.endswith(("否认", "辟谣", "已"))
-                    or (report := _REPORTER.search(lead)) and report.end() == len(lead)
-                ):
-                    continue
-                if action not in predicate and not self._contains_evidence_refutation(predicate):
-                    active = False
-            # Keep a denial with its object, or with its immediate antecedent
-            # when it refers back without naming a separate event.
-            follows_denial = same_subject and clauses[-1].endswith(("否认", "辟谣"))
-            refers_back = action not in predicate and "的" not in predicate and _FOLLOWUP_DENIAL.search(predicate)
-            if follows_denial or (same_subject and refers_back):
-                clauses[-1] += "，" + predicate
-            elif not names and event + "的" in predicate and not self._contains_evidence_refutation(predicate):
-                # A nominal reference to an event is not an assertion of it.
-                continue
+    def _direct_event_segment(segment: str, subject: str, event: str) -> str:
+        # Only the assertion outside the condition can supply a stance.
+        condition = _CONDITION.search(segment)
+        if condition and segment.startswith(subject) and condition.start() < len(subject):
+            condition = _CONDITION.search(segment, len(subject))
+        if condition:
+            before = segment[:condition.start()]
+            if event in before:
+                segment = before
             else:
-                clauses.append(predicate)
-            adjacent = True
-        return clauses
+                tail = re.split(r"[，,]", segment[condition.end():])[-1].strip()
+                if not tail.startswith(TIME_SENSITIVE_CLAIM_MARKERS):
+                    return ""
+                # A time reference alone does not turn a future consequence
+                # into an assertion. Require a dated denial or a completed act.
+                if not any(marker in tail for marker in CLAIM_NEGATION_MARKERS) and "已" not in tail:
+                    return ""
+                segment = before + tail
+
+        before, direct, tail = segment.partition(event)
+        if not direct or subject not in before:
+            return segment
+        prefix, _, between = before.rpartition(subject)
+        # An intervening institution blocks attribution unless the predicate
+        # is explicitly shared. Never infer a new actor from an adverb.
+        if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
+            return ""
+        if tail.startswith(("，", ",")):
+            followup = re.split(r"[，,]", tail[1:], maxsplit=1)[0].strip()
+            repeated_subject = followup.startswith(subject)
+            followup = followup.removeprefix(subject)
+            other_action = any(
+                action in followup for action in ACTION_MARKERS
+                if action not in OFFICIAL_RESPONSE_MARKERS and action not in CLAIM_NEGATION_MARKERS
+            )
+            other_event = other_action or event[:2] in followup or (
+                repeated_subject and followup.startswith(("并未", "没有"))
+            )
+            if ENTITY_PATTERN.search(followup) or (event not in followup and other_event):
+                segment = before + direct
+        # A fully repeated institution can introduce a separate event. Keep a
+        # denial immediately before its object and same-event contradictions.
+        if subject in prefix and event not in tail and not prefix.rstrip("，, ").endswith(("否认", "辟谣")):
+            return subject + segment.rpartition(subject)[2]
+        return segment
 
     def _segment_evidence_alignment(
         self,
@@ -1159,9 +1075,9 @@ class VerdictEngine:
         subject_anchors: list[str] | None = None,
         anchor_context: str | None = None,
         measurement_attributes: frozenset[str] = frozenset(),
-        event_subject: str = "",
-        event: str = "",
         generic_event: re.Pattern[str] | None = None,
+        event: str = "",
+        event_alias: str = "",
     ) -> tuple[bool, bool, bool]:
         matched_segment = False
         segment_supports = False
@@ -1173,13 +1089,7 @@ class VerdictEngine:
         # overlap or support/refute scoring — those must stay driven by the segment
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
-        segments = re.split(r"[。！？!?；;\n]", segment_text)
-        if event_subject:
-            segments = [
-                clause for sentence in segments
-                for clause in self._event_clauses(sentence, event_subject, anchor_context_norm, event)
-            ]
-        for segment in segments:
+        for segment in re.split(r"[。！？!?；;\n]", segment_text):
             if measurement_attributes:
                 # Do not borrow polarity from a separately quantified attribute:
                 # "招聘2000人，工资并非8000元" still supports the hiring count.
@@ -1190,25 +1100,33 @@ class VerdictEngine:
                         continue
                     clauses.append(clause)
                 segment = "，".join(clauses)
+            if event and subject_anchors:
+                subject = subject_anchors[0].lower()
+                if subject not in segment and subject not in anchor_context_norm and ENTITY_PATTERN.search(segment):
+                    continue
+                matched_event = event_alias if event_alias and event_alias in segment and event not in segment else event
+                segment = self._direct_event_segment(segment, subject, matched_event)
+                if not segment:
+                    continue
             haystack = self._normalize_claim(segment)
             overlap = self._overlap_terms(claim_terms, haystack)
             if not haystack:
                 continue
+            if event_alias and event_alias in haystack:
+                overlap = claim_terms
             if generic_event and generic_event.search(haystack):
                 overlap = claim_terms
             if not self._has_sufficient_overlap(claim_terms, overlap):
-                if event_subject or not (full_scope_claim and self._contains_evidence_refutation(haystack)):
+                if event or not (full_scope_claim and self._contains_evidence_refutation(haystack)):
                     continue
             matched_segment = True
             if self._disclaims_subject(segment) or self._disclaims_subject(haystack):
                 continue
-            if not event_subject and anchor_cores and not any(
+            if anchor_cores and not any(
                 core in segment or core in anchor_context_norm for core in anchor_cores
             ):
                 continue
             evidence_is_negative = self._contains_evidence_refutation(haystack)
-            if event_subject and re.search(r"(?:均|都|皆)未", haystack):
-                evidence_is_negative = True
             if free_price_claim:
                 if not _FREE_PRICE_EVIDENCE.search(haystack):
                     continue
@@ -1216,9 +1134,8 @@ class VerdictEngine:
             if not evidence_is_negative and self._is_context_only_segment(haystack):
                 continue
             if claim_is_negative and not evidence_is_negative:
-                if not self._has_negative_claim_refutation_overlap(overlap) and not (
-                    event_subject and (overlap == claim_terms or len(overlap) >= 2)
-                ):
+                exact_event = event and (overlap == claim_terms or event in haystack.replace("了", ""))
+                if not exact_event and not self._has_negative_claim_refutation_overlap(overlap):
                     continue
             if claim_is_negative == evidence_is_negative:
                 segment_supports = True

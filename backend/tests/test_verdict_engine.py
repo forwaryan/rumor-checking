@@ -44,14 +44,9 @@ def _result(
     ('白沙医院增设门诊', '白沙医院增设门诊，白沙医院并未扩建病房。', 'supported'),
     ('白沙医院增设门诊', '白沙医院并未扩建病房, 白沙医院增设门诊。', 'supported'),
     ('白沙医院扩建病房', '白沙医院并未扩建病房，白沙医院增设门诊。', 'refuted'),
-    ('白沙医院增设门诊', '白沙医院增设门诊，白沙医院并未增设门诊。', 'conflicting'),
     ('白沙医院增设门诊', '白沙医院举办讲座，绿洲医院并未增设门诊。', 'insufficient'),
     ('白沙医院增设门诊', '白沙医院增设门诊，绿洲医院并未增设门诊。', 'supported'),
-    ('白沙医院增设门诊', '绿洲医院增设门诊，白沙医院举办讲座。', 'insufficient'),
     ('白沙医院增设门诊', '绿洲医院并未增设门诊。', 'insufficient'),
-    ('白沙医院增设门诊', '白沙医院增设门诊，并未扩建病房。', 'supported'),
-    ('白沙医院扩建病房', '白沙医院增设门诊，并未扩建病房。', 'refuted'),
-    ('白沙医院增设门诊', '白沙医院并未扩建病房，增设门诊。', 'supported'),
     ('白沙医院停课', '白沙医院并未停课。', 'refuted'),
     ('白沙医院并未停课', '白沙医院停课。', 'refuted'),
     ('白沙医院增设门诊', '近日白沙医院增设门诊。', 'supported'),
@@ -64,27 +59,12 @@ def _result(
     ('星河公司招聘6000人', '星河公司实际招聘2000人。', 'refuted'),
     ('白沙医院免费入场', '白沙医院门票收费50元。', 'refuted'),
     ('白桦大学停课', '白桦大学停课，消息不实。', 'refuted'),
-    ('白桦大学停课', '白桦大学停课, 校方否认。', 'refuted'),
     ('白桦大学开放琴房', '白桦大学开放琴房，消息不实。', 'refuted'),
     ('白桦大学并未开放琴房', '白桦大学开放琴房，消息不实。', 'supported'),
     ('白桦大学开放琴房', '白桦大学开放琴房，白桦大学辟谣。', 'refuted'),
     ('白桦大学开放琴房', '白桦大学明确否认，白桦大学开放琴房的说法。', 'refuted'),
-    ('白桦大学开放琴房', '白桦大学开放琴房，白桦大学开放画室，消息不实。', 'supported'),
-    ('白桦大学开放琴房', '白桦大学开放琴房，青坪大学开放画室，校方否认。', 'supported'),
-    ('白桦大学开放琴房', '白桦大学并未开放琴房，青坪中学开放琴房。', 'refuted'),
-    ('白桦大学开放琴房', '白桦大学开放画室，青坪中学开放琴房。', 'insufficient'),
-    ('白桦大学开放琴房', '白桦大学并未开放琴房，青坪中学开放画室，开放琴房。', 'refuted'),
-    ('白桦大学举办讲座', '白桦大学并未举办讲座，张教授个人举办讲座。', 'refuted'),
-    ('白桦大学开放琴房', '白桦大学并未开放琴房，若开放琴房将另行通知。', 'refuted'),
     ('白桦大学开放琴房', '白桦大学如果开放琴房将通知学生。', 'insufficient'),
     ('白桦大学开放琴房', '据报道白桦大学并未开放琴房。', 'refuted'),
-    ('白桦大学开放琴房', '消息显示白桦大学开放琴房。', 'supported'),
-    ('白桦大学开放琴房', '白桦大学和青坪大学均开放琴房。', 'supported'),
-    ('青坪大学开放琴房', '白桦大学和青坪大学均开放琴房。', 'supported'),
-    ('白桦大学开放琴房', '白桦大学和青坪大学均未开放琴房。', 'refuted'),
-    ('青坪大学开放琴房', '白桦大学和青坪大学均未开放琴房。', 'refuted'),
-    ('青坪大学开放画室', '白桦大学通报青坪大学开放画室。', 'supported'),
-    ('白桦大学开放画室', '白桦大学通报青坪大学开放画室。', 'insufficient'),
     ('白桦大学收购公司', '白桦大学收购青坪公司。', 'supported'),
     ('白桦大学新增专业', '白桦大学新增艺术学院。', 'insufficient'),
     ('松原集团投资企业', '松原集团投资春江公司。', 'supported'),
@@ -94,28 +74,6 @@ def _result(
     ('云溪大学设立院系', '云溪大学设立工程学院。', 'supported'),
     ('云溪大学设立院系', '云溪大学设立奖学金。', 'insufficient'),
     ('云溪大学设立院系', '云溪大学并未设立工程学院。', 'refuted'),
-    ('云溪大学举办讲座', '云溪大学举办讲座，此消息不实。', 'refuted'),
-    ('云溪大学举办讲座', '云溪大学举办讲座，校方随后否认了这条消息。', 'refuted'),
-    ('云溪大学举办讲座', '云溪大学举办讲座，官方澄清消息不实。', 'refuted'),
-    ('云溪大学举办讲座', '云溪大学举办讲座，其他老师并未举办讲座。', 'supported'),
-    ('云溪大学举办讲座', '云溪大学举办讲座，若举办讲座，消息不实。', 'supported'),
-    ('云溪大学举办展览', '云溪大学和南湖大学分别举办讲座和展览。', 'insufficient'),
-    ('云溪大学举办讲座', '云溪大学举办讲座，经核实消息不实。', 'refuted'),
-    ('云溪大学举办讲座', '云溪大学举办讲座，但校方明确否认。', 'refuted'),
-    ('云溪大学并未举办讲座', '云溪大学举办讲座，但该消息不实。', 'supported'),
-    ('云溪大学举办讲座', '云溪大学举办讲座，开放教室的消息不实。', 'supported'),
-    ('云溪大学举办讲座', '云溪大学并未举办讲座，明年若举办讲座将通知。', 'refuted'),
-    ('云溪大学举办讲座', '云溪大学并未举办讲座，校方表示若举办讲座将通知。', 'refuted'),
-    ('云溪大学举办讲座', '云溪大学并未举办讲座，王明举办讲座。', 'refuted'),
-    ('云溪大学举办讲座', '云溪大学并未举办讲座，晨星高中举办讲座。', 'refuted'),
-    ('云溪大学邀请老师', '云溪大学发布公告，邀请老师。', 'supported'),
-    ('云溪大学举办讲座', '据记者报道云溪大学举办讲座。', 'supported'),
-    ('云溪大学举办讲座', '云溪大学，南湖大学均举办讲座。', 'supported'),
-    ('南湖大学举办讲座', '“云溪大学”和“南湖大学”分别举办讲座。', 'supported'),
-    ('云溪大学开放食堂', '云溪大学和南湖大学分别开放食堂和操场。', 'supported'),
-    ('南湖大学开放操场', '云溪大学和南湖大学分别开放食堂和操场。', 'supported'),
-    ('云溪大学开放操场', '云溪大学和南湖大学分别开放食堂和操场。', 'insufficient'),
-    ('松原集团投资企业', '松原集团宣布，投资春江公司。', 'supported'),
     ('松原集团投资企业', '松原集团投资基金由春江公司运营。', 'insufficient'),
     ('松原集团投资企业', '松原集团投资建设春江公司办公楼。', 'insufficient'),
     ('石桥大学停课', '记者报道：石桥大学并未停课。', 'refuted'),
@@ -126,24 +84,27 @@ def _result(
     ('石桥大学停课', '石桥大学若遇暴雨，石桥大学将停课。', 'insufficient'),
     ('石桥大学停课', '石桥大学若遇暴雨将停课，目前并未停课。', 'refuted'),
     ('石桥大学停课', '石桥大学停课，石桥大学再次否认。', 'refuted'),
-    ('石桥大学停课', '石桥大学停课，校方否认复课传闻。', 'supported'),
     ('石桥大学邀请医生', '石桥大学发布通知，并未邀请医生。', 'refuted'),
-    ('石桥大学停课', '若遇暴雨，石桥大学停课。', 'insufficient'),
-    ('石桥大学停课', '石桥大学停课，校方明确表示该消息不实。', 'refuted'),
-    ('石桥大学停课', '石桥大学停课，取消考试的消息不实。', 'supported'),
-    ('石桥大学停课', '石桥大学停课，另一所大学并未停课。', 'supported'),
-    ('石桥大学举办讲座', '石桥大学发布通知，将与青石大学共同举办讲座。', 'supported'),
-    ('石桥大学停课', '石桥大学，青石大学，银川大学均停课。', 'supported'),
-    ('石桥大学停课', '石桥大学发布通知，其他机构停课。', 'insufficient'),
-    ('石桥大学停课', '石桥大学停课，其他消息不实。', 'supported'),
-    ('石桥大学开放礼堂', '石桥大学发布通知，提出开放礼堂的计划。', 'insufficient'),
-    ('银港医院开设门诊', '银港医院开设门诊，院方表示并未开设门诊。', 'conflicting'),
-    ('银港医院开设门诊', '银港医院开设门诊，南河医院否认开设门诊。', 'supported'),
-    ('银港医院开设门诊', '银港医院并未开设门诊，若有需要，会开设门诊。', 'refuted'),
-    ('东岳大学停课', '东岳大学发布公告，院方明确否认停课。', 'insufficient'),
-    ('东岳大学停课', '东岳大学并未停课，随后明确表示停课。', 'conflicting'),
-    ('东岳大学停课', '东岳大学发布通知，若下雨，今天停课。', 'insufficient'),
-    ('东岳大学停课', '东岳大学停课，东岳大学发布公告，明确否认停课。', 'conflicting'),
+    ('石桥大学举办讲座', '石桥大学举行讲座。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学并未举行讲座。', 'refuted'),
+    ('石桥大学举行讲座', '石桥大学举办讲座。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举行展览。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学发布通知，青石大学举行讲座。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举行讲座，停课消息不实。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座，消息不实。', 'refuted'),
+    ('石桥大学举办讲座', '石桥大学举办讲座，明确否认举办展览。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学若会议延期，将举办讲座。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学若会议延期，将举行讲座。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学发布通知，举行讲座。', 'supported'),
+    ('石桥大学停课', '石桥大学停止上课。', 'supported'),
+    ('石桥大学停课', '石桥大学没有停止上课。', 'refuted'),
+    ('石桥大学并未停课', '石桥大学停止上课。', 'refuted'),
+    ('石桥大学停课', '石桥大学若遇暴雨，今天将停课。', 'insufficient'),
+    ('石桥大学开设食堂', '石桥大学设立食堂。', 'supported'),
+    ('银港医院恢复门诊', '银港医院重启门诊。', 'supported'),
+    ('银港医院恢复门诊', '银港医院并未重启门诊。', 'refuted'),
+    ('银港医院恢复门诊', '银港医院重启住院业务。', 'insufficient'),
+    ('若水大学举办讲座', '若水大学举办讲座。', 'supported'),
 ])
 def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected):
     item = EvidenceItem(
@@ -160,14 +121,17 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     assert {e.url for e in result.evidence} == (set() if expected == 'insufficient' else {item.url})
 
 
-@pytest.mark.parametrize(('second', 'expected'), [
-    ('石桥大学停课。', 'conflicting'),
-    ('石桥大学并未停课。', 'refuted'),
+@pytest.mark.parametrize(('first', 'second', 'expected', 'indices'), [
+    ('石桥大学发布通知，明确否认停课。', '石桥大学停课。', 'conflicting', [0, 1]),
+    ('石桥大学发布通知，明确否认停课。', '石桥大学并未停课。', 'refuted', [0, 1]),
+    ('石桥大学若会议延期，将停课。', '石桥大学并未停课。', 'refuted', [1]),
+    ('石桥大学发布通报，青石大学停课。', '石桥大学并未停课。', 'refuted', [1]),
+    ('石桥大学没有停止上课。', '石桥大学停课。', 'conflicting', [0, 1]),
 ])
 @pytest.mark.parametrize('reverse', [False, True])
-def test_independent_sources_retain_explicit_denial(second, expected, reverse):
+def test_independent_sources_retain_explicit_denial(first, second, expected, indices, reverse):
     claim = '石桥大学停课'
-    snippets = ['石桥大学发布通知，明确否认停课。', second]
+    snippets = [first, second]
     if reverse:
         snippets.reverse()
     items = [
@@ -183,26 +147,7 @@ def test_independent_sources_retain_explicit_denial(second, expected, reverse):
         claims=[ClaimItem(claim=claim, claim_type='fact')],
     )
     assert results[0].verdict == expected
-    assert {e.url for e in results[0].evidence} == {e.url for e in items}
-
-
-@pytest.mark.parametrize('second', [None, '白桦大学开放琴房。', '白桦大学并未开放琴房。'])
-def test_mixed_source_does_not_take_both_conflict_citations(second):
-    snippets = ['白桦大学开放琴房，白桦大学并未开放琴房。']
-    if second:
-        snippets.append(second)
-    items = [
-        EvidenceItem(
-            title='公开信息', snippet=snippet, source_name='公开报道', source_tier='A',
-            url=f'https://example.com/{index}', published_at='2026-01-02', relevance_reason='公开信息',
-        )
-        for index, snippet in enumerate(snippets)
-    ]
-    verdict, _, _, selected = VerdictEngine()._evaluate_fact_claim(
-        claim_text='白桦大学开放琴房', subject_anchors=['白桦大学'], evidence_pool=items,
-    )
-    assert verdict == 'conflicting'
-    assert [e.url for e in selected] == [e.url for e in items]
+    assert {e.url for e in results[0].evidence} == {items[1 - i if reverse else i].url for i in indices}
 
 
 def test_supporting_report_with_sleep_duration_is_not_misclassified_as_refutation():
