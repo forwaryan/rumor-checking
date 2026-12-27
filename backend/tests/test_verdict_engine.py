@@ -104,6 +104,22 @@ def _result(
     ('银港医院恢复门诊', '银港医院重启门诊。', 'supported'),
     ('银港医院恢复门诊', '银港医院并未重启门诊。', 'refuted'),
     ('银港医院恢复门诊', '银港医院重启住院业务。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座并未发生。', 'refuted'),
+    ('石桥大学举办讲座', '石桥大学举办讲座并未成真。', 'refuted'),
+    ('石桥大学举办讲座', '石桥大学举办讲座并未得到证实。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举行讲座并未证实。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举行讲座并没有安排考试。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座并未举办展览。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座现场安全培训。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举行讲座现场布置研讨会。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举行讲座后勤人员培训班。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后续工作协调会。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后公开了消息。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学正常举行讲座。', 'supported'),
+    ('银港医院恢复夜诊', '银港医院恢复夜诊并未实现。', 'refuted'),
+    ('银港医院恢复夜诊', '银港医院重启夜诊并未落实。', 'refuted'),
+    ('银港医院恢复夜诊', '银港医院恢复夜诊并未增加床位。', 'supported'),
+    ('银港医院恢复夜诊', '银港医院恢复夜诊并未证实。', 'insufficient'),
     ('石桥大学举办讲座', '石桥大学举办讲座了。', 'supported'),
     ('石桥大学举办讲座', '石桥大学举办讲座当天发布了录像。', 'supported'),
     ('石桥大学举办讲座', '石桥大学举办讲座后公布了录像。', 'supported'),
@@ -227,6 +243,32 @@ def test_equivalent_actions_with_aspect_preserve_sources(event, equivalent, clai
     )
     assert results[0].verdict == expected
     assert [e.url for e in results[0].evidence] == [item.url for item in reversed(items)]
+    assert results[0].confidence == 'medium'
+
+
+@pytest.mark.parametrize(('event', 'denial', 'positive', 'expected', 'indices'), [
+    ('恢复夜诊', '恢复夜诊并未实现', '已经恢复夜诊', 'conflicting', [0, 1]),
+    ('举办讲座', '举办讲座并未成真', '已经举办讲座', 'conflicting', [0, 1]),
+    ('举办讲座', '举办讲座并未证实', '已经举办讲座', 'supported', [1]),
+    ('举办讲座', '没有举办讲座', '举办讲座现场安全培训', 'refuted', [0]),
+    ('举办讲座', '没有举办讲座', '举办讲座后公开了消息', 'conflicting', [0, 1]),
+])
+def test_postposed_denial_preserves_independent_evidence(event, denial, positive, expected, indices):
+    claim = '石桥大学' + event
+    items = [
+        EvidenceItem(
+            title='公开信息', snippet='石桥大学' + snippet + '。', source_name='公开报道', source_tier='A',
+            url=f'https://example.com/{index}', published_at='2026-01-02', relevance_reason='公开信息',
+        )
+        for index, snippet in enumerate([denial, positive])
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=items),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    assert [e.url for e in results[0].evidence] == [items[i].url for i in indices]
     assert results[0].confidence == 'medium'
 
 

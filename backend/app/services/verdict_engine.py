@@ -1027,11 +1027,12 @@ class VerdictEngine:
                 # coordinated predicate or a report about the event.
                 modifier = "(?:正常|免费)?"
                 if left == "举办":
-                    modifier = r"(?:[一二两三四五六七八九十多几\d]+场)?(?:免费|公开|专题)?"
+                    modifier = r"(?:[一二两三四五六七八九十多几\d]+场)?(?:免费|公开|专题|正常)?"
                 service = "(?:服务)?" if left == "恢复" else ""
                 return re.compile(
                     rf"(?:{left}|{right})[了过]?{modifier}{re.escape(obj)}{service}"
-                    r"(?=了?(?:$|[，,：:、\s]|并|而是|也未|和|或|后|当天|现场|的?(?:消息|报道|说法|传闻)))"
+                    r"(?=了?(?:$|[，,：:、\s]|并|而是|也未|和|或|当天|的?(?:消息|报道|说法|传闻)"
+                    r"|后(?=又|再|已|随即|公开|公布|发布)|现场(?=座无虚席|已|有|出现|反响|气氛|人头攒动)))"
                 )
         return None
 
@@ -1063,8 +1064,20 @@ class VerdictEngine:
         # is explicitly shared. Never infer a new actor from an adverb.
         if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
             return ""
-        if tail.startswith(("也未", "并未")) and event not in tail:
-            segment = before + direct
+        # A denial of the event itself remains evidence. Lack of confirmation
+        # establishes neither stance. Only a separate action can be set aside.
+        denial = re.match(r"(?:也|并)(?:未|没有)([^，,]+)", tail)
+        if denial and event not in tail:
+            predicate = denial[1]
+            if re.match(r"(?:得到|获得|获|被)?(?:证实|确认|核实)", predicate):
+                return ""
+            # A bare predicate such as “实现” has no separate object.
+            # Keep its polarity unless the denial names another action.
+            if len(predicate) > 2 and not predicate.endswith(("发生", "实现", "成真", "落实", "举行")):
+                segment = before + direct
+        if tail.startswith("后") and any(word in tail for word in CONTEXT_ONLY_MARKERS):
+            if not any(marker in tail for marker in EVIDENCE_REFUTING_MARKERS):
+                segment = before + direct
         if tail.startswith(("，", ",")):
             followup = re.split(r"[，,]", tail[1:], maxsplit=1)[0].strip()
             followup = followup.removeprefix(subject)
