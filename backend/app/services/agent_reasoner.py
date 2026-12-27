@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Set
+from collections.abc import Sequence, Set
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1956,18 +1956,20 @@ class LlmAgentReasoner:
         from backend.app.services.evidence_ranker import select_refinement_hits
 
         claims = [cr.claim for _, cr in downgraded]
+        original = retrieval_bundle.canonical_results[:8]
         hits = select_refinement_hits(retrieval_bundle, claims, fetched_bodies or {}, limit=8)
-        candidates: dict[str, SearchResult] = {}
-        for result in hits:
-            candidates.setdefault(result.result_id, result)
 
         model = self._fast_model() if len(downgraded) == 1 else self._reasoning_model()
         output_reserve = (
             self.settings.llm_reasoning_max_tokens if self.settings.is_reasoning_model(model)
             else self.settings.llm_max_tokens
         )
-        try:
-            user_prompt = build_evidence_prompt(
+
+        def pack(rows: Sequence[SearchResult]) -> tuple[dict[str, SearchResult], EvidencePrompt]:
+            candidates: dict[str, SearchResult] = {}
+            for result in rows:
+                candidates.setdefault(result.result_id, result)
+            prompt = build_evidence_prompt(
                 context={"flagged_claims": [{"index": i, "claim": cr.claim} for i, cr in downgraded]},
                 hits=[self._serialize_result(result) for result in candidates.values()],
                 fetched_bodies=fetched_bodies or {},
@@ -1979,6 +1981,18 @@ class LlmAgentReasoner:
                 layered=self.settings.agent_layered_context_enabled,
                 instructions="Re-judge only the flagged_claims using the evidence supplied below.",
             )
+            return candidates, prompt
+
+        try:
+            candidates, user_prompt = pack(hits)
+            if tuple(hits) != original:
+                # A longer replacement can crowd out an existing excerpt even
+                # when it only replaces an empty index entry. Check the packed
+                # text before sending the single refinement request.
+                original_candidates, baseline = pack(original)
+                if any(user_prompt.retained_excerpts.get(key) != text
+                       for key, text in baseline.retained_excerpts.items()):
+                    candidates, user_prompt = original_candidates, baseline
         except ContextBudgetExceeded:
             observe(EvidenceTrace.blocked_pack)
             emit_log(

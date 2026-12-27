@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import logging
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Sequence
 
 from backend.app.core.config import get_settings
+from backend.app.services.entity_anchor import extract_subject_anchors
+from backend.app.services.evidence_goals import _attribute_action
 from backend.app.services.retrieval_models import TIER_WEIGHTS, RetrievalBundle, SearchResult, compact_retrieval_text
 from backend.app.services.retrieval_url import retrieval_url_identity
 
@@ -107,107 +109,69 @@ def _rank_by_tokens(
 def select_refinement_hits(
     bundle: RetrievalBundle, claims: Sequence[str], bodies: dict[str, str], limit: int,
 ) -> list[SearchResult]:
-    """Fuse claim and per-query ranks only when multiple routes compete for slots."""
+    """Fill navigation-only slots with corroborated query hits or claim-specific text."""
     hits = bundle.canonical_results
-    if limit <= 0:
-        return []
-    if len(hits) <= limit:
-        return list(hits)
+    selected = list(hits[:max(limit, 0)])
+    if len(hits) <= limit or limit <= 0 or len({hit.result_id for hit in hits}) != len(hits):
+        return selected
 
-    # Raw hits are chronological and include rejected pages. Only use them to
-    # recover additional routes for the same canonical page, never as candidates.
-    routes: dict[tuple[str, str], dict[str, SearchResult]] = defaultdict(dict)
-    raw_counts = Counter(item.result_id for item in bundle.raw_results)
-    raw = {item.result_id: item for item in bundle.raw_results if raw_counts[item.result_id] == 1}
-    unique: dict[str, SearchResult] = {}
+    def route(hit: SearchResult) -> tuple[str, str]:
+        return hit.provider_name, compact_retrieval_text(hit.query)
+
+    # A merged ID alone can denote a repost. Verify the same page and count
+    # each provider/query pair only once, excluding ambiguous raw IDs.
+    counts = Counter(item.result_id for item in bundle.raw_results)
+    raw = {item.result_id: item for item in bundle.raw_results if counts[item.result_id] == 1}
+    routes = {route(hit) for hit in hits}
+    shared: dict[str, int] = {}
     for hit in hits:
-        if hit.result_id in unique:
+        if not hit.merged_result_ids or hit.is_repost_like:
             continue
-        unique[hit.result_id] = hit
-        routes[hit.provider_name, compact_retrieval_text(hit.query)][hit.result_id] = hit
         page = retrieval_url_identity(hit.url)
+        if not page:
+            continue
+        matches = {route(hit)}
         for merged_id in hit.merged_result_ids:
             other = raw.get(merged_id)
-            if other and page and not other.is_repost_like and retrieval_url_identity(other.url) == page:
-                routes[other.provider_name, compact_retrieval_text(other.query)][hit.result_id] = hit
+            if other and not other.is_repost_like and retrieval_url_identity(other.url) == page:
+                matches.add(route(other))
+        routes.update(matches)
+        if len(matches) > 1:
+            shared[hit.result_id] = len(matches)
     if len(routes) < 2:
-        return list(hits[:limit])
+        return selected
 
-    # Rebuild ranks from the existing lexical scorer. Search provider order is
-    # lost during chronological merging. Each route contributes at most once.
-    scores: Counter[str] = Counter()
-    eligible = {
-        hit.result_id for hit in unique.values()
-        if not hit.is_repost_like and (hit.snippet.strip() or bodies.get(hit.result_id, "").strip())
-    }
-    protected: dict[str, SearchResult] = {}
-    response_terms: set[str] = set()
-    broad_queries: set[str] = set()
+    # A repeated hit can change order within the window, never its membership.
+    # Keep ties in input order and exclude reposts and non-citable entries.
+    def has_text(hit: SearchResult) -> bool:
+        return bool(hit.snippet.strip() or bodies.get(hit.result_id, "").strip())
 
-    def add_ranks(query: str, group: dict[str, SearchResult]) -> list[SearchResult]:
-        ranked = _rank_by_tokens(list(group.values()), query, "", len(group))
-        for rank, hit in enumerate(ranked, 1):
-            scores[hit.result_id] += 1 / (60 + rank)
-        return ranked
+    if shared:
+        selected.sort(key=lambda hit: shared.get(hit.result_id, 0) if has_text(hit) else 0, reverse=True)
 
+    # Never evict a source with citable text. A label, query or title alone
+    # cannot establish that an excerpt concerns the same event as a claim.
+    slots = [i for i, hit in enumerate(selected) if not has_text(hit)]
+    if not slots:
+        return selected
+    ids = {hit.result_id for hit in selected}
+    pool = [hit for hit in hits[limit:] if hit.result_id not in ids and not hit.is_repost_like]
+    pool.sort(key=lambda hit: shared.get(hit.result_id, 0), reverse=True)
     for claim in dict.fromkeys(claims):
-        ranked = add_ranks(claim, unique)
-        # A source may supply the best evidence for two different claims.
-        best = next((hit for hit in ranked if hit.result_id in eligible), None)
-        if best:
-            protected[best.result_id] = best
-
-        # Compare the claim and its shorter queries without spacing differences.
-        # Keep the subject separate from terms that identify the specific event.
-        compact_claim = "".join(claim.split())
-        terms = {term for term in _tokenize_chinese(compact_claim) if len(term) > 1}
-        for _, query in routes:
-            broad_query = "".join(query.split())
-            if broad_query and broad_query != compact_claim and broad_query in compact_claim:
-                broad_queries.add(broad_query)
-                terms.difference_update(_tokenize_chinese(broad_query))
-        response_terms.update(terms)
-
-    for (_, query), group in routes.items():
-        add_ranks(query, group)
-
-    ranked = sorted(unique.values(), key=lambda hit: scores[hit.result_id], reverse=True)
-    # A direct reply can paraphrase the claim entirely. A generic notice that
-    # only matches the broad query should not win a slot just by ranking first
-    # on its own route. Keep it available as a fallback.
-    response = None
-    for hit in ranked:
-        if hit.result_id not in eligible or not hit.has_response_signal:
+        anchors = extract_subject_anchors(claim)
+        action = _attribute_action(claim)
+        if len(anchors) != 1 or action is None or not slots:
             continue
-        text = f"{''.join(hit.title.split())} {''.join(hit.snippet.split())}"
-        query = "".join(hit.query.split())
-        matches_event = response_terms.intersection(_tokenize_chinese(text))
-        direct_reply = query in broad_queries and query in text and "response" in hit.effective_signal_tags
-        if matches_event or direct_reply:
-            if response is None:
-                response = hit
-        elif query in broad_queries:
-            eligible.remove(hit.result_id)
-    if response:
-        protected[response.result_id] = response
-
-    seen_sources: set[str] = set()
-    selected, deferred = [], []
-    for hit in ranked:
-        source = hit.effective_independence_key
-        if hit.result_id not in eligible or source in seen_sources:
-            deferred.append(hit)
-            continue
-        selected.append(hit)
-        seen_sources.add(source)
-
-    # Preserve fused order for the original selection. Only replace the last
-    # unprotected slots when independent-source selection omitted a claim.
-    selected = (selected + deferred)[:limit]
-    slots = [i for i, hit in enumerate(selected) if hit.result_id not in protected]
-    for hit in protected.values():
-        if hit not in selected and slots:
+        for hit in pool:
+            if hit.result_id in ids:
+                continue
+            text = f"{hit.snippet}\n{bodies.get(hit.result_id, '')}"
+            clauses = re.split(r"[，,。！？；;\n]", text)
+            if not any(action.search(part) and extract_subject_anchors(part) == anchors for part in clauses):
+                continue
             selected[slots.pop()] = hit
+            ids.add(hit.result_id)
+            break
     return selected
 
 

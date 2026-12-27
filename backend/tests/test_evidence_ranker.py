@@ -61,7 +61,7 @@ def test_refinement_ignores_reposts_and_ambiguous_raw_ids_as_extra_routes():
         assert hits == [bundle.canonical_results[0]]
 
 
-def test_refinement_prefers_independent_text_and_reserves_one_response():
+def test_refinement_does_not_replace_text_for_an_unverified_response():
     original = _hit("a", "北岭站停运", "北岭站停运")
     repost = replace(original, result_id="b", query="转发", relation_type="repost", independence_key="mirror")
     empty = replace(_hit("c", "北岭站停运", ""), independence_key="index")
@@ -69,7 +69,7 @@ def test_refinement_prefers_independent_text_and_reserves_one_response():
     response = _hit("e", "北岭站回应", "列车正常到发")
     bundle = RetrievalBundle(query="q", canonical_results=(original, repost, empty, body, response))
     hits = select_refinement_hits(bundle, [original.title], {body.result_id: "列车已到站"}, limit=3)
-    assert [hit.result_id for hit in hits] == ["a", "d", "e"]
+    assert [hit.result_id for hit in hits] == ["a", "b", "c"]
     assert bundle.canonical_results == (original, repost, empty, body, response)
 
 
