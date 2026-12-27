@@ -1032,7 +1032,8 @@ class VerdictEngine:
                 return re.compile(
                     rf"(?:{left}|{right})[了过]?{modifier}{re.escape(obj)}{service}"
                     r"(?=了?(?:$|[，,：:、\s]|并|而是|也未|和|或|当天|的?(?:消息|报道|说法|传闻)"
-                    r"|后(?=又|再|已|随即|公开|公布|发布)|现场(?=座无虚席|已|有|出现|反响|气氛|人头攒动)))"
+                    r"|后(?=又|再|已|随即|公开|公布|发布|发放|举行|举办)"
+                    r"|现场(?=座无虚席|已|有|出现|反响|气氛热烈|人头攒动|掌声)))"
                 )
         return None
 
@@ -1069,11 +1070,13 @@ class VerdictEngine:
         denial = re.match(r"(?:也|并)(?:未|没有)([^，,]+)", tail)
         if denial and event not in tail:
             predicate = denial[1]
-            if re.match(r"(?:得到|获得|获|被)?(?:证实|确认|核实)", predicate):
+            if re.match(r"(?:得到|获得|获|被)?(?:官方|校方|学校|院方)?(?:证实|确认|核实)", predicate):
                 return ""
             # A bare predicate such as “实现” has no separate object.
             # Keep its polarity unless the denial names another action.
-            if len(predicate) > 2 and not predicate.endswith(("发生", "实现", "成真", "落实", "举行")):
+            bare_action = re.sub(r"^(?:正式|实际|真正|如期)", "", predicate)
+            bare_action = re.sub(r"(?:过|到位)$", "", bare_action)
+            if len(bare_action) > 2:
                 segment = before + direct
         if tail.startswith("后") and any(word in tail for word in CONTEXT_ONLY_MARKERS):
             if not any(marker in tail for marker in EVIDENCE_REFUTING_MARKERS):
