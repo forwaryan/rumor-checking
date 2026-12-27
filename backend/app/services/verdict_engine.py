@@ -325,7 +325,8 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                 # denial itself was verified. Stop at a new measured assertion.
                 if pending_plan_denial:
                     previous = measurements[-1]
-                    if _LAYOFF_UNCONFIRMED.search(_layoff_followup(clause, previous.context)):
+                    qualification = _layoff_followup(clause.strip().removeprefix("否认声明"), previous.context)
+                    if _LAYOFF_UNCONFIRMED.search(qualification):
                         measurements[-1] = replace(previous, layoff_action="uncertain")
                         pending_plan_denial = False
                     elif _MEASUREMENT_ACTION.search(clause):
@@ -437,7 +438,7 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                         layoff_action = "announcement"
                     elif execution:
                         layoff_action = "execution"
-                        subject = _measurement_context(prefix[:execution.start()])
+                        subject = _measurement_context(prefix[:execution.start()]).removeprefix("次日")
                         context = subject or (inherited.context if follows_layoff else context)
                         denied |= execution.group().startswith(("否认", "尚未", "未"))
                     if follows_layoff and context in {"公司", "本公司", "该公司"}:
@@ -456,13 +457,19 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                     if inherited_correction and layoff_action == "uncertain":
                         measurements[-1] = replace(inherited, layoff_action="uncertain")
                     pending_plan_denial = denial is not None and layoff_action == "announcement"
-                # Only infer an unnumbered execution denial at the end of the text.
-                # A later qualification can change its meaning without restating the number.
-                not_executed = (
-                    layoff_action == "announcement" and not denied and sentence_index == len(sentences) - 1
-                    and ((index == len(clauses) - 1 and bool(_LAYOFF_NOT_EXECUTED.search(local)))
-                         or (index == len(clauses) - 2 and bool(_LAYOFF_NOT_EXECUTED.fullmatch(qualifier))))
-                )
+                # Only a later statement about execution or verification can
+                # qualify an unnumbered execution denial. Ignore unrelated text.
+                not_executed = False
+                if layoff_action == "announcement" and not denied:
+                    following_denial = _LAYOFF_NOT_EXECUTED.fullmatch(qualifier)
+                    if following_denial or _LAYOFF_NOT_EXECUTED.search(local):
+                        start_followup = index + (2 if following_denial else 1)
+                        remainder = "，".join(clauses[start_followup:] + sentences[sentence_index + 1:])
+                        not_executed = not any(
+                            _LAYOFF_EXECUTION.search(part) or _LAYOFF_UNCONFIRMED.search(part)
+                            or ("裁员" in part and _MEASUREMENT.search(part))
+                            for part in re.split(r"[，,；;]", remainder)
+                        )
                 separate_assertion = layoff_action == "announcement" and bool(_LAYOFF_NOT_EXECUTED.search(following))
                 current = _Measurement(Decimal(match.group("value")) * scale,
                                        unit, attribute, scope, context, time, period,
