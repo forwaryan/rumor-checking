@@ -274,6 +274,24 @@ def test_replay_rejects_a_citation_attached_to_another_claim(monkeypatch):
     assert result["failures"] == [f"citation_not_linked_to_claim:{fingerprint(claim)}:1:museum_notice:{fingerprint(quote)}"]
 
 
+def test_replay_distinguishes_truncated_passage_from_visible_wrong_quote():
+    fixture = load_fixture(FIXTURES / "01_supported.json")
+    claim, = fixture["expected"]["citation_groups"]
+    citation = fixture["expected"]["citation_groups"][claim][0][0]
+    fixture["sources"][0]["snippet"] += "其他事项。" * 100 + "最终确认日期。"
+    citation["quote"] = "最终确认日期。"
+    truncated = replay_case(fixture)
+    citation["quote"] = "维护工作已经完成"
+    visible = replay_case(fixture)
+
+    for result in (truncated, visible):
+        assert result["model_calls"][1]["input_evidence_ids"] == ["q0-museum_notice"]
+        assert result["failures"][0].startswith("citation_quote_or_anchor_mismatch:")
+        assert result["claims"][0]["verdict"] == "supported"
+    assert truncated["citation_coverage"]["items"][0]["visible"] == "miss"
+    assert visible["citation_coverage"]["items"][0]["visible"] == "hit"
+
+
 def test_replay_distinguishes_sources_never_returned_by_provider():
     fixture = load_fixture(FIXTURES / "01_supported.json")
     source, = fixture["sources"]
