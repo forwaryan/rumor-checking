@@ -63,6 +63,43 @@ def _result(
     ('星河公司招聘2000人', '星河公司招聘2000人，工资并非8000元。', 'supported'),
     ('星河公司招聘6000人', '星河公司实际招聘2000人。', 'refuted'),
     ('白沙医院免费入场', '白沙医院门票收费50元。', 'refuted'),
+    ('白桦大学停课', '白桦大学停课，消息不实。', 'refuted'),
+    ('白桦大学停课', '白桦大学停课, 校方否认。', 'refuted'),
+    ('白桦大学开放琴房', '白桦大学开放琴房，消息不实。', 'refuted'),
+    ('白桦大学并未开放琴房', '白桦大学开放琴房，消息不实。', 'supported'),
+    ('白桦大学开放琴房', '白桦大学开放琴房，白桦大学辟谣。', 'refuted'),
+    ('白桦大学开放琴房', '白桦大学明确否认，白桦大学开放琴房的说法。', 'refuted'),
+    ('白桦大学开放琴房', '白桦大学开放琴房，白桦大学开放画室，消息不实。', 'supported'),
+    ('白桦大学开放琴房', '白桦大学开放琴房，青坪大学开放画室，校方否认。', 'supported'),
+    ('白桦大学开放琴房', '白桦大学并未开放琴房，青坪中学开放琴房。', 'refuted'),
+    ('白桦大学开放琴房', '白桦大学开放画室，青坪中学开放琴房。', 'insufficient'),
+    ('白桦大学开放琴房', '白桦大学并未开放琴房，青坪中学开放画室，开放琴房。', 'refuted'),
+    ('白桦大学举办讲座', '白桦大学并未举办讲座，张教授个人举办讲座。', 'refuted'),
+    ('白桦大学开放琴房', '白桦大学并未开放琴房，若开放琴房将另行通知。', 'refuted'),
+    ('白桦大学开放琴房', '白桦大学如果开放琴房将通知学生。', 'insufficient'),
+    ('白桦大学开放琴房', '据报道白桦大学并未开放琴房。', 'refuted'),
+    ('白桦大学开放琴房', '消息显示白桦大学开放琴房。', 'supported'),
+    ('白桦大学开放琴房', '白桦大学和青坪大学均开放琴房。', 'supported'),
+    ('青坪大学开放琴房', '白桦大学和青坪大学均开放琴房。', 'supported'),
+    ('白桦大学开放琴房', '白桦大学和青坪大学均未开放琴房。', 'refuted'),
+    ('青坪大学开放琴房', '白桦大学和青坪大学均未开放琴房。', 'refuted'),
+    ('青坪大学开放画室', '白桦大学通报青坪大学开放画室。', 'supported'),
+    ('白桦大学开放画室', '白桦大学通报青坪大学开放画室。', 'insufficient'),
+    ('白桦大学收购公司', '白桦大学收购青坪公司。', 'supported'),
+    ('白桦大学新增专业', '白桦大学新增艺术学院。', 'insufficient'),
+    ('松原集团投资企业', '松原集团投资春江公司。', 'supported'),
+    ('松原集团投资企业', '松原集团投资春江大学。', 'insufficient'),
+    ('松原集团投资企业', '松原集团并未投资春江公司。', 'refuted'),
+    ('松原集团投资企业', '松原集团收购春江公司。', 'insufficient'),
+    ('云溪大学设立院系', '云溪大学设立工程学院。', 'supported'),
+    ('云溪大学设立院系', '云溪大学设立奖学金。', 'insufficient'),
+    ('云溪大学设立院系', '云溪大学并未设立工程学院。', 'refuted'),
+    ('云溪大学举办讲座', '云溪大学举办讲座，此消息不实。', 'refuted'),
+    ('云溪大学举办讲座', '云溪大学举办讲座，校方随后否认了这条消息。', 'refuted'),
+    ('云溪大学举办讲座', '云溪大学举办讲座，官方澄清消息不实。', 'refuted'),
+    ('云溪大学举办讲座', '云溪大学举办讲座，其他老师并未举办讲座。', 'supported'),
+    ('云溪大学举办讲座', '云溪大学举办讲座，若举办讲座，消息不实。', 'supported'),
+    ('云溪大学举办讲座', '云溪大学和南湖大学分别举办讲座和展览。', 'insufficient'),
 ])
 def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected):
     item = EvidenceItem(
@@ -77,6 +114,25 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     result = results[0]
     assert result.verdict == expected
     assert {e.url for e in result.evidence} == (set() if expected == 'insufficient' else {item.url})
+
+
+@pytest.mark.parametrize('second', [None, '白桦大学开放琴房。', '白桦大学并未开放琴房。'])
+def test_mixed_source_does_not_take_both_conflict_citations(second):
+    snippets = ['白桦大学开放琴房，白桦大学并未开放琴房。']
+    if second:
+        snippets.append(second)
+    items = [
+        EvidenceItem(
+            title='公开信息', snippet=snippet, source_name='公开报道', source_tier='A',
+            url=f'https://example.com/{index}', published_at='2026-01-02', relevance_reason='公开信息',
+        )
+        for index, snippet in enumerate(snippets)
+    ]
+    verdict, _, _, selected = VerdictEngine()._evaluate_fact_claim(
+        claim_text='白桦大学开放琴房', subject_anchors=['白桦大学'], evidence_pool=items,
+    )
+    assert verdict == 'conflicting'
+    assert [e.url for e in selected] == [e.url for e in items]
 
 
 def test_supporting_report_with_sleep_duration_is_not_misclassified_as_refutation():

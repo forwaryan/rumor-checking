@@ -17,6 +17,7 @@ from backend.app.models.schemas import (
 from backend.app.services.claim_correction import annotate_claim_corrections
 from backend.app.services.entity_anchor import (
     ENTITY_PATTERN,
+    ENTITY_SUFFIXES,
     candidate_matches_subject_anchors,
     extract_subject_anchors,
     text_contains_subject_mismatch,
@@ -449,6 +450,25 @@ STRONG_OVERLAP_TERMS = {
 }
 TIER_PRIORITY = {"S": 0, "A": 1, "B": 2, "C": 3}
 
+# Scope boundaries in evidence include speakers and institutions that are not
+# themselves eligible as the claim's single entity anchor.
+_EVENT_ACTOR = re.compile(
+    rf"[\u4e00-\u9fffA-Za-z0-9]{{1,24}}?(?:{'|'.join(ENTITY_SUFFIXES)}|中学|小学|教授|老师|校长|医生|院长)"
+    r"|(?:邻校|外校|他校|其他学校|另一所学校|个人|学生|老师|教授|医生|记者)"
+)
+_REPORT_LEAD = re.compile(r"^(?:据(?:媒体)?报道|媒体报道|据悉|消息显示|据称|据)\s*")
+_REPORTER = re.compile(r"^(?:(?:发布)?(?:公告|通报|报道)|称|表示|指出|透露)(?:称)?[：:]?\s*|^[：:]\s*")
+_CO_ACTOR = re.compile(r"^(?:和|与|及|以及|、|同)\s*")
+_CONDITIONAL = re.compile(r"^(?:若|如果|假如|倘若|一旦|假设|要是)")
+_FOLLOWUP_DENIAL = re.compile(
+    r"(?:官方|学校|校方|院方)?(?:随后|已)?(?:称|表示|回应|澄清)?"
+    r"(?:相关|该|上述|此)?(?:消息|传闻|传言|说法|报道)?(?:不实|不属实|系谣言|否认|辟谣)"
+    r"(?:了?(?:这条|该|上述|这一)?(?:消息|传闻|说法|报道))?"
+)
+# A named company or college can satisfy a generic object only under the
+# same predicate. Keep this directional so a generic report cannot identify it.
+_GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
+
 
 @dataclass(frozen=True)
 class VerdictEvaluation:
@@ -697,6 +717,7 @@ class VerdictEngine:
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
         measurement_attributes = frozenset(item.attribute for item in _measurements(normalized_claim))
         event_subject = ""
+        generic_event = None
         claim_terms = self._extract_terms(normalized_claim)
         if len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
             anchor = subject_anchors[0].lower()
@@ -709,6 +730,11 @@ class VerdictEngine:
                 if event_terms:
                     event_subject = anchor
                     claim_terms = event_terms
+                    category = _GENERIC_OBJECTS.get(event[-2:])
+                    if category and len(event) >= 4:
+                        generic_event = re.compile(
+                            rf"{re.escape(event[:-2])}[\u4e00-\u9fffA-Za-z0-9]{{0,24}}?(?:{category})"
+                        )
         if not claim_terms:
             return "insufficient", "low", "当前 claim 过于模糊，无法与公开来源稳定对齐。", []
 
@@ -745,6 +771,7 @@ class VerdictEngine:
                 anchor_context=item.source_name,
                 measurement_attributes=measurement_attributes,
                 event_subject=event_subject,
+                generic_event=generic_event,
             )
             if matched_segment:
                 relevant.append(item)
@@ -806,7 +833,15 @@ class VerdictEngine:
                 confidence = self._confidence_from_high_trust_hits(refuting_high_trust)
                 return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", (refuting + supporting)[:2]
             confidence = "medium" if (supporting_high_trust or refuting_high_trust) else "low"
-            return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", (refuting + supporting)[:2]
+            # A single article can contain both positions. Preserve the first
+            # citation for each URL before applying the two-source budget.
+            selected = refuting + supporting
+            if event_subject:
+                by_url: dict[str, EvidenceItem] = {}
+                for item in selected:
+                    by_url.setdefault(item.url, item)
+                selected = list(by_url.values())
+            return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", selected[:2]
         if refuting:
             high_trust_hits = [item for item in refuting if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
             if self._has_any_high_trust_hit(high_trust_hits):
@@ -997,25 +1032,47 @@ class VerdictEngine:
 
         return ordered
 
+    @staticmethod
+    def _event_actors(clause: str) -> tuple[list[str], str]:
+        # Parse only the subject position. An institution after an action can be
+        # its object, while an institution after a reporting verb is the actor.
+        text = _REPORT_LEAD.sub("", clause.lower().lstrip('“"'))
+        first = _EVENT_ACTOR.match(text)
+        if not first:
+            return [], text
+        rest = text[first.end():].lstrip()
+        report = _REPORTER.match(rest)
+        if report and (reported := _EVENT_ACTOR.match(rest, report.end())):
+            first = reported
+            rest = rest[first.end():].lstrip()
+        names = [first.group()]
+        while (join := _CO_ACTOR.match(rest)) and (other := _EVENT_ACTOR.match(rest, join.end())):
+            names.append(other.group())
+            rest = rest[other.end():].lstrip()
+        return names, rest
+
     def _event_clauses(self, sentence: str, subject: str, source_name: str) -> list[str]:
-        # A named subject starts a new scope, even when repeated. An omitted
-        # subject can carry across commas, but never across sentence boundaries.
+        # Omitted subjects carry across commas, never across sentence boundaries.
         active = subject in source_name
         clauses = []
         for clause in re.split(r"[，,]", sentence):
             clause = clause.strip()
-            entities = list(ENTITY_PATTERN.finditer(clause.lower()))
-            if entities:
-                # Reuse the anchor cleanup for leads such as 近日. A statement
-                # naming two institutions cannot safely inherit either subject.
-                name = entities[0].group().removeprefix("据")
-                active = len(entities) == 1 and subject in extract_subject_anchors(name)
+            same_subject = active
+            names, predicate = self._event_actors(clause)
+            if names:
+                active = any(subject in extract_subject_anchors(name) for name in names)
+            if _CONDITIONAL.match(predicate) or (len(names) > 1 and predicate.startswith("分别")):
+                active = False
             if not active:
                 continue
-            if clauses and not entities and clauses[-1].endswith(("否认", "辟谣")):
-                clauses[-1] += "，" + clause
+            # Attach a denial with no independent event only to its immediate
+            # antecedent. An explicit change of subject breaks that link.
+            if same_subject and clauses and (
+                _FOLLOWUP_DENIAL.fullmatch(predicate) or clauses[-1].endswith(("否认", "辟谣"))
+            ):
+                clauses[-1] += "，" + predicate
             else:
-                clauses.append(clause)
+                clauses.append(predicate)
         return clauses
 
     def _segment_evidence_alignment(
@@ -1030,6 +1087,7 @@ class VerdictEngine:
         anchor_context: str | None = None,
         measurement_attributes: frozenset[str] = frozenset(),
         event_subject: str = "",
+        generic_event: re.Pattern[str] | None = None,
     ) -> tuple[bool, bool, bool]:
         matched_segment = False
         segment_supports = False
@@ -1062,6 +1120,8 @@ class VerdictEngine:
             overlap = self._overlap_terms(claim_terms, haystack)
             if not haystack:
                 continue
+            if generic_event and generic_event.search(haystack):
+                overlap = claim_terms
             if not self._has_sufficient_overlap(claim_terms, overlap):
                 if event_subject or not (full_scope_claim and self._contains_evidence_refutation(haystack)):
                     continue
@@ -1073,6 +1133,8 @@ class VerdictEngine:
             ):
                 continue
             evidence_is_negative = self._contains_evidence_refutation(haystack)
+            if event_subject and re.search(r"(?:均|都|皆)未", haystack):
+                evidence_is_negative = True
             if free_price_claim:
                 if not _FREE_PRICE_EVIDENCE.search(haystack):
                     continue
