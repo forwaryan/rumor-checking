@@ -256,7 +256,7 @@ _LAYOFF_PLAN_DENIAL = re.compile(
     r"(?:发布|公布|宣布|有)(?:任何)?\s*$"
 )
 _LAYOFF_UNCONFIRMED = re.compile(
-    r"(?:未|没有|无法|不能|待)(?:经|获(?:得)?)?(?:确认|核实|证实)|仍在核实|(?:尚|仍)?无定论"
+    r"(?:尚|仍)?(?:未|没有|无法|不能|待)(?:经|获(?:得)?)?(?:确认|核实|证实)|仍在核实|(?:尚|仍)?无定论"
 )
 _LAYOFF_ANNOUNCEMENT = re.compile(
     r"(?:否认|没有|并未|尚未|未曾|未)?(?:已经|已|正式)?(?:宣布|发布|公布)(?:了)?\s*$"
@@ -310,7 +310,9 @@ class _Measurement:
 
 def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]:
     measurements = []
-    for sentence in re.split(r"[。！？!?\n]", text):
+    pending_plan_denial = False
+    sentences = re.split(r"[。！？!?\n]", text.rstrip("。！？!?\n "))
+    for sentence_index, sentence in enumerate(sentences):
         clauses = re.split(r"[，,；;]", sentence)
         sentence_start = len(measurements)
         inherited: _Measurement | None = None
@@ -319,6 +321,15 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
         for index, clause in enumerate(clauses):
             matches = list(_MEASUREMENT.finditer(clause))
             if not matches:
+                # An intervening screenshot disclaimer does not settle whether the
+                # denial itself was verified. Stop at a new measured assertion.
+                if pending_plan_denial:
+                    previous = measurements[-1]
+                    if _LAYOFF_UNCONFIRMED.search(_layoff_followup(clause, previous.context)):
+                        measurements[-1] = replace(previous, layoff_action="uncertain")
+                        pending_plan_denial = False
+                    elif _MEASUREMENT_ACTION.search(clause):
+                        pending_plan_denial = False
                 dates = tuple(tuple(map(int, re.findall(r"\d+", value)))
                               for value in _MEASUREMENT_TIME.findall(clause))
                 if dates:
@@ -406,6 +417,7 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                 unit = match.group("unit")
                 unit = "person" if unit in {"人", "名", "位"} else unit
                 layoff_action = ""
+                pending_plan_denial = False
                 if attribute == "layoffs" and unit == "%":
                     plan = re.fullmatch(r"\s*裁员(?:计划|安排)\s*", clause[match.end():local_end])
                     denial = _LAYOFF_PLAN_DENIAL.fullmatch(prefix) if plan else None
@@ -443,8 +455,13 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                         layoff_action = "uncertain"
                     if inherited_correction and layoff_action == "uncertain":
                         measurements[-1] = replace(inherited, layoff_action="uncertain")
-                not_executed = layoff_action == "announcement" and not denied and bool(
-                    _LAYOFF_NOT_EXECUTED.fullmatch(qualifier) or _LAYOFF_NOT_EXECUTED.search(local)
+                    pending_plan_denial = denial is not None and layoff_action == "announcement"
+                # Only infer an unnumbered execution denial at the end of the text.
+                # A later qualification can change its meaning without restating the number.
+                not_executed = (
+                    layoff_action == "announcement" and not denied and sentence_index == len(sentences) - 1
+                    and ((index == len(clauses) - 1 and bool(_LAYOFF_NOT_EXECUTED.search(local)))
+                         or (index == len(clauses) - 2 and bool(_LAYOFF_NOT_EXECUTED.fullmatch(qualifier))))
                 )
                 separate_assertion = layoff_action == "announcement" and bool(_LAYOFF_NOT_EXECUTED.search(following))
                 current = _Measurement(Decimal(match.group("value")) * scale,

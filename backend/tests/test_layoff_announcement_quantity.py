@@ -61,6 +61,31 @@ def test_denial_does_not_require_a_screenshot_disclaimer(snippet):
     assert result.evidence == [item]
 
 
+@pytest.mark.parametrize('source, affirmative, confidence, probability, score', [
+    (OFFICIAL, MEDIA, 'medium', 75, 71.8), (MEDIA, OFFICIAL, 'high', 90, 77.9),
+])
+@pytest.mark.parametrize('qualifier', ['尚未核实', '尚未确认', '仍未核实'])
+@pytest.mark.parametrize('separator', ['，', '，消息', '，相关截图不实，', '。'])
+def test_qualified_plan_denial_is_not_direct_refutation(source, affirmative, confidence, probability, score,
+                                                        qualifier, separator):
+    plan = source.snippet.split('，')[0].rstrip('。')
+    item = source.model_copy(update={'snippet': f'{plan}{separator}{qualifier}。'})
+    report = evaluate(CLAIM, [item])
+    result = report.claim_results[0]
+    assert (result.verdict, result.confidence, result.truth_probability, result.probability_basis) == (
+        'insufficient', 'low', 50, 'prior',
+    )
+    assert (report.overall_credibility_score, report.sources) == (30.0, [item])
+    positive = affirmative.model_copy(update={'snippet': CLAIM})
+    for sources in ([item, positive], [positive, item]):
+        report = evaluate(CLAIM, sources)
+        result = report.claim_results[0]
+        assert (result.verdict, result.confidence, result.truth_probability, result.probability_basis) == (
+            'supported', confidence, probability, 'evidence',
+        )
+        assert (report.overall_credibility_score, report.sources) == (score, [positive])
+
+
 @pytest.mark.parametrize(('claim', 'snippet'), [
     (CLAIM, '晨光生物未发布任何40%裁员计划，相关截图不实。'),
     (CLAIM, '晨星生物未发布任何20%裁员计划。'),
@@ -316,6 +341,25 @@ def test_followup_only_qualifies_the_related_action(suffix, announcement, execut
             'insufficient': ('insufficient', 50, 30.0),
         }[verdict]
         assert report.sources == [item]
+
+
+@pytest.mark.parametrize('followup', ['，随后证实已经执行', '。随后证实已经执行', '，仍未核实'])
+def test_nonterminal_execution_denial_does_not_settle_the_percentage(followup):
+    claim = '晨星生物已经裁员40%。'
+    official = OFFICIAL.model_copy(update={'snippet': f'晨星生物宣布裁员40%，公司否认已执行{followup}。'})
+    media = MEDIA.model_copy(update={'snippet': claim})
+    report = evaluate(claim, [official])
+    result = report.claim_results[0]
+    assert (result.verdict, result.confidence, result.truth_probability, result.probability_basis) == (
+        'insufficient', 'low', 50, 'prior',
+    )
+    assert (report.overall_credibility_score, report.sources) == (30.0, [official])
+    for sources in ([official, media], [media, official]):
+        report = evaluate(claim, sources)
+        result = report.claim_results[0]
+        assert (result.verdict, result.confidence, result.truth_probability) == ('supported', 'medium', 75)
+        assert (report.overall_credibility_score, report.sources) == (71.8, [media])
+    assert evaluate(CLAIM, [official]).claim_results[0].verdict == 'supported'
 
 
 def test_implicit_execution_denial_does_not_add_a_second_quantity():
