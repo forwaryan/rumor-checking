@@ -199,6 +199,40 @@ def test_refinement_keeps_eighth_hit_in_prompt(monkeypatch, two_claims):
     assert any(row["snippet"] == hits[7].snippet for row in context["evidence_summaries"])
 
 
+@pytest.mark.parametrize("reply", [True, False], ids=["direct-reply", "spaced-query"])
+def test_refinement_broad_query_response_in_prompt(monkeypatch, reply):
+    claim = "北岭站周日停运"
+    hits = [
+        replace(_search_result(f"r{i}", claim, "传言待核"),
+                query="北岭站" if reply and i == 1 else claim, independence_key=f"source{i}")
+        for i in range(1, 9)
+    ]
+    if reply:
+        ninth = replace(_search_result("r9", "北岭站回应", "列车照常开行"),
+                        query="北岭站", independence_key="source1")
+    else:
+        ninth = replace(_search_result("r9", "北岭站售票窗口公告", "调整售票窗口开放时间"),
+                        query="北岭 站", independence_key="source9")
+    reasoner = _reasoner()
+    prompts = []
+
+    def complete(*, user_prompt, **kwargs):
+        prompts.append(user_prompt)
+        return "{}"
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    reasoner._refine_after_critic(
+        [_claim(claim, "insufficient")], downgraded_indices={0},
+        retrieval_bundle=_bundle(*hits, ninth), fetched_bodies=None,
+    )
+    prompt, = prompts
+    context = _refine_context(prompt)
+    expected = [f"r{i}" for i in range(1, 8)] + ["r9" if reply else "r8"]
+    assert [hit["result_id"] for hit in context["retrieval_hits"]] == expected
+    assert list(prompt.citable_result_ids) == expected
+    assert [row["result_id"] for row in context["evidence_summaries"]] == expected
+
+
 @pytest.mark.parametrize("claim,query,quote,verdict,title,position", [
     ("青芜桥周末封路", "青芜桥通行", "周末双向通车", "refuted", "交管回应", 10),
     ("蓝河站末班车取消", "蓝河站时刻表", "末班车正常发车", "refuted", "行车时刻表", 9),

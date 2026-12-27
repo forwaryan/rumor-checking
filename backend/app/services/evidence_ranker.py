@@ -142,6 +142,7 @@ def select_refinement_hits(
     }
     protected: dict[str, SearchResult] = {}
     response_terms: set[str] = set()
+    broad_queries: set[str] = set()
 
     def add_ranks(query: str, group: dict[str, SearchResult]) -> list[SearchResult]:
         ranked = _rank_by_tokens(list(group.values()), query, "", len(group))
@@ -156,11 +157,14 @@ def select_refinement_hits(
         if best:
             protected[best.result_id] = best
 
-        # A broad query such as “北岭站” can bring back notices about unrelated
-        # topics. Require a response to match a claim term beyond that query.
-        terms = {term for term in _tokenize_chinese(claim) if len(term) > 1}
-        for _, broad_query in routes:
-            if broad_query and broad_query != claim and broad_query in claim:
+        # Compare the claim and its shorter queries without spacing differences.
+        # Keep the subject separate from terms that identify the specific event.
+        compact_claim = "".join(claim.split())
+        terms = {term for term in _tokenize_chinese(compact_claim) if len(term) > 1}
+        for _, query in routes:
+            broad_query = "".join(query.split())
+            if broad_query and broad_query != compact_claim and broad_query in compact_claim:
+                broad_queries.add(broad_query)
                 terms.difference_update(_tokenize_chinese(broad_query))
         response_terms.update(terms)
 
@@ -168,12 +172,24 @@ def select_refinement_hits(
         add_ranks(query, group)
 
     ranked = sorted(unique.values(), key=lambda hit: scores[hit.result_id], reverse=True)
+    # A direct reply can paraphrase the claim entirely. A generic notice that
+    # only matches the broad query should not win a slot just by ranking first
+    # on its own route. Keep it available as a fallback.
+    response = None
     for hit in ranked:
-        if hit.result_id in eligible and hit.has_response_signal and response_terms.intersection(
-            _tokenize_chinese(f"{hit.title} {hit.snippet}")
-        ):
-            protected[hit.result_id] = hit
-            break
+        if hit.result_id not in eligible or not hit.has_response_signal:
+            continue
+        text = f"{''.join(hit.title.split())} {''.join(hit.snippet.split())}"
+        query = "".join(hit.query.split())
+        matches_event = response_terms.intersection(_tokenize_chinese(text))
+        direct_reply = query in broad_queries and query in text and "response" in hit.effective_signal_tags
+        if matches_event or direct_reply:
+            if response is None:
+                response = hit
+        elif query in broad_queries:
+            eligible.remove(hit.result_id)
+    if response:
+        protected[response.result_id] = response
 
     seen_sources: set[str] = set()
     selected, deferred = [], []
