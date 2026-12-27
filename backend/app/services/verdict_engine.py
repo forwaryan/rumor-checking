@@ -371,6 +371,21 @@ def _same_measurement_relation(expected: _Measurement, actual: _Measurement) -> 
             and bool(expected.context) and expected.context in actual.context)
 
 
+def _includes_minor_injuries(text: str, *, allow_unqualified: bool = False) -> bool:
+    # The claim may give only the total. Each source must explicitly qualify its
+    # sole count in the same sentence, optionally after a treatment outcome.
+    counts = list(_MEASUREMENT.finditer(text))
+    if len(counts) != 1:
+        return False
+    tail = re.split(r"[。！？!?；;\n]", text[counts[0].end():], maxsplit=1)[0].strip()
+    if allow_unqualified and tail in {"", "受伤"}:
+        return True
+    return bool(re.fullmatch(
+        r"(?:受伤)?[，,]\s*(?:均已送医[，,]\s*)?"
+        r"(?:统计)?(?:包括|包含|含)(?:全部|所有)?轻微伤(?:人员|者)?", tail,
+    ))
+
+
 SUPERSESSION_MARKERS = (
     "不再",
     "现行",
@@ -1107,6 +1122,14 @@ class VerdictEngine:
         if not claim_measurements:
             return None
 
+        first = claim_measurements[0]
+        dated_injury_total = (
+            len(claim_measurements) == 1 and first.attribute == "injuries" and first.unit == "person"
+            and first.scope == {"total"} and bool(first.time)
+        )
+        if dated_injury_total and not _includes_minor_injuries(claim_text, allow_unqualified=True):
+            return "insufficient", "low", "声明中的伤者统计范围无法与包含轻微伤的总人数直接比较。", evidence_pool[:2]
+
         matching: list[EvidenceItem] = []
         differing: list[EvidenceItem] = []
         corrections: list[EvidenceItem] = []
@@ -1114,14 +1137,19 @@ class VerdictEngine:
         aligned: set[int] = set()
         uncertain = False
         for item in evidence_pool:
-            title_measurements = _measurements(item.title)
-            contexts = {measurement.context for measurement in title_measurements}
-            default_context = next(iter(contexts)) if len(contexts) == 1 else ""
-            if not default_context:
-                title_subjects = extract_subject_anchors(item.title)
-                if len(title_subjects) == 1:
-                    default_context = title_subjects[0]
-            measurements = title_measurements + _measurements(item.snippet, default_context=default_context)
+            if dated_injury_total:
+                if not _includes_minor_injuries(item.snippet):
+                    continue
+                measurements = [m for m in _measurements(item.snippet) if m.context == first.context and not m.denied]
+            else:
+                title_measurements = _measurements(item.title)
+                contexts = {measurement.context for measurement in title_measurements}
+                default_context = next(iter(contexts)) if len(contexts) == 1 else ""
+                if not default_context:
+                    title_subjects = extract_subject_anchors(item.title)
+                    if len(title_subjects) == 1:
+                        default_context = title_subjects[0]
+                measurements = title_measurements + _measurements(item.snippet, default_context=default_context)
             for index, expected in enumerate(claim_measurements):
                 comparable = [measurement for measurement in measurements
                               if _same_measurement_relation(expected, measurement)]
@@ -1164,6 +1192,12 @@ class VerdictEngine:
                 self._confidence_from_high_trust_hits(high_trust_corrections),
                 "高可信来源针对同一事项明确给出了不同数量并纠正原说法，当前按不成立处理。",
                 selected,
+            )
+        if dated_injury_total and not matching:
+            return (
+                "insufficient", "low",
+                "缺少同一截止时间、同一伤者统计范围下支持该人数的材料，无法确认两方数字存在冲突。",
+                differing[:2],
             )
         # For unresolved disagreement show both values when both are available;
         # sorting all hits by tier first can hide one side behind duplicate hits.

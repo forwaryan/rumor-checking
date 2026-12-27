@@ -11,6 +11,7 @@ When the LLM verdict path is available in CI, a companion test can raise the bar
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -255,6 +256,75 @@ def test_conflict_fixture_requires_both_sources_and_reposts_share_one_origin():
     official = {result["origin_id"] for result in reposts.retrieval_results if result["source_tier"] in {"A", "S"}}
     assert len(official) == 1
     assert reposts.expected_claims[0]["evaluation"]["min_independent_sources"] == len(official)
+
+
+@pytest.fixture
+def injury_totals():
+    return next(snapshot for snapshot in iter_snapshots(CONTEXT_CHALLENGE_DIR)
+                if snapshot.case_id == "context_007_same_scope_quantity")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_dated_injury_totals_keep_both_sources(injury_totals, reverse):
+    rows = injury_totals.retrieval_results
+    result = _replay_one(replace(injury_totals, retrieval_results=rows[::-1] if reverse else rows))[0]
+    assert (result["verdict"], result["confidence"]) == ("conflicting", "medium")
+    assert len(result["evidence"]) == 2
+    assert {item["url"] for item in result["evidence"]} == {row["url"] for row in rows}
+
+
+@pytest.mark.parametrize("count_title", [True, False])
+@pytest.mark.parametrize("scope", [
+    "不含轻微伤", "仅统计重伤者", "仅统计送医人员", "统计范围未说明", "包含轻微伤，但不含轻微伤",
+])
+def test_dated_injury_totals_require_same_population(injury_totals, count_title, scope):
+    first, second = injury_totals.retrieval_results
+    changed = dict(second, snippet=second["snippet"].replace("包括全部轻微伤人员", scope))
+    if not count_title:
+        changed["title"] = "事故通报"
+    result = _replay_one(replace(injury_totals, retrieval_results=[first, changed]))[0]
+    assert result["verdict"] != "conflicting"
+
+
+@pytest.mark.parametrize("tail", [
+    "", "。包括全部轻微伤人员", "，另一事故包括全部轻微伤人员",
+    "，另有2人留观，包括全部轻微伤人员", "，包含轻微伤，但仅统计送医人员",
+])
+def test_injury_scope_must_belong_to_the_count(injury_totals, tail):
+    first, second = injury_totals.retrieval_results
+    changed = dict(second, title=injury_totals.raw_input.replace("5人", "3人") + "，包含轻微伤",
+                   snippet=second["snippet"].split("，包括")[0] + tail + "。")
+    result = _replay_one(replace(injury_totals, retrieval_results=[first, changed]))[0]
+    assert result["verdict"] != "conflicting"
+
+
+@pytest.mark.parametrize("cutoff", ["截至2026年8月5日17时，", "截至2026年8月6日18时，", ""])
+def test_injury_totals_require_same_cutoff(injury_totals, cutoff):
+    first, second = injury_totals.retrieval_results
+    changed = dict(second, snippet=cutoff + second["snippet"].split("，", 1)[1])
+    result = _replay_one(replace(injury_totals, retrieval_results=[first, changed]))[0]
+    assert result["verdict"] != "conflicting"
+
+
+def test_injury_claim_excluding_minor_injuries_cannot_use_inclusive_totals(injury_totals):
+    claim = injury_totals.raw_input + "，不含轻微伤"
+    expected = dict(injury_totals.expected_claims[0], claim=claim)
+    result = _replay_one(replace(injury_totals, raw_input=claim, expected_claims=[expected]))[0]
+    assert result["verdict"] == "insufficient"
+
+
+def test_injury_totals_need_a_matching_side(injury_totals):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=first["snippet"].replace("包括全部轻微伤人员", "仅统计送医人员"))
+    result = _replay_one(replace(injury_totals, retrieval_results=[changed, second]))[0]
+    assert result["verdict"] == "insufficient"
+
+
+def test_injury_totals_distinguish_treatment_outcome_from_population(injury_totals):
+    rows = [dict(row, snippet=row["snippet"].replace("包括全部轻微伤人员", "均已送医，统计包含轻微伤"))
+            for row in injury_totals.retrieval_results]
+    result = _replay_one(replace(injury_totals, retrieval_results=rows))[0]
+    assert result["verdict"] == "conflicting"
 
 
 def test_context_challenges_cover_all_labels_and_nonempty_uncertainty():
