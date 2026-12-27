@@ -123,6 +123,38 @@ def test_refine_rechecks_replacement_quotes_without_discarding_other_claims(monk
     assert grounded_quotes == expected
 
 
+def test_refinement_keeps_independent_counterevidence_within_eight_hits(monkeypatch):
+    reasoner = _reasoner()
+    claim = "溪岸图书馆周日闭馆"
+    reports = [
+        replace(_search_result(f"r{i}", claim, f"读者讨论闭馆传言第{i}期"), query=claim)
+        for i in range(8)
+    ]
+    notice = replace(
+        _search_result("notice", "溪岸图书馆公告", "本馆周日照常开放"),
+        query="溪岸图书馆开放公告", independence_key="library", published_at="2026-07-02",
+    )
+    prompts = []
+
+    def complete(*, user_prompt, **kwargs):
+        prompts.append(user_prompt)
+        return json.dumps({"refined_claims": [{
+            "index": 0, "verdict": "refuted", "confidence": "high",
+            "evidence_result_ids": [notice.result_id],
+        }]})
+
+    monkeypatch.setattr(reasoner, "_request_completion", complete)
+    revised = reasoner._refine_after_critic(
+        [_claim(claim, "insufficient")], downgraded_indices={0},
+        retrieval_bundle=_bundle(*reports, notice), fetched_bodies=None,
+    )
+    assert len(prompts) == 1
+    assert len(_refine_context(prompts[0])["retrieval_hits"]) == 8
+    assert notice.result_id in prompts[0].citable_result_ids
+    assert revised[0].verdict == "refuted"
+    assert [item.url for item in revised[0].evidence] == [notice.url]
+
+
 def test_refine_rejects_verdict_without_evidence(monkeypatch):
     r = _reasoner()
     claims = [
