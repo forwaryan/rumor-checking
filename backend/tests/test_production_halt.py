@@ -411,6 +411,9 @@ def test_followup_about_the_previous_message_prevents_reliance(tail):
     "。供应商称该消息尚未核实，所指为产线维修费用。",
     "。交货日期为下周一。供应商正式否认该说法。",
     "。厂方明确否认欠薪一事。",
+    "。厂方明确否认该消息，指的是拖欠工资。",
+    "。供应商否认这一说法，指的是南城区化工厂全面停产。",
+    "。供应商否认这一说法，指的是停产损失金额。",
     "。供应商截至2026年3月5日13时已全面停产。",
     "。另一家公司截至2026年3月5日13时宣布停产。",
 ])
@@ -432,6 +435,10 @@ def test_other_facts_do_not_change_the_factories_observation(tail):
     ("并未全面停产。北城区化工厂并未全面停产。供应商称该消息尚未核实。", SUPPORT),
     ("仍有产线正常生产。供应商否认这一说法。", SUPPORT),
     ("已全面停产。供应商表示消息不实，指的是全厂停工。", REFUTE),
+    ("已全面停产。供应商否认这一说法，指的是已全面停产。", REFUTE),
+    ("并未全面停产。供应商称该消息尚未核实，所指为并未全面停产。", SUPPORT),
+    ("已全面停产。供应商否认这一说法，指的是北城区化工厂全面停产。", REFUTE),
+    ("已全面停产。所有产线均已停产。供应商否认这一说法。", REFUTE),
     ("并未全面停产。交货日期为下周一。供应商否认这一说法，指的是全厂停产。", SUPPORT),
 ])
 def test_supplier_dispute_tracks_the_referenced_state(text, opposite):
@@ -445,7 +452,9 @@ def test_supplier_dispute_tracks_the_referenced_state(text, opposite):
         assert [e.url for e in result.evidence] == [opposite.url]
 
 
-@pytest.mark.parametrize("denial_text", ["明确否认", "正式否认", "再次否认", "明确否认这一消息"])
+@pytest.mark.parametrize("denial_text", [
+    "明确否认", "正式否认", "再次否认", "明确否认这一消息", "明确否认该消息，指的是全面停产",
+])
 def test_postposed_factory_denial_refutes_the_quoted_halt(denial_text):
     denial = REFUTE.model_copy(update={
         "title": "生产简报", "snippet": f"北城区化工厂截至2026年3月5日12时‘全面停产’，厂方{denial_text}。",

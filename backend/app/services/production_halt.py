@@ -77,8 +77,7 @@ _SUPPLIER_DISPUTE = re.compile(
     rf"{_REPORT_REFERENCE}(?:不实|(?:尚|仍)?{_UNVERIFIED})|{_UNVERIFIED}{_REPORT_REFERENCE})"
 )
 _EXPLICIT_REFERENCE = re.compile(r"(?:所指为|指的是)([^，,。；;！？!?\n]+)")
-_HALT_REFERENCE = re.compile(rf"(?:{_SCOPE}|全厂停工|{_NONE_RUNNING})(?:的?(?:消息|说法))?")
-_DIRECT_HALT = re.compile(rf"(?:{_SCOPE}|{_NONE_RUNNING})[”’」』\"']?[，,。；;！!]?$")
+_DIRECT_HALT = re.compile(rf"(?:{_ALL_STOPPED.pattern}|{_NONE_RUNNING})[”’」』\"']?[，,。；;！!]?$")
 _NON_STATE_ACTION = re.compile(
     r"发布(?:新(?:的)?情况通报|公告|新闻|通告|通知|报告)|召开(?:新闻)?发布会|召开会议|记者询问|公布事故原因"
 )
@@ -151,6 +150,16 @@ def _subjects(text: str) -> set[str]:
     return names - {"工厂", "化工厂", "全厂", "本厂", "公司", "该公司"}
 
 
+def _refers_to_state(target: str, plant: str) -> bool:
+    # Only a complete predicate can identify this factory's production state.
+    predicate = target.removeprefix(plant)
+    predicate = re.sub(r"的?(?:消息|说法)$", "", predicate)
+    predicate = re.sub(r"^(?:已经|已)", "", predicate)
+    return predicate == "全厂停工" or any(
+        pattern.fullmatch(predicate) for pattern in (_ALL_STOPPED, _DENIAL, _NO_LINE_STATEMENT, _PARTIAL)
+    )
+
+
 def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int, ...] | None] | None:
     # A bare cutoff can introduce the next clause. An announcement, a question
     # or a different subject cannot lend its time or predicate to that clause.
@@ -161,7 +170,8 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
     previous_direct = None
     shared = None
     leading_time = ""
-    for match in _CLAUSES.finditer(text):
+    clauses = _CLAUSES.finditer(text)
+    for match in clauses:
         clause = match.group()
         follows_direct = previous_direct
         previous_direct = None
@@ -172,14 +182,16 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             active = names == {plant} or bool(shared and names == set(shared.groups()) and plant in names)
         if both_factories:
             active = True
-        # A supplier's reference attaches to the immediately preceding observation,
-        # unless the next clause explicitly identifies a different topic.
-        if active and states and _SUPPLIER_DISPUTE.search(clause):
+        followup = _FOLLOWUP.fullmatch(clause.rstrip("，,。；;！!"))
+        dispute = _SUPPLIER_DISPUTE.search(clause)
+        if active and (followup or dispute):
+            # An explicit object belongs to the denial, not to a new observation.
             reference = _EXPLICIT_REFERENCE.match(text, match.end()) if clause.endswith(("，", ",")) else None
             if reference:
-                if _HALT_REFERENCE.fullmatch(reference[1]) or _PARTIAL.fullmatch(reference[1]):
-                    return None
-            elif follows_direct:
+                next(clauses)
+                if not _refers_to_state(reference[1], plant):
+                    continue
+            if dispute and states and (reference or follows_direct):
                 return None
         if _OTHER_SUBJECT.search(_SUPPLY_REASON.sub("", clause)):
             if states and "另一家" in clause and not cutoff:
@@ -223,7 +235,7 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
                 continue
             cutoff = current
         retracts_support = follows_direct == "supported" and states == {"supported"}
-        if (pending_mention or retracts_support) and _FOLLOWUP.fullmatch(clause.rstrip("，,。；;！!")):
+        if (pending_mention or retracts_support) and followup:
             if retracts_support:
                 states.discard("supported")
             stance = "refuted"
