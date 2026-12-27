@@ -1023,10 +1023,15 @@ class VerdictEngine:
                 obj = re.sub(r"^[了过]", "", event[len(action):])
                 if not obj:
                     return None
-                # Match the complete object, not a longer activity named after it.
+                # Match the complete object before a sentence particle, a
+                # coordinated predicate or a report about the event.
+                modifier = "(?:正常|免费)?"
+                if left == "举办":
+                    modifier = r"(?:[一二两三四五六七八九十多几\d]+场)?(?:免费|公开|专题)?"
+                service = "(?:服务)?" if left == "恢复" else ""
                 return re.compile(
-                    rf"(?:{left}|{right})[了过]?(?:免费|一场|正常)?{re.escape(obj)}"
-                    r"(?=$|[，,：:、\s]|的?(?:消息|报道|说法|传闻))"
+                    rf"(?:{left}|{right})[了过]?{modifier}{re.escape(obj)}{service}"
+                    r"(?=了?(?:$|[，,：:、\s]|并|而是|也未|和|或|后|当天|现场|的?(?:消息|报道|说法|传闻)))"
                 )
         return None
 
@@ -1058,6 +1063,8 @@ class VerdictEngine:
         # is explicitly shared. Never infer a new actor from an adverb.
         if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
             return ""
+        if tail.startswith(("也未", "并未")) and event not in tail:
+            segment = before + direct
         if tail.startswith(("，", ",")):
             followup = re.split(r"[，,]", tail[1:], maxsplit=1)[0].strip()
             followup = followup.removeprefix(subject)
