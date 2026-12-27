@@ -15,9 +15,11 @@ from backend.app.models.schemas import (
     NormalizedEvent,
 )
 from backend.app.services.claim_correction import annotate_claim_corrections
+from backend.app.services.claim_extractor import TIME_PATTERN
 from backend.app.services.entity_anchor import (
     ENTITY_PATTERN,
     ENTITY_SUFFIXES,
+    TEMPORAL_ADVERBS,
     candidate_matches_subject_anchors,
     extract_subject_anchors,
     text_contains_subject_mismatch,
@@ -453,18 +455,31 @@ TIER_PRIORITY = {"S": 0, "A": 1, "B": 2, "C": 3}
 # Scope boundaries in evidence include speakers and institutions that are not
 # themselves eligible as the claim's single entity anchor.
 _EVENT_ACTOR = re.compile(
-    rf"[\u4e00-\u9fffA-Za-z0-9]{{1,24}}?(?:{'|'.join(ENTITY_SUFFIXES)}|中学|小学|教授|老师|校长|医生|院长)"
+    rf"[\u4e00-\u9fffA-Za-z0-9]{{1,24}}?(?:{'|'.join(ENTITY_SUFFIXES)}|[中小]学|[初高]中|幼儿园|教授|老师|校长|医生|院长)"
     r"|(?:邻校|外校|他校|其他学校|另一所学校|个人|学生|老师|教授|医生|记者)"
 )
-_REPORT_LEAD = re.compile(r"^(?:据(?:媒体)?报道|媒体报道|据悉|消息显示|据称|据)\s*")
+_REPORT_LEAD = re.compile(r"^(?:据?(?:记者|媒体)?报道|据悉|消息显示|据称|据)\s*")
 _REPORTER = re.compile(r"^(?:(?:发布)?(?:公告|通报|报道)|称|表示|指出|透露)(?:称)?[：:]?\s*|^[：:]\s*")
 _CO_ACTOR = re.compile(r"^(?:和|与|及|以及|、|同)\s*")
-_CONDITIONAL = re.compile(r"^(?:若|如果|假如|倘若|一旦|假设|要是)")
+_CONDITIONAL = re.compile(r"若|如果|假如|倘若|一旦|假设|要是|如.+(?:将|会|则)|只有.+才")
+# A backward reference can have an attribution or a verification lead. A
+# clause naming a new event (e.g. ...的消息) has its own scope.
+_VERIFICATION = r"经[^，,。]{0,6}?(?:核实|核查)"
 _FOLLOWUP_DENIAL = re.compile(
-    r"(?:官方|学校|校方|院方)?(?:随后|已)?(?:称|表示|回应|澄清)?"
-    r"(?:相关|该|上述|此)?(?:消息|传闻|传言|说法|报道)?(?:不实|不属实|系谣言|否认|辟谣)"
-    r"(?:了?(?:这条|该|上述|这一)?(?:消息|传闻|说法|报道))?"
+    rf"^(?:但|而|不过)?(?:{_VERIFICATION})?"
+    r"(?:(?:官方|校方|院方|学校)?(?:随后|已|明确)*(?:回应|表示|澄清|证实|指出)?称?)?"
+    r"(?:后者|相关|有关|该|上述|此)?(?:消息|传闻|传言|说法|报道)?"
+    r"(?:(?:已经?|被)?(?:核实|证实))?(?:不实|不属实|系谣言|否认|辟谣|这是不实消息)"
+    r"(?:了?(?:这条|该|上述|这一)?(?:消息|传闻|说法|报道|这件事))?$"
 )
+# An unnamed continuation can start with an adverb or a negation. An
+# unexplained noun phrase before the action can instead be another actor.
+_ACTION_LEAD = re.compile(
+    rf"(?:{'|'.join(dict.fromkeys(TEMPORAL_ADVERBS + TIME_SENSITIVE_CLAIM_MARKERS))}|"
+    r"并未|没有|否认|辟谣|未|不|已|仍|还|也|又|将|再|而是|但|随后|同时|该校|本校|校方|院方|学校|决定|再次|于|表示|声明)*"
+    r"(?:[在因][^，,。]{1,8}|(?:周|星期)[一二三四五六日天]|[^，,。]{1,6}[前后])?"
+)
+_DISTRIBUTION = re.compile(r"和|与|及|、")
 # A named company or college can satisfy a generic object only under the
 # same predicate. Keep this directional so a generic report cannot identify it.
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
@@ -717,6 +732,7 @@ class VerdictEngine:
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
         measurement_attributes = frozenset(item.attribute for item in _measurements(normalized_claim))
         event_subject = ""
+        event = ""
         generic_event = None
         claim_terms = self._extract_terms(normalized_claim)
         if len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
@@ -733,7 +749,7 @@ class VerdictEngine:
                     category = _GENERIC_OBJECTS.get(event[-2:])
                     if category and len(event) >= 4:
                         generic_event = re.compile(
-                            rf"{re.escape(event[:-2])}[\u4e00-\u9fffA-Za-z0-9]{{0,24}}?(?:{category})"
+                            rf"{re.escape(event[:-2])}[\u4e00-\u9fffA-Za-z0-9]{{0,24}}?(?:{category})$"
                         )
         if not claim_terms:
             return "insufficient", "low", "当前 claim 过于模糊，无法与公开来源稳定对齐。", []
@@ -771,6 +787,7 @@ class VerdictEngine:
                 anchor_context=item.source_name,
                 measurement_attributes=measurement_attributes,
                 event_subject=event_subject,
+                event=event,
                 generic_event=generic_event,
             )
             if matched_segment:
@@ -1033,10 +1050,12 @@ class VerdictEngine:
         return ordered
 
     @staticmethod
-    def _event_actors(clause: str) -> tuple[list[str], str]:
-        # Parse only the subject position. An institution after an action can be
-        # its object, while an institution after a reporting verb is the actor.
-        text = _REPORT_LEAD.sub("", clause.lower().lstrip('“"'))
+    def _event_actors(clause: str, action: str) -> tuple[list[str], str]:
+        # An institution following a predicate is an object. A reporting
+        # verb, in contrast, can introduce the subject of the reported event.
+        text = _REPORT_LEAD.sub("", clause.lower().translate(str.maketrans('', '', '“”"')))
+        if text.startswith(action):
+            return [], text
         first = _EVENT_ACTOR.match(text)
         if not first:
             return [], text
@@ -1051,20 +1070,44 @@ class VerdictEngine:
             rest = rest[other.end():].lstrip()
         return names, rest
 
-    def _event_clauses(self, sentence: str, subject: str, source_name: str) -> list[str]:
+    def _event_clauses(self, sentence: str, subject: str, source_name: str, event: str) -> list[str]:
         # Omitted subjects carry across commas, never across sentence boundaries.
+        action = event[:2]
         active = subject in source_name
+        adjacent = False
         clauses = []
+        pending = []
         for clause in re.split(r"[，,]", sentence):
-            clause = clause.strip()
-            same_subject = active
-            names, predicate = self._event_actors(clause)
+            same_subject = active and adjacent
+            adjacent = False
+            names, predicate = self._event_actors(clause.strip(), action)
+            if pending and predicate.startswith(("都", "均", "皆", "共同", "分别")):
+                names = pending + names
+            pending = names if not predicate else []
             if names:
                 active = any(subject in extract_subject_anchors(name) for name in names)
-            if _CONDITIONAL.match(predicate) or (len(names) > 1 and predicate.startswith("分别")):
-                active = False
-            if not active:
+            if _CONDITIONAL.search(predicate):
+                # A conditional is not an assertion. A named actor still sets
+                # the scope for subsequent clauses with an omitted subject.
                 continue
+            if not names and action in predicate:
+                lead = predicate.partition(action)[0].removeprefix(event[2:])
+                if lead and not _ACTION_LEAD.fullmatch(TIME_PATTERN.sub("", lead)):
+                    active = False
+            if not active or not predicate:
+                continue
+            if same_subject and re.fullmatch(_VERIFICATION, predicate):
+                adjacent = True
+                continue
+            if len(names) > 1 and predicate.startswith("分别"):
+                parts = _DISTRIBUTION.split(predicate.removeprefix("分别"))
+                if len(parts) > 1:
+                    if len(parts) != len(names):
+                        continue
+                    index = next(i for i, name in enumerate(names) if subject in extract_subject_anchors(name))
+                    predicate = parts[index]
+                    if event[2:] and predicate == event[2:] and parts[0].startswith(action):
+                        predicate = action + predicate
             # Attach a denial with no independent event only to its immediate
             # antecedent. An explicit change of subject breaks that link.
             if same_subject and clauses and (
@@ -1073,6 +1116,7 @@ class VerdictEngine:
                 clauses[-1] += "，" + predicate
             else:
                 clauses.append(predicate)
+            adjacent = True
         return clauses
 
     def _segment_evidence_alignment(
@@ -1087,6 +1131,7 @@ class VerdictEngine:
         anchor_context: str | None = None,
         measurement_attributes: frozenset[str] = frozenset(),
         event_subject: str = "",
+        event: str = "",
         generic_event: re.Pattern[str] | None = None,
     ) -> tuple[bool, bool, bool]:
         matched_segment = False
@@ -1103,7 +1148,7 @@ class VerdictEngine:
         if event_subject:
             segments = [
                 clause for sentence in segments
-                for clause in self._event_clauses(sentence, event_subject, anchor_context_norm)
+                for clause in self._event_clauses(sentence, event_subject, anchor_context_norm, event)
             ]
         for segment in segments:
             if measurement_attributes:
