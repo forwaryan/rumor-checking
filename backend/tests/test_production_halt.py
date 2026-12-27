@@ -1,0 +1,173 @@
+import pytest
+
+from backend.app.models.schemas import AnalyzeRequest, ClaimItem, EvidenceItem, NormalizedEvent
+from backend.app.services.verdict_engine import VerdictEngine
+from backend.tests.conftest import load_eval_fixture
+
+V08 = next(case for case in load_eval_fixture("verdict_cases.json") if case["case_id"] == "V08")
+CLAIM = V08["claim"]
+SUPPORT, REFUTE = map(EvidenceItem.model_validate, V08["evidence"])
+
+
+def evaluate(*items, claim=CLAIM):
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, input_type="text_news", mock_evidence=list(items)),
+        event=NormalizedEvent(title=claim, summary=claim, raw_input=claim, input_type="text_news"),
+        claims=[ClaimItem(claim=claim, claim_type="fact")],
+    )
+    return results[0]
+
+
+@pytest.mark.parametrize(
+    ("item", "verdict"),
+    [
+        (SUPPORT, "supported"),
+        (REFUTE, "refuted"),
+        (SUPPORT.model_copy(update={"title": "工厂生产情况"}), "supported"),
+        (SUPPORT.model_copy(update={"snippet": "北城区化工厂全部产线均已停产整顿。"}), "supported"),
+        (SUPPORT.model_copy(update={"snippet": "北城区化工厂全线停产，没有其他变动。"}), "supported"),
+        (SUPPORT.model_copy(update={"snippet": "北城区化工厂没有产线继续生产。"}), "supported"),
+        (SUPPORT.model_copy(update={"snippet": "北城区化工厂没有任何产线继续生产。"}), "supported"),
+        (SUPPORT.model_copy(update={"snippet": "北城区化工厂各条产线全部停止生产。"}), "supported"),
+        (REFUTE.model_copy(update={"snippet": "北城区化工厂没有全面停产。"}), "refuted"),
+    ],
+)
+def test_one_source_has_one_stance(item, verdict):
+    result = evaluate(item)
+    assert (result.verdict, result.confidence) == (verdict, "medium")
+    assert [e.url for e in result.evidence] == [item.url]
+
+
+@pytest.mark.parametrize("items", [(SUPPORT, REFUTE), (REFUTE, SUPPORT)])
+def test_conflict_requires_one_source_per_side_at_the_same_cutoff(items):
+    result = evaluate(*items)
+    assert (result.verdict, result.confidence) == ("conflicting", "medium")
+    assert sorted(e.url for e in result.evidence) == sorted(item.url for item in items)
+
+
+@pytest.mark.parametrize("different_time", ["13时", "12时30分"])
+def test_different_cutoffs_are_not_a_conflict(different_time):
+    later = REFUTE.model_copy(update={"snippet": REFUTE.snippet.replace("12时", different_time)})
+    for items in [(SUPPORT, later), (later, SUPPORT)]:
+        assert evaluate(*items).verdict == "insufficient"
+        result = evaluate(*items, claim="北城区化工厂截至2026年3月5日12时已经全面停产")
+        assert result.verdict == "supported"
+        assert [e.url for e in result.evidence] == [SUPPORT.url]
+
+
+@pytest.mark.parametrize("other", [
+    SUPPORT.model_copy(update={"snippet": SUPPORT.snippet.replace("北城区化工厂", "南城区化工厂")}),
+    REFUTE.model_copy(update={"snippet": "南城区化工厂称截至2026年3月5日12时，其余产线正常生产。"}),
+])
+def test_other_factory_cannot_borrow_subject_from_title_or_source(other):
+    assert evaluate(other).verdict == "insufficient"
+    target = REFUTE if other.url == SUPPORT.url else SUPPORT
+    result = evaluate(other, target)
+    assert result.verdict == ("refuted" if target is REFUTE else "supported")
+    assert [e.url for e in result.evidence] == [target.url]
+
+
+def test_same_article_with_incompatible_statements_is_not_a_two_source_conflict():
+    item = SUPPORT.model_copy(update={"snippet": SUPPORT.snippet + "其余产线正常生产。"})
+    assert evaluate(item).verdict == "insufficient"
+
+
+def test_same_instant_can_use_different_clock_formats():
+    item = REFUTE.model_copy(update={"snippet": REFUTE.snippet.replace("12时", "12:00")})
+    assert evaluate(SUPPORT, item).verdict == "conflicting"
+
+
+def test_shared_publication_date_cannot_replace_a_missing_cutoff():
+    untimed = REFUTE.model_copy(update={"snippet": "公司称只有一条产线停产，其余产线正常生产。"})
+    assert evaluate(SUPPORT, untimed).verdict == "insufficient"
+
+
+def test_explicit_time_uses_the_statement_time_not_publication_date():
+    later = REFUTE.model_copy(update={"snippet": REFUTE.snippet.replace("12时", "13时")})
+    result = evaluate(SUPPORT, later, claim="北城区化工厂截至2026年3月5日13时已经全面停产")
+    assert result.verdict == "refuted"
+    assert [e.url for e in result.evidence] == [later.url]
+
+
+def test_same_origin_cannot_supply_both_sides():
+    for duplicate in [
+        REFUTE.model_copy(update={"url": SUPPORT.url}),
+        REFUTE.model_copy(update={"source_name": SUPPORT.source_name, "snippet": "北城区化工厂" + REFUTE.snippet}),
+    ]:
+        assert evaluate(SUPPORT, duplicate).verdict == "insufficient"
+
+
+@pytest.mark.parametrize("time", ["今天12时", "昨日", "上周五", "3月5日12时", "2026年2月30日12时"])
+def test_unresolved_time_is_not_inferred_from_publication(time):
+    item = SUPPORT.model_copy(update={"snippet": SUPPORT.snippet.replace("2026年3月5日12时", time)})
+    assert evaluate(item).verdict == "insufficient"
+    assert evaluate(item, claim=f"北城区化工厂截至{time}已经全面停产").verdict == "insufficient"
+
+
+@pytest.mark.parametrize("extra", ["截至2026年3月5日13时，", "截至2026年3月6日12时，", "12时后，", "次日，"])
+def test_multiple_observations_cannot_borrow_the_first_cutoff(extra):
+    item = SUPPORT.model_copy(update={"snippet": "截至2026年3月5日12时，厂方发布通知。" + extra + "北城区化工厂全面停产。"})
+    assert evaluate(item).verdict == "insufficient"
+    assert evaluate(item, REFUTE).verdict != "conflicting"
+
+
+def test_title_is_not_a_time_anchor_for_a_different_body_state():
+    item = SUPPORT.model_copy(update={
+        "title": "截至2026年3月5日12时，北城区化工厂全面停产",
+        "snippet": "北城区化工厂其余产线仍在生产。",
+    })
+    assert evaluate(item).verdict == "insufficient"
+
+
+@pytest.mark.parametrize("snippet", [
+    "北城区化工厂将全面停产。",
+    "北城区化工厂全面停产的消息尚未证实。",
+    "北城区化工厂没有确认全面停产。",
+    "北城区化工厂仅一条产线暂停检修。",
+    "北城区化工厂停产整顿，具体范围尚不明确。",
+    "北城区化工厂一条产线没有继续生产。",
+])
+def test_uncertain_or_unscoped_statement_is_not_a_factory_wide_observation(snippet):
+    item = SUPPORT.model_copy(update={"title": "工厂动态", "snippet": snippet})
+    assert evaluate(item).verdict == "insufficient"
+
+
+@pytest.mark.parametrize("claim", [
+    "北城区化工厂今天已经全面停产。",
+    "截至昨日，北城区化工厂已经全面停产。",
+    "北城区化工厂截至2026年3月5日13时已经全面停产。",
+])
+def test_claim_time_cannot_be_replaced_by_a_different_observation(claim):
+    assert evaluate(SUPPORT, claim=claim).verdict == "insufficient"
+
+
+@pytest.mark.parametrize("snippet", [
+    "北城区化工厂尚未全面停产。",
+    "北城区化工厂并未全部停产。",
+    "北城区化工厂仍有生产线继续生产。",
+    "北城区化工厂只有一条产线停产。",
+])
+def test_running_lines_and_direct_denials_refute_full_halt(snippet):
+    item = REFUTE.model_copy(update={"title": "生产情况", "snippet": snippet})
+    assert evaluate(item).verdict == "refuted"
+
+
+def test_same_publisher_cannot_raise_confidence_or_supply_both_sides():
+    another = SUPPORT.model_copy(update={"url": SUPPORT.url + "?copy=1"})
+    result = evaluate(SUPPORT, another)
+    assert result.confidence == "medium"
+    assert len(result.evidence) == 1
+    opposite = REFUTE.model_copy(update={"url": SUPPORT.url + "-response"})
+    assert evaluate(SUPPORT, opposite).verdict == "insufficient"
+
+
+def test_weak_source_does_not_override_direct_support():
+    weak = REFUTE.model_copy(update={"source_tier": "C"})
+    assert evaluate(weak).verdict == "insufficient"
+    assert evaluate(SUPPORT, weak).verdict == "supported"
+
+
+def test_bare_halt_is_not_enough_for_full_scope():
+    item = SUPPORT.model_copy(update={"title": "工厂整顿", "snippet": "北城区化工厂已停产整顿。"})
+    assert evaluate(item).verdict == "insufficient"
+    assert evaluate(item, claim="北城区化工厂已停产整顿。").verdict == "supported"
