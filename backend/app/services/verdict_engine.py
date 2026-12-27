@@ -255,8 +255,18 @@ _LAYOFF_PLAN_DENIAL = re.compile(
     r"(?P<subject>.+?)(?:回复称|回应称|表示|称)?(?:尚未|并未|未曾|未|没有)"
     r"(?:发布|公布|宣布|有)(?:任何)?\s*$"
 )
-_LAYOFF_UNCONFIRMED = re.compile(r"(?:尚未|未|没有|无法|不能)确认|未证实|待确认|网传|据称")
-_LAYOFF_ANNOUNCEMENT = re.compile(r"(?:否认|没有|并未|未曾|未|已)?(?:宣布|发布|公布)(?:了)?\s*$")
+_LAYOFF_UNCONFIRMED = re.compile(r"(?:未|没有|无法|不能|待)(?:确认|核实|证实)|仍在核实")
+_LAYOFF_ANNOUNCEMENT = re.compile(
+    r"(?:否认|没有|并未|尚未|未曾|未)?(?:已经|已|正式)?(?:宣布|发布|公布)(?:了)?\s*$"
+)
+_LAYOFF_EXECUTION = re.compile(
+    r"(?:(?:否认|尚未|并未|未曾|未|没有|已经|已)(?:实际|执行|实施)?|实际|执行|实施)\s*$"
+)
+_LAYOFF_NOT_EXECUTED = re.compile(r"(?:但|但仍|却)?(?:尚未|并未|未曾|未|没有)(?:执行|实施)(?:该计划|该安排)?\s*$")
+_LAYOFF_QUALIFIER = re.compile(
+    r"(?:该|此|上述|相关)?(?:说法|消息|传言|报道|传闻)?(?:系|为|是)?"
+    r"(?:谣言|不实|虚假消息|假消息|伪造|有误|(?:尚|仍)?未(?:核实|确认|证实))"
+)
 
 
 def _measurement_context(text: str) -> str:
@@ -369,22 +379,44 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                     plan = re.fullmatch(r"\s*裁员(?:计划|安排)\s*", clause[match.end():local_end])
                     denial = _LAYOFF_PLAN_DENIAL.fullmatch(prefix) if plan else None
                     announcement = _LAYOFF_ANNOUNCEMENT.search(prefix)
-                    if _LAYOFF_UNCONFIRMED.search(local):
-                        layoff_action = "uncertain"
+                    execution = _LAYOFF_EXECUTION.search(prefix)
+                    qualifier = following.strip() if _LAYOFF_QUALIFIER.fullmatch(following.strip()) else ""
+                    if inherited_correction:
+                        layoff_action = inherited.layoff_action
                     elif denial:
                         layoff_action = "announcement"
                         context = _measurement_context(denial.group("subject"))
                         denied = True
                     elif announcement:
                         layoff_action = "announcement"
-                        context = _measurement_context(prefix[:announcement.start()])
-                        denied |= announcement.group().startswith(("否认", "没有", "并未", "未"))
+                        context = _measurement_context(prefix[:announcement.start()]) or context
+                        denied = announcement.group().startswith(("未", "尚未"))
                     elif plan and prefix.endswith("没有"):
                         layoff_action = "announcement"
+                    elif execution:
+                        layoff_action = "execution"
+                        context = _measurement_context(prefix[:execution.start()]) or context
+                        denied |= execution.group().startswith(("否认", "尚未", "未"))
+                    # Reuse the sentence-level rebuttal vocabulary within the measured
+                    # assertion. A comment on implementation does not negate publication.
+                    assertion = _LAYOFF_NOT_EXECUTED.sub("", local) if layoff_action == "announcement" else local
+                    denied |= any(marker in assertion + qualifier for marker in EVIDENCE_REFUTING_MARKERS)
+                    if _LAYOFF_UNCONFIRMED.search(local + qualifier) or (
+                        not denied and ("网传" in local or "据称" in local)
+                    ):
+                        layoff_action = "uncertain"
                 current = _Measurement(Decimal(match.group("value")) * scale,
                                        unit, attribute, scope, context, time, period,
                                        bool(_MEASUREMENT_BOUND.search(local)), correction, denied, layoff_action)
+                if (inherited_correction and layoff_action == "announcement" and not denied
+                        and current.value != inherited.value and _same_measurement_relation(inherited, current)):
+                    # The earlier value is quoted for correction, not another live figure.
+                    measurements[-1] = replace(inherited, denied=True)
                 measurements.append(current)
+                if layoff_action == "announcement" and not denied and (
+                    _LAYOFF_NOT_EXECUTED.fullmatch(following.strip()) or _LAYOFF_NOT_EXECUTED.search(local)
+                ):
+                    measurements.append(replace(current, layoff_action="execution", denied=True, corrected=False))
                 inherited = current
     return measurements
 
@@ -423,20 +455,20 @@ def _layoff_percentage_signals(
     expected: _Measurement, item: EvidenceItem, supports: bool, refutes: bool, claim_is_negative: bool,
 ) -> tuple[bool, bool]:
     measurements = _item_measurements(item)
-    if not expected.layoff_action and not any(
-        m.layoff_action == "uncertain" or (m.layoff_action == "announcement" and m.denied)
-        for m in measurements
-    ):
+    if not expected.layoff_action and not any(m.layoff_action for m in measurements):
         return supports, refutes
     # Rebuild the signals from the aligned assertion. A comment about a screenshot
     # or an unconfirmed plan must not supply polarity to another measurement.
     same = [m for m in measurements if _same_measurement_relation(expected, m)
             and not m.bounded and m.value == expected.value]
-    if expected.layoff_action == "announcement":
-        positive = any(not m.denied for m in same)
-        negative = any(m.denied for m in same)
-        return (negative, positive) if claim_is_negative else (positive, negative)
-    return supports and bool(same), refutes and bool(same)
+    if not expected.layoff_action:
+        executions = [m for m in same if m.layoff_action == "execution"]
+        if not executions:
+            return supports and bool(same), refutes and bool(same)
+        same = executions
+    positive = any(not m.denied for m in same)
+    negative = any(m.denied for m in same)
+    return (negative, positive) if claim_is_negative or expected.denied else (positive, negative)
 
 
 def _same_measurement_relation(expected: _Measurement, actual: _Measurement) -> bool:
@@ -446,6 +478,8 @@ def _same_measurement_relation(expected: _Measurement, actual: _Measurement) -> 
         if expected.layoff_action == "announcement" or (actual.layoff_action == "announcement" and actual.denied):
             if actual.layoff_action != expected.layoff_action or expected.context != actual.context:
                 return False
+        if expected.layoff_action == "execution" and actual.layoff_action == "announcement":
+            return False
     # Missing scope, date or period is uncertainty, not a wildcard. Named
     # contexts must align locally; a different entity elsewhere in the document
     # cannot borrow the claim subject from the first sentence.
@@ -780,13 +814,13 @@ class VerdictEngine:
         if not claim_terms:
             return "insufficient", "low", "当前 claim 过于模糊，无法与公开来源稳定对齐。", []
 
-        claim_measurements = _measurements(normalized_claim)
         claim_is_negative = self._contains_claim_negation(normalized_claim)
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
         full_scope_claim = any(marker in claim_text or marker in normalized_claim for marker in FULL_SCOPE_CLAIM_MARKERS)
         supporting: list[EvidenceItem] = []
         refuting: list[EvidenceItem] = []
         relevant: list[EvidenceItem] = []
+        claim_measurements = _measurements(normalized_claim) if "%" in normalized_claim else []
         for item in evidence_pool:
             item_text = f"{item.title} {item.snippet} {item.source_name}"
             if text_contains_subject_mismatch(
@@ -814,16 +848,16 @@ class VerdictEngine:
                 free_price_claim=free_price_claim,
                 subject_anchors=subject_anchors,
                 anchor_context=item.source_name,
-                measurement_attributes=frozenset(m.attribute for m in claim_measurements),
+                measurement_attributes=frozenset(item.attribute for item in _measurements(normalized_claim)),
             )
-            if matched_segment and len(claim_measurements) == 1:
-                expected = claim_measurements[0]
-                if expected.attribute == "layoffs" and expected.unit == "%":
-                    segment_supports, segment_refutes = _layoff_percentage_signals(
-                        expected, item, segment_supports, segment_refutes, claim_is_negative,
-                    )
             if matched_segment:
                 relevant.append(item)
+                if len(claim_measurements) == 1:
+                    expected = claim_measurements[0]
+                    if expected.attribute == "layoffs" and expected.unit == "%":
+                        segment_supports, segment_refutes = _layoff_percentage_signals(
+                            expected, item, segment_supports, segment_refutes, claim_is_negative,
+                        )
                 if segment_supports:
                     supporting.append(item)
                 if segment_refutes:

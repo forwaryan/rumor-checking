@@ -19,17 +19,25 @@ def evaluate(claim, evidence):
         request=AnalyzeRequest(raw_input=claim, input_type='text_news', mock_evidence=evidence),
         event=event, claims=[ClaimItem(claim=claim, claim_type='fact')],
     )
-    return ReportBuilder().build(
+    report = ReportBuilder().build(
         event=event, claim_results=result.claim_results, timeline=[], evidence=result.evidence,
         evidence_grade=result.evidence_grade,
         provenance=ReportProvenance(source_type='backend_mock', event_source=event.event_source,
                                     claim_source='rule', evidence_source=result.evidence_source, timeline_source='none'),
     )
+    original, = result.claim_results
+    rendered, = report.claim_results
+    assert (original.verdict, original.confidence, original.evidence) == (
+        rendered.verdict, rendered.confidence, rendered.evidence,
+    )
+    assert report.sources == original.evidence
+    return report
 
 
 @pytest.mark.parametrize(('sources', 'confidence', 'probability'), [
     ([OFFICIAL], 'high', 10),
     ([MEDIA], 'medium', 22),
+    ([OFFICIAL, MEDIA], 'high', 10),
     ([MEDIA, OFFICIAL], 'high', 10),
 ])
 def test_original_v03_denial_is_cited_in_report(sources, confidence, probability):
@@ -126,6 +134,76 @@ def test_confirmed_announcement_still_supports_claim(snippet):
 def test_body_qualifies_same_percentage_repeated_in_headline(snippet, verdict):
     item = OFFICIAL.model_copy(update={'title': CLAIM, 'snippet': snippet})
     assert evaluate(CLAIM, [item]).claim_results[0].verdict == verdict
+
+
+@pytest.mark.parametrize('company, percentage', [('晨星生物', 40), ('星桥科技', 35)])
+@pytest.mark.parametrize('template, verdict, confidence, probability, label', [
+    ('{name}宣布裁员{pct}%系谣言', 'refuted', 'high', 10, 'low_credibility'),
+    ('网传{name}宣布裁员{pct}%系谣言', 'refuted', 'high', 10, 'low_credibility'),
+    ('{name}宣布裁员{pct}%的传闻已被辟谣', 'refuted', 'high', 10, 'low_credibility'),
+    ('{name}否认已宣布裁员{pct}%', 'refuted', 'high', 10, 'low_credibility'),
+    ('{name}宣布裁员{pct}%，更正为20%', 'refuted', 'high', 10, 'low_credibility'),
+    ('{name}宣布裁员{pct}%的消息仍未核实', 'insufficient', 'low', 50, 'insufficient_evidence'),
+    ('{name}宣布裁员{pct}%，该说法系谣言', 'refuted', 'high', 10, 'low_credibility'),
+    ('{name}宣布裁员{pct}%系伪造', 'refuted', 'high', 10, 'low_credibility'),
+    ('{name}宣布裁员20%，更正为{pct}%', 'supported', 'high', 90, 'high_credibility'),
+])
+def test_announcement_qualifiers_survive_quantity_alignment(company, percentage, template, verdict, confidence,
+                                                           probability, label):
+    claim = f'{company}已经宣布裁员{percentage}%。'
+    item = OFFICIAL.model_copy(update={
+        'title': f'{company}关于网络传言的声明', 'source_name': company,
+        'snippet': template.format(name=company, pct=percentage),
+    })
+    report = evaluate(claim, [item])
+    result = report.claim_results[0]
+    assert (result.verdict, result.confidence) == (verdict, confidence)
+    assert (result.truth_probability, result.probability_basis) == (
+        probability, 'prior' if verdict == 'insufficient' else 'evidence',
+    )
+    assert report.overall_credibility_label == label
+    assert report.overall_credibility_score == {'supported': 77.9, 'refuted': 40.4, 'insufficient': 30.0}[verdict]
+    assert report.sources == [item]
+
+
+@pytest.mark.parametrize('snippet', [
+    '晨星生物宣布裁员40%系谣言', '晨星生物否认已宣布裁员40%',
+])
+def test_debunking_and_affirmation_keep_both_sources(snippet):
+    denial = OFFICIAL.model_copy(update={'snippet': snippet})
+    positive = MEDIA.model_copy(update={'snippet': CLAIM})
+    report = evaluate(CLAIM, [positive, denial])
+    result = report.claim_results[0]
+    assert (result.verdict, result.confidence, result.truth_probability) == ('conflicting', 'medium', 50)
+    assert result.probability_basis == 'evidence'
+    assert report.overall_credibility_label == 'mixed'
+    assert report.overall_credibility_score == 50.1
+    assert report.sources == [denial, positive]
+
+
+@pytest.mark.parametrize('snippet, announcement, execution', [
+    ('晨星生物已经宣布裁员40%。', 'supported', 'insufficient'),
+    ('晨星生物已经裁员40%。', 'insufficient', 'supported'),
+    ('晨星生物并未裁员40%。', 'insufficient', 'refuted'),
+    ('晨星生物尚未执行40%裁员计划。', 'insufficient', 'refuted'),
+    ('晨星生物否认裁员40%。', 'insufficient', 'refuted'),
+    ('晨星生物已经裁员40%系谣言。', 'insufficient', 'refuted'),
+    ('晨星生物宣布裁员40%但尚未执行。', 'supported', 'refuted'),
+    ('晨星生物宣布裁员40%，并未实际裁员40%。', 'supported', 'refuted'),
+    ('晨星生物宣布裁员40%，但尚未执行。', 'supported', 'refuted'),
+    ('晨星生物宣布裁员40%，实际裁员20%。', 'supported', 'refuted'),
+    ('晨星生物未发布任何40%裁员计划，实际裁员40%。', 'refuted', 'supported'),
+    ('晨星生物否认已宣布裁员40%，实际裁员40%。', 'refuted', 'supported'),
+    ('晨星生物宣布裁员40%系谣言。', 'refuted', 'insufficient'),
+    ('晨星生物宣布裁员40%，更正为20%。', 'refuted', 'insufficient'),
+    ('晨星生物宣布裁员40%，工资更正为20%。', 'supported', 'insufficient'),
+])
+def test_announcement_and_execution_are_distinct(snippet, announcement, execution):
+    item = OFFICIAL.model_copy(update={'snippet': snippet})
+    for claim, verdict in [(CLAIM, announcement), ('晨星生物已经裁员40%。', execution)]:
+        result = evaluate(claim, [item]).claim_results[0]
+        assert result.verdict == verdict
+        assert result.truth_probability == {'supported': 90, 'refuted': 10, 'insufficient': 50}[verdict]
 
 
 def test_announcement_and_denial_keep_both_sources():
