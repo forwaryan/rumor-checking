@@ -162,7 +162,9 @@ def test_running_lines_and_direct_denials_refute_full_halt(snippet):
     "否认‘没有任何产线继续生产’的说法。",
     "澄清全面停产是谣言。",
     "全面停产的消息并非事实。",
-    "辟谣：全面停产是假的。"
+    "辟谣：全面停产是假的。",
+    "通报：‘全面停产’的报道不实。",
+    "否认了全面停产的传闻。",
     "并未实现全面停产。",
     "没有一条生产线停止生产。",
 ])
@@ -219,6 +221,87 @@ def test_denial_and_confirmation_at_same_time_are_opposite_stances():
         result = evaluate(*items)
         assert (result.verdict, result.confidence) == ("conflicting", "medium")
         assert [e.url for e in result.evidence] == [SUPPORT.url, denial.url]
+
+
+@pytest.mark.parametrize("tail", [
+    "", "。为何仍有此说法？", "，原因何在？", "，停产传闻来源正在调查。", "。传闻出处仍在调查。",
+])
+def test_unrelated_question_or_investigation_preserves_both_sides(tail):
+    support = SUPPORT.model_copy(update={"title": "生产简报", "snippet": "北城区化工厂截至2026年3月5日12时已全面停产。"})
+    denial = REFUTE.model_copy(update={
+        "title": "生产简报", "snippet": "北城区化工厂截至2026年3月5日12时并未全面停产" + tail,
+    })
+    for items in [(support, denial), (denial, support)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("conflicting", "medium")
+        assert [e.url for e in result.evidence] == [support.url, denial.url]
+
+
+@pytest.mark.parametrize("text", [
+    "北城区化工厂与南城区化工厂均出席会议，南城区化工厂宣布全面停产。",
+    "北城区化工厂与南城区化工厂均出席会议，随后宣布全面停产。",
+    "北城区化工厂与南城区化工厂均出席会议，宣布全面停产。",
+    "北城区化工厂与南城区化工厂均发布通告，已全面停产。",
+    "北城区化工厂与南城区化工厂均发布通告，南城区化工厂并未全面停产。",
+    "北城区化工厂与南城区化工厂均正常生产。南城区化工厂的车间全面停产。",
+    "北城区化工厂与南城区化工厂均正常生产，后者另有分支全面停产。",
+    "北城区化工厂照常生产，南城制造车间全面停产。",
+])
+def test_joint_activity_does_not_assign_later_predicates_to_both_factories(text):
+    item = SUPPORT.model_copy(update={"title": "生产简报", "snippet": text})
+    result = evaluate(item)
+    assert (result.verdict, result.confidence, result.evidence) == ("insufficient", "low", [])
+
+
+@pytest.mark.parametrize("text", [
+    "已全面停产，事故原因仍在调查。",
+    "已全面停产。何时恢复？",
+    "已全面停产，合作公司将负责运输。",
+    "已全面停产，其他企业仍正常生产。",
+    "已全面停产，客户将收到延期通知。",
+    "否认裁员传闻，确认已全面停产。",
+    "否认仍有产线继续生产。",
+    "否认‘仍有产线继续生产’的说法。",
+    "否认有任何生产线继续生产。",
+])
+def test_independent_clauses_do_not_cancel_a_direct_observation(text):
+    item = SUPPORT.model_copy(update={"title": "北城区化工厂全面停产了吗？", "snippet": "北城区化工厂" + text})
+    result = evaluate(item)
+    assert (result.verdict, result.confidence) == ("supported", "medium")
+    assert [e.url for e in result.evidence] == [item.url]
+
+
+@pytest.mark.parametrize("prefix", ["若", "如", "假如", "除非", "即便", "假设", "一旦"])
+def test_conditional_scope_does_not_establish_a_state(prefix):
+    for predicate in ("全面停产", "仍有产线继续生产"):
+        item = SUPPORT.model_copy(update={"title": "生产简报", "snippet": f"北城区化工厂{prefix}{predicate}，需报告。"})
+        assert evaluate(item).verdict == "insufficient"
+
+
+@pytest.mark.parametrize("tail", ["。何时恢复？", "，事故原因仍在调查。", "，计划明日公布调查结果。"])
+def test_unrelated_followup_cannot_supply_an_observation_time(tail):
+    item = SUPPORT.model_copy(update={
+        "title": "生产简报", "snippet": "北城区化工厂已全面停产" + tail,
+    })
+    assert evaluate(item, claim="北城区化工厂截至2026年3月5日12时已经全面停产").verdict == "insufficient"
+    assert evaluate(item).verdict == "supported"
+
+
+def test_time_of_an_unrelated_announcement_does_not_date_the_halt():
+    item = SUPPORT.model_copy(update={
+        "title": "生产简报", "snippet": "北城区化工厂截至2026年3月5日12时发布通告。北城区化工厂全面停产。",
+    })
+    result = evaluate(item, claim="北城区化工厂截至2026年3月5日12时已经全面停产")
+    assert result.verdict == "insufficient"
+
+
+@pytest.mark.parametrize("text", [
+    "并未仅有一条产线停产，实际上所有生产线都已停产。",
+    "“全面停产消息不实”这一说法是谣言。",
+])
+def test_negation_of_the_counterclaim_preserves_positive_scope(text):
+    item = SUPPORT.model_copy(update={"title": "生产简报", "snippet": "北城区化工厂" + text})
+    assert evaluate(item).verdict == "supported"
 
 
 def test_same_source_opposing_reports_cannot_create_a_conflict_with_a_third_source():

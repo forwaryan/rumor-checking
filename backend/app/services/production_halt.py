@@ -19,19 +19,24 @@ _CLAIM = re.compile(
     rf"(?P<before>{_TIME_PHRASE})?[，,]?(?P<plant>\w{{1,24}}?厂)"
     rf"(?P<after>{_TIME_PHRASE})?[，,]?(?:已经|已|目前|现在|当前|正式)*{_SCOPE}了?[。！!]?"
 )
-_ENTITY = re.compile(r"\w{1,24}?(?:厂|公司|集团|企业)")
-_SHARED_SUBJECT = re.compile(r"(?:厂|公司|集团|企业)(?:与|和|及|、)(?=\w{1,24}?(?:厂|公司|集团|企业)(?:均|都|皆))")
+_ENTITY = re.compile(r"\w{1,24}?(?:厂|公司|集团|企业|车间|分支)")
+_SHARED_SUBJECT = re.compile(r"(?P<first>\w{1,24}?厂)(?:与|和|及|、)(?P<second>\w{1,24}?厂)(?:均|都|皆)")
+_SUBJECT_BOUNDARY = re.compile(r"称|表示|报道|关于|指出|回应|网传|据悉|据|与|和|及|、")
+_CLAUSES = re.compile(r"[^，,。；;！？!?\n]+[，,。；;！？!?\n]?")
+_BARE_TIME = re.compile(r"(?:截至|截止|至|在|于|公司称|报道明确称|记者称|报道称|报道|[，,\s])*")
+_OTHER_SUBJECT = re.compile(r"后者|前者|另一家|其他厂|其余工厂|车间|分厂|分支")
 _CUTOFF = re.compile(
     r"(?<!\d)(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})[日号]?"
     r"(?:[ T]*(\d{1,2})[时点:：](?:(\d{1,2})分?)?)?(?!\d)"
 )
 _UNRESOLVED_TIME = re.compile(
-    rf"{_RELATIVE_TIME}|截至|截止|\d{{1,2}}月\d{{1,2}}日|\d{{1,2}}[时点:：]|[上下]午|当天|随后|之后|小时后"
+    rf"{_RELATIVE_TIME}|截至|截止|\d{{1,2}}月\d{{1,2}}日|\d{{1,2}}[时点:：]|[上下]午|当天|随后|之后|小时后|钟头后|傍晚"
 )
 _UNCERTAIN = re.compile(
-    r"计划|拟|将|预计|可能|如果|是否|[？?]|(?:未(?:经|能|获)?|无法|没有)(?:确认|核实|证实)|"
-    r"(?:尚待|仍待|尚在|还在|正在)(?:确认|核实|核查|求证|调查)|仍在调查|范围(?:尚不明确|仍待明确|不明)|"
-    r"没有证据|缺乏证据|设备试运行"
+    r"计划|拟|将|预计|可能|如果|假如|假设|若|如|除非|即便|一旦|是否|[？?]|"
+    r"(?:未(?:经|能|获|得到)?|无法|没有)(?:确认|核实|证实)|"
+    r"(?:尚待|仍待|尚在|还在|正在|仍在)(?:确认|核实|核查|求证|调查)|范围(?:尚不明确|仍待明确|不明)|"
+    r"没有证据|缺乏证据|尚无证据|尚无定论|设备试运行|仅涉及|转述"
 )
 _ALL_STOPPED = re.compile(
     rf"{_SCOPE}|"
@@ -43,9 +48,9 @@ _NONE_RUNNING = rf"{_NO_LINE}(?:仍在|继续|正常|在)?(?:生产|运行)"
 _NO_LINE_STATEMENT = re.compile(rf"{_NONE_RUNNING}(?=$|[，,。；;！!])")
 _QUALIFIED_NO_LINE = re.compile(rf"{_NONE_RUNNING}(?!$|[，,。；;！!])|没有其他产线")
 _DENIAL = re.compile(
-    rf"(?:没有|并未|未|并非|不是|不曾|否认)(?:已经|已|实现)?{_SCOPE}|"
-    rf"否认{_NONE_RUNNING}|"
-    rf"(?:{_SCOPE}|{_NONE_RUNNING})(?:的?(?:说法|消息|传闻))?(?:不实|并?不属实|并非事实|为假|是假的|[系是]谣言)|"
+    rf"(?:没有|并未|未|并非|不是|不曾|否认了?)(?:已经|已|实现)?{_SCOPE}|"
+    rf"否认了?{_NONE_RUNNING}|"
+    rf"(?:{_SCOPE}|{_NONE_RUNNING})(?:的?(?:说法|消息|传闻|报道))?(?:不实|并?不属实|并非事实|为假|是假的|[系是](?:谣言|假消息))|"
     rf"{_NO_LINE}(?:停产|停止生产)|"
     r"(?:没有|并非|不是|并未)(?:全部|所有)(?:生产线|产线)(?:均|都|已)*(?:停产|停止生产)"
 )
@@ -54,7 +59,10 @@ _PARTIAL = re.compile(
     r"(?:其余|其他|剩余|还有|仍有|有|部分|一条|\d+条)(?:产线|生产线|[一二三四五六七八九十\d]+条)"
     r"(?:仍在|仍|继续|正常|维持|在)(?:生产|运行|运转)"
 )
-_MENTION = re.compile(r"网传|传言|传闻|(?:的?消息|的?说法)(?:在网上流传|流传)|引述")
+_MENTION = re.compile(r"网传|传言|传闻|(?:的?消息|的?说法)(?:在网上流传|流传)|引述|曾被指|有人说|据称")
+_DENIED_RUNNING = re.compile(r"否认了?(?:仍)?有(?:任何)?(?:产线|生产线)(?:继续|正常|仍在|在)?(?:生产|运行)")
+_FOLLOWUP = re.compile(r"(?:厂方|公司)?(?:澄清)?(?:此消息不实|否认)$")
+_QUALIFICATION = re.compile(r"尚无证据|尚无定论|仅涉及|设备试运行|(?:该消息|此事|这一说法|记者).{0,5}(?:未核实|未能确认|未经证实)")
 
 
 def _cutoff(text: str) -> tuple[int, ...] | None:
@@ -90,8 +98,13 @@ def _stance(text: str) -> str | None:
     text = re.sub(r'[“”「」『』"\'‘’]', "", text)
     if _UNCERTAIN.search(text):
         return "insufficient"
+    if _DENIED_RUNNING.search(text) or re.search(rf"否认了?没有{_SCOPE}", text):
+        return "supported"
+    if re.search(rf"{_SCOPE}(?:的?消息|的?说法)不实(?:这一|这种)说法(?:是|系)谣言", text):
+        return "supported"
+    text = re.sub(r"(?:并未|并非|不是)(?:仅有|只有)一条(?:产线|生产线)停产", "", text)
     remaining = _DENIAL.sub("", text)
-    if _MENTION.search(remaining) and remaining == text:
+    if _MENTION.search(remaining) and remaining == text and not re.search(r"证实|确认|属实", text):
         return "insufficient"
     # A product name or an evidentiary qualifier after 生产 changes its scope.
     if _QUALIFIED_NO_LINE.search(remaining):
@@ -107,31 +120,90 @@ def _stance(text: str) -> str | None:
     return None
 
 
+def _subjects(text: str) -> set[str]:
+    names = set(_ENTITY.findall(_SUBJECT_BOUNDARY.sub("。", text)))
+    return names - {"工厂", "化工厂", "全厂", "本厂", "公司", "该公司"}
+
+
+def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int, ...] | None] | None:
+    # A bare cutoff can introduce the next clause. An announcement, a question
+    # or a different subject cannot lend its time or predicate to that clause.
+    active = inherited
+    cutoff = None
+    states = set()
+    pending_mention = False
+    leading_time = ""
+    for clause in _CLAUSES.findall(text):
+        names = _subjects(clause)
+        shared = _SHARED_SUBJECT.search(clause)
+        if names:
+            active = names == {plant} or bool(shared and names == set(shared.groups()) and plant in names)
+        if _OTHER_SUBJECT.search(clause):
+            if states and "另一家" in clause:
+                return None
+            active = False
+        if not active:
+            if names:
+                leading_time = ""
+            elif _CUTOFF.search(clause) or _UNRESOLVED_TIME.search(clause):
+                if leading_time or not _BARE_TIME.fullmatch(_CUTOFF.sub("", clause)):
+                    return None
+                leading_time = clause
+            elif leading_time:
+                return None
+            continue
+        stance = _stance(clause)
+        if shared:
+            # 均、都、皆 bind the current predicate only. An omitted subject
+            # after a shared activity is ambiguous until a factory is named.
+            active = False
+        if _QUALIFICATION.search(clause):
+            return None
+        timed = leading_time + clause
+        leading_time = ""
+        if stance == "insufficient" and states and not re.search(r"停产|产线|生产线", clause):
+            continue
+        if _CUTOFF.search(timed) or _UNRESOLVED_TIME.search(timed):
+            current = _cutoff(timed)
+            if current is None or (cutoff and cutoff != current):
+                return None
+            if stance is None and re.search(r"发布通告|发布通知|召开会议", clause):
+                return None
+            if stance is None and states:
+                continue
+            cutoff = current
+        if pending_mention and _FOLLOWUP.search(clause.rstrip("，,。；;！!")):
+            stance = "refuted"
+            pending_mention = False
+        if stance == "insufficient":
+            if _MENTION.search(clause) and not _UNCERTAIN.search(clause):
+                pending_mention = True
+            continue
+        if stance:
+            states.add(stance)
+            pending_mention = False
+    if len(states) != 1 or pending_mention:
+        return None
+    return states.pop(), cutoff
+
+
 def _observation(item: EvidenceItem, plant: str) -> tuple[str, tuple[int, ...] | None] | None:
     if text_contains_subject_mismatch(item.title, item.snippet, item.source_name, item.relevance_reason):
         return None
-    # A company response can name the factory only in source_name. An explicit
-    # different factory in the report takes precedence over that attribution.
-    text = re.sub(r"称|表示|报道|关于|指出|回应|网传|据悉|据|与|和|及|、", "。", f"{item.title}。{item.snippet}")
-    names = set(_ENTITY.findall(text)) - {"工厂", "化工厂", "全厂", "公司"}
-    if plant not in names and item.source_name != plant:
+    title_names = _subjects(item.title)
+    if title_names and plant not in title_names:
         return None
-    if names - {plant} and not (len(names) == 2 and plant in names and _SHARED_SUBJECT.search(item.snippet)):
+    inherited = item.source_name == plant or title_names == {plant}
+    state = _body_state(item.snippet or item.title, plant, inherited)
+    if state is None:
         return None
-    # The body can explicitly debunk a claim repeated in its headline. A
-    # headline alone cannot supply either a missing state or a missing time.
-    body_stance = _stance(item.snippet)
-    title_stance = _stance(item.title)
-    if title_stance == "insufficient" or (title_stance == "refuted" and body_stance == "supported"):
-        return None
-    stance = body_stance if item.snippet else title_stance
-    if stance not in {"supported", "refuted"}:
-        return None
-    cutoff = _cutoff(item.snippet or item.title)
-    if _CUTOFF.search(item.title) and _cutoff(item.title) != cutoff:
-        return None
-    if cutoff is None and (_CUTOFF.search(text) or _UNRESOLVED_TIME.search(text)):
-        return None
+    stance, cutoff = state
+    if item.snippet:
+        title_stance = _stance(item.title)
+        if (title_stance == "refuted" and stance == "supported") or re.search(r"未核实|未证实", item.title):
+            return None
+        if _CUTOFF.search(item.title) and _cutoff(item.title) != cutoff:
+            return None
     return stance, cutoff
 
 
