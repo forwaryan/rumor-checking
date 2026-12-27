@@ -453,6 +453,73 @@ def test_injury_conflict_prefers_stronger_aligned_source_in_both_orders(injury_t
     assert_injury_verdict(injury_totals, [first, weak, second], "conflicting", "medium", [first, second])
 
 
+@pytest.mark.parametrize("prefix", [
+    "白港事故已于2026年8月5日18时结案，", "白港事故截至2026年8月5日18时已结案，",
+    "白港事故通报发布于2026年8月5日18时，", "发布时间为2026年8月5日18时，",
+])
+def test_injury_total_cannot_borrow_closure_or_publication_time(injury_totals, prefix):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=prefix + first["snippet"].split("，", 1)[1])
+    assert_injury_verdict(injury_totals, [changed], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [changed, second], "insufficient", "low", [second])
+    dated = dict(first, snippet=prefix + first["snippet"])
+    assert_injury_verdict(injury_totals, [dated, second], "conflicting", "medium", [dated, second])
+
+
+@pytest.mark.parametrize("tier", ["S", "A"])
+@pytest.mark.parametrize("denial", [True, False])
+def test_injury_conflict_uses_distinct_urls_when_available(injury_totals, tier, denial):
+    first, second = injury_totals.retrieval_results
+    opposite = dict(second, source_tier=tier)
+    if denial:
+        opposite["snippet"] = first["snippet"].replace("为5人", "并非5人")
+    duplicate = dict(opposite, result_id="duplicate", url=first["url"])
+    assert_injury_verdict(injury_totals, [first, opposite, duplicate], "conflicting", "medium", [first, opposite])
+
+
+@pytest.mark.parametrize("negation", ["并非", "不是"])
+@pytest.mark.parametrize("suffix", ["的说法不实", "，包括全部轻微伤人员的消息不实"])
+def test_double_negation_of_injury_total_is_uncertain(injury_totals, negation, suffix):
+    first, second = injury_totals.retrieval_results
+    claim = injury_totals.raw_input.replace("共有5人受伤", "受伤总人数" + negation + "5人") + suffix
+    denial = dict(second, snippet=first["snippet"].replace("为5人", "并非5人"))
+    correction = dict(second, snippet=second["snippet"].replace("为3人", "更正为3人"))
+    for row in (first, denial, correction):
+        assert_injury_verdict(injury_totals, [row], "insufficient", "low", [], claim=claim)
+
+
+@pytest.mark.parametrize("restriction", ["统计不含轻微伤", "受伤总人数仅统计送医人员", "但受伤总人数不包括轻微伤"])
+def test_injury_subtotal_cannot_hide_a_conflicting_scope(injury_totals, restriction):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=first["snippet"].rstrip("。") + "；其中重伤2人；" + restriction + "。")
+    assert_injury_verdict(injury_totals, [changed], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [changed, second], "insufficient", "low", [second])
+
+
+def test_injury_scope_ends_at_next_incident(injury_totals):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=first["snippet"].rstrip("。") + "；白港事故另有3人受伤，统计不含轻微伤。")
+    assert_injury_verdict(injury_totals, [changed, second], "conflicting", "medium", [changed, second])
+
+
+@pytest.mark.parametrize("prefix", ["截至当日", "应急部门通报截至"])
+def test_injury_cutoff_can_include_report_attribution(injury_totals, prefix):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=first["snippet"].replace("截至", prefix))
+    assert_injury_verdict(injury_totals, [changed, second], "conflicting", "medium", [changed, second])
+    attributed = dict(first, snippet=first["snippet"].replace("18时，", "18时，应急部门通报，"))
+    assert_injury_verdict(injury_totals, [attributed, second], "conflicting", "medium", [attributed, second])
+
+
+@pytest.mark.parametrize("modifier", ["尚未达到", "不等于", "不是只有", "并非为"])
+def test_injury_total_with_uncertain_negation_is_conservative(injury_totals, modifier):
+    first = injury_totals.retrieval_results[0]
+    claim = injury_totals.raw_input.replace("共有5人受伤", "受伤总人数" + modifier + "5人")
+    if modifier == "并非为":
+        claim += "的说法不实"
+    assert_injury_verdict(injury_totals, [first], "insufficient", "low", [], claim=claim)
+
+
 def test_context_challenges_cover_all_labels_and_nonempty_uncertainty():
     snapshots = iter_snapshots(CONTEXT_CHALLENGE_DIR)
     assert len(snapshots) == 8
