@@ -464,7 +464,7 @@ _UNCONFIRMED = re.compile(
 _OTHER_ACTION_WITH_OBJECT = re.compile(
     r"(?:正式|实际|真正|如期|最终|成功|顺利|及时)?"
     r"(?:影响|要求|让|促成|增加|增设|扩建|安排|组织|举行|举办|取消|关闭|开设|恢复|提供|发布|调整"
-    r"|收取|改变|延长|占用|限制).+"
+    r"|(?:向[^，,]+?)?收取|改变|延长|占用|限制).+"
 )
 _REPORT_HEAD = r"(?:消息|报道|说法|传闻|传言|一事|此事)"
 _REPORT_QUALIFIER = re.compile(
@@ -1244,12 +1244,14 @@ class VerdictEngine:
                     # A later explicit confirmation can resolve an adjacent
                     # unverified report. Require the same object and action.
                     if follows_unconfirmed:
+                        assertion, _, remainder = segment.replace(",", "，").partition("，")
                         for pair in _EVENT_ALIASES:
                             if event[:2] in pair and re.fullmatch(
-                                rf"(?:校方|院方)(?:随后)?(?:证实|确认){re.escape(event[2:])}已经(?:{'|'.join(pair)})",
-                                segment.strip(),
+                                rf"(?:校方|院方)(?:随后)?(?:证实|确认){re.escape(event[2:])}"
+                                rf"(?:确已|已经|已)(?:{'|'.join(pair)})",
+                                assertion.strip(),
                             ):
-                                segment = subject + event
+                                segment = subject + event + ("，" + remainder if remainder else "")
                                 break
                     segment, matches = event_pattern.subn(lambda _: event, segment)
                     if not matches and not generic_event and event_pattern is not _STOP_CLASSES:

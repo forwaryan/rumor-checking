@@ -264,6 +264,13 @@ def _result(
     ('北河银行调高利率', '北河银行调高利率，并未关闭网点。', 'supported'),
     ('银港医院恢复夜诊', '银港医院恢复夜诊，并未增设病床。', 'supported'),
     ('若水大学举办讲座', '若水大学举办讲座。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后向学生发放了讲义。该消息已得到证实，校方否认曾向学生收取报名费。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后发放资料。该消息未获证实。校方随后确认讲座已举行。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后发放资料。该消息未获证实。校方随后证实讲座确已举办。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后发放资料。该消息未获证实。校方随后证实讲座已经举行，学校否认收费。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后发放资料。该消息未获证实。校方随后确认座谈会已举行。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后发放资料。该消息未获证实。校方随后确认讲座已取消。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后发放资料。该消息未获证实。校方随后确认讲座已举行，校方否认举办讲座。', 'refuted'),
 ])
 def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected):
     item = EvidenceItem(
@@ -398,6 +405,10 @@ def test_equivalent_actions_with_aspect_preserve_sources(event, equivalent, clai
     ('举办讲座', '举办讲座并未证实', '已经举办讲座', 'supported', [1]),
     ('举办讲座', '没有举办讲座', '举办讲座现场安全培训', 'refuted', [0]),
     ('举办讲座', '没有举办讲座', '举办讲座后公开了消息', 'conflicting', [0, 1]),
+    ('举办讲座', '举办讲座后向学生发放了讲义。该消息已得到证实，校方否认曾向学生收取报名费', '并未举办讲座', 'conflicting', [1, 0]),
+    ('举办讲座', '举办讲座后发放资料。该消息未获证实。校方随后确认讲座已举行', '并未举办讲座', 'conflicting', [1, 0]),
+    ('举办讲座', '举办讲座后发放资料。该消息未获证实。校方随后证实讲座确已举办', '并未举办讲座', 'conflicting', [1, 0]),
+    ('举办讲座', '举办讲座后发放资料。该消息未获证实。校方随后证实讲座已经举行，学校否认收费', '并未举办讲座', 'conflicting', [1, 0]),
 ])
 def test_postposed_denial_preserves_independent_evidence(event, denial, positive, expected, indices):
     claim = '石桥大学' + event
