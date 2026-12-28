@@ -15,6 +15,7 @@ from backend.app.models.schemas import (
     NormalizedEvent,
 )
 from backend.app.services.claim_correction import annotate_claim_corrections
+from backend.app.services.claim_extractor import ACTION_MARKERS, CONNECTOR_SPLIT_PATTERN, OFFICIAL_RESPONSE_MARKERS
 from backend.app.services.entity_anchor import (
     ENTITY_PATTERN,
     candidate_matches_subject_anchors,
@@ -815,6 +816,44 @@ STRONG_OVERLAP_TERMS = {
     "整改",
 }
 TIER_PRIORITY = {"S": 0, "A": 1, "B": 2, "C": 3}
+_CONDITION = re.compile(r"若|如果|假如|倘若|一旦|假设|要是|只有.+才")
+_EVENT_ALIASES = (("举办", "举行"), ("恢复", "重启"), ("开设", "设立"))
+_STOP_CLASSES = re.compile(r"停课[了过]?|停止[了过]?上课")
+_EVENT_OUTCOME = re.compile(
+    r"(?:在(?:本|上|下|这|那)(?:周|月|年|季度|学期)内?)?"
+    r"(?:正式|实际|真正|如期|最终|成功|顺利|完全|及时|按期)?(?:得到|得以)?"
+    r"(?:发生|实现|成真|落实|举行|举办|开展|实施|执行|落地|兑现|达成)"
+    r"(?:过(?:任何一次)?|到位)?"
+)
+_UNCONFIRMED = re.compile(
+    r"(?:得到|获得|获|被)?(?:官方|校方|学校|院方|医院)?(?:正式|明确)?(?:证实|确认|核实)(?:过)?"
+)
+_OTHER_ACTION_WITH_OBJECT = re.compile(
+    r"(?:正式|实际|真正|如期|最终|成功|顺利|及时)?"
+    r"(?:影响|要求|让|促成|增加|增设|扩建|安排|组织|举行|举办|取消|关闭|开设|恢复|提供|发布|调整"
+    r"|(?:向[^，,]+?)?收取|改变|延长|占用|限制).+"
+)
+_REPORT_HEAD = r"(?:消息|报道|说法|传闻|传言|一事|此事)"
+_REPORT_QUALIFIER = re.compile(
+    rf"(?:{_REPORT_HEAD})?(?:尚未|未|未经|尚待|有待|待)"
+    r"(?:得到|获得|获|经|被)?(?:官方|校方|学校|院方|医院)?(?:正式|明确)?(?:证实|确认|核实)"
+    rf"|{_REPORT_HEAD}是假的"
+)
+# Anchor the qualification to the report and its verification predicate.
+# Modifiers and the verifying party may intervene between them.
+_REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
+_REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
+# A relative clause can end in a complete verb-object pair before 的.
+# In 参加了学校的学生代表大会, the possessive instead belongs to the object.
+_FOLLOWUP_PREDICATE = re.compile(
+    r"(?:(?:发放|分发)了?(?:资料|图书|讲义|手册|教材)|(?:参加|参与|观摩)了?[^，,的]*演练)$"
+)
+_FOLLOWUP_DENIAL = re.compile(
+    r"(?:校方|学校|院方|医院)?(?:表示|称|明确表示|确认)?也?(?:并未|未|没有|否认)(?:曾)?(.+)"
+)
+_COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PATTERN.pattern)
+_SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
+_GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
 
 @dataclass(frozen=True)
@@ -1550,11 +1589,30 @@ class VerdictEngine:
             return resolution_result
 
         claim_terms = self._extract_terms(normalized_claim)
+        free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
+        measurement_attributes = frozenset(item.attribute for item in _measurements(normalized_claim))
+        generic_event = None
+        event = ""
+        event_pattern = None
+        if len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
+            anchor = subject_anchors[0].lower()
+            if normalized_claim.startswith(anchor) and ENTITY_PATTERN.fullmatch(anchor):
+                rest = normalized_claim[len(anchor):].strip()
+                rest = re.sub(r"^(?:并未|没有|否认|辟谣)", "", rest)
+                event_terms = self._extract_terms(rest)
+                if event_terms and not _COMPOUND_CLAIM.search(rest) and not _CONDITION.search(rest):
+                    event = rest
+                    claim_terms = event_terms
+                    event_pattern = self._equivalent_event(event)
+                    category = _GENERIC_OBJECTS.get(event[-2:])
+                    if category and len(event) >= 4:
+                        generic_event = re.compile(
+                            rf"{re.escape(event[:-2])}[\u4e00-\u9fffA-Za-z0-9]{{0,24}}?(?:{category})$"
+                        )
         if not claim_terms:
             return "insufficient", "low", "当前 claim 过于模糊，无法与公开来源稳定对齐。", []
 
         claim_is_negative = self._contains_claim_negation(normalized_claim)
-        free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
         full_scope_claim = any(marker in claim_text or marker in normalized_claim for marker in FULL_SCOPE_CLAIM_MARKERS)
         supporting: list[EvidenceItem] = []
         refuting: list[EvidenceItem] = []
@@ -1587,7 +1645,10 @@ class VerdictEngine:
                 free_price_claim=free_price_claim,
                 subject_anchors=subject_anchors,
                 anchor_context=item.source_name,
-                measurement_attributes=frozenset(item.attribute for item in _measurements(normalized_claim)),
+                measurement_attributes=measurement_attributes,
+                generic_event=generic_event,
+                event=event,
+                event_pattern=event_pattern,
             )
             if matched_segment:
                 relevant.append(item)
@@ -1856,6 +1917,156 @@ class VerdictEngine:
 
         return ordered
 
+    @staticmethod
+    def _equivalent_event(event: str) -> re.Pattern[str] | None:
+        if _STOP_CLASSES.fullmatch(event):
+            return _STOP_CLASSES
+        for left, right in _EVENT_ALIASES:
+            for action in (left, right):
+                if not event.startswith(action):
+                    continue
+                obj = re.sub(r"^[了过]", "", event[len(action):])
+                if not obj:
+                    return None
+                # Match the complete object before a sentence particle, a
+                # coordinated predicate or a report about the event.
+                modifier = "(?:正常|免费)?"
+                if left == "举办":
+                    modifier = r"(?:[一二两三四五六七八九十多几\d]+场)?(?:免费|公开|专题|正常)?"
+                service = "(?:服务)?" if left == "恢复" else ""
+                return re.compile(
+                    rf"(?:{left}|{right})[了过]?{modifier}{re.escape(obj)}{service}"
+                    r"(?=了?(?:$|[，,：:、\s]|并|而是|也未|未|没有|和|或|当天|的?(?:消息|报道|说法|传闻)"
+                    r"|后(?=又|再|已|随即|公开|公布|发布|发放|分发|举行|举办"
+                    # A participant and a second verb make the activity an
+                    # independent predicate, even if it ends in 培训 or 演练.
+                    r"|组织[^，,]+?(?:参加|参与|观摩|开展|进行|接受|出席|举办|举行)[^，,]"
+                    r"|组织(?![^，,]*(?:培训|研讨会|调研会|演练|课程|会议))"
+                    r"|向[^，,]+?(?:发放|分发|公布|发布)[^，,])"
+                    r"|现场(?=座无虚席|已|有|出现|反响|气氛热烈|人头攒动|掌声)))"
+                    r"(?!现场[^，,]*(?:培训|研讨会|调研会|演练|课程|会议))"
+                )
+        return None
+
+    @staticmethod
+    def _direct_event_segment(segment: str, subject: str, event: str) -> str:
+        # Only the assertion outside the condition can supply a stance.
+        condition = _CONDITION.search(segment)
+        if condition and segment.startswith(subject) and condition.start() < len(subject):
+            condition = _CONDITION.search(segment, len(subject))
+        if condition:
+            before = segment[:condition.start()]
+            if event in before:
+                segment = before
+            else:
+                tail = re.split(r"[，,]", segment[condition.end():])[-1].strip()
+                if not tail.startswith(TIME_SENSITIVE_CLAIM_MARKERS):
+                    return ""
+                # A time reference alone does not turn a future consequence
+                # into an assertion. Require a dated denial or a completed act.
+                if not any(marker in tail for marker in CLAIM_NEGATION_MARKERS) and "已" not in tail:
+                    return ""
+                segment = before + tail
+
+        before, direct, tail = segment.partition(event)
+        if not direct or subject not in before:
+            return segment
+        prefix, _, between = before.rpartition(subject)
+        # An intervening institution blocks attribution unless the predicate
+        # is explicitly shared. Never infer a new actor from an adverb.
+        if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
+            return ""
+        # Resolve the scope of the assertion before discarding another action.
+        action, _, rest = tail.replace(",", "，").partition("，")
+        if _REPORT_QUALIFIER.search(action) or _REPORT_CHECK.search(action):
+            return ""
+        if action.startswith("后"):
+            # An unmarked relative clause can modify a separate activity.
+            # A completed predicate with an object can contain its own modifiers.
+            modifier, separator, name = action.partition("的")
+            if separator and name.endswith(("班", "会", "赛", "仪式")) and _FOLLOWUP_PREDICATE.search(modifier):
+                return ""
+            if "的" in action and "了" not in action and not _REPORT_REFERENCE.search(action):
+                return ""
+            if re.search(r"(?:并未|未能|没有)落实$", action):
+                return ""
+        # Inspect each clause independently. Keep direct references and
+        # event-specific polarity even after a separate denial or confirmation.
+        retained = []
+        for clause in rest.split("，"):
+            clause = clause.strip()
+            if not clause:
+                continue
+            if _REPORT_QUALIFIER.match(clause) or (
+                _REPORT_REFERENCE.match(clause) and _REPORT_CHECK.search(clause)
+            ):
+                return ""
+            if event in clause or _REPORT_REFERENCE.match(clause):
+                retained.append(clause)
+                continue
+            separate = _FOLLOWUP_DENIAL.fullmatch(clause)
+            if separate and (
+                _OTHER_ACTION_WITH_OBJECT.fullmatch(separate[1])
+                or separate[1] == "收费"
+                or re.fullmatch(r"提高.+费", separate[1])
+            ):
+                continue
+            if _REPORT_CHECK.search(clause) or _REPORT_QUALIFIER.search(clause):
+                continue
+            if re.fullmatch(r"(?:另有|另一)[^，,]+被取消", clause):
+                continue
+            retained.append(clause)
+        rest = "，".join(retained)
+        segment = before + direct + action + ("，" + rest if rest else "")
+        # A predicate with its own object can end in the same verb as an
+        # event denial. Match the entire predicate before isolating it.
+        denial = re.match(r"(?:也|并)?(?:未能?|没有)([^，,]+)", action)
+        if denial and event not in tail:
+            predicate = denial[1].strip()
+            if _UNCONFIRMED.fullmatch(predicate):
+                return ""
+            if _EVENT_OUTCOME.fullmatch(predicate):
+                # The shared polarity detector recognizes 并未, not bare 未.
+                segment = before + direct + "并未" + predicate + ("，" + rest if rest else "")
+            elif _OTHER_ACTION_WITH_OBJECT.fullmatch(predicate):
+                segment = before + direct + ("，" + rest if rest else "")
+            else:
+                # An unknown denial cannot establish a positive fact.
+                return ""
+        if action.startswith("后") and any(word in action for word in CONTEXT_ONLY_MARKERS):
+            if not any(marker in segment for marker in EVIDENCE_REFUTING_MARKERS):
+                segment = before + direct
+        if not action and rest:
+            followup = rest.partition("，")[0].strip()
+            followup = followup.removeprefix(subject)
+            other_action = any(
+                action in followup for action in ACTION_MARKERS
+                if action not in OFFICIAL_RESPONSE_MARKERS and action not in CLAIM_NEGATION_MARKERS
+            )
+            # A bare denial can refer back to the event. A denial with a
+            # different explicit object cannot reverse the preceding assertion.
+            denied_object = followup.partition("否认")[2].removeprefix("了")
+            refers_back = denied_object.startswith(("这", "此", "该", "上述", "相关")) or denied_object in (
+                "消息", "报道", "说法", "传闻", "传言"
+            )
+            other_denial = (
+                re.match(r"(?:并未|没有|未曾).+", followup)
+                or (denied_object and not refers_back)
+                or re.search(r".+的(?:消息|报道|说法|传闻)不实", followup)
+            )
+            if len(event) > 2 and event[2:] in followup:
+                other_denial = False
+            other_event = other_action or event[:2] in followup or other_denial
+            if ENTITY_PATTERN.search(followup) or (event not in followup and other_event):
+                segment = before + direct
+        if re.search(r"(?:并未|没有|未曾)[^，,]+[，,]\s*$", between):
+            return subject + segment[len(before):]
+        # A fully repeated institution can introduce a separate event. Keep a
+        # denial immediately before its object and same-event contradictions.
+        if subject in prefix and event not in tail and not prefix.rstrip("，, ").endswith(("否认", "辟谣")):
+            return subject + segment.rpartition(subject)[2]
+        return segment
+
     def _segment_evidence_alignment(
         self,
         *,
@@ -1867,6 +2078,9 @@ class VerdictEngine:
         subject_anchors: list[str] | None = None,
         anchor_context: str | None = None,
         measurement_attributes: frozenset[str] = frozenset(),
+        generic_event: re.Pattern[str] | None = None,
+        event: str = "",
+        event_pattern: re.Pattern[str] | None = None,
     ) -> tuple[bool, bool, bool]:
         matched_segment = False
         segment_supports = False
@@ -1878,7 +2092,13 @@ class VerdictEngine:
         # overlap or support/refute scoring — those must stay driven by the segment
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
+        if event:
+            # Keep a directly adjacent report reference with the assertion.
+            segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
+        previous_unconfirmed = False
         for segment in re.split(r"[。！？!?；;\n]", segment_text):
+            follows_unconfirmed = previous_unconfirmed
+            previous_unconfirmed = False
             if measurement_attributes:
                 # Do not borrow polarity from a separately quantified attribute:
                 # "招聘2000人，工资并非8000元" still supports the hiring count.
@@ -1889,12 +2109,51 @@ class VerdictEngine:
                         continue
                     clauses.append(clause)
                 segment = "，".join(clauses)
+            if event and subject_anchors:
+                subject = subject_anchors[0].lower()
+                if subject not in segment and subject not in anchor_context_norm and ENTITY_PATTERN.search(segment):
+                    continue
+                if event_pattern:
+                    # A later explicit confirmation can resolve an adjacent
+                    # unverified report. Require the same object and action.
+                    if follows_unconfirmed:
+                        assertion, _, remainder = segment.replace(",", "，").partition("，")
+                        for pair in _EVENT_ALIASES:
+                            if event[:2] in pair and re.fullmatch(
+                                rf"(?:校方|院方)(?:随后)?(?:证实|确认){re.escape(event[2:])}"
+                                rf"(?:确已|已经|已)(?:{'|'.join(pair)})",
+                                assertion.strip(),
+                            ):
+                                segment = subject + event + ("，" + remainder if remainder else "")
+                                break
+                    segment, matches = event_pattern.subn(lambda _: event, segment)
+                    if not matches and not generic_event and event_pattern is not _STOP_CLASSES:
+                        # Keep the fallback for modified or fronted objects. A
+                        # shared verb or a prefix of a longer object is insufficient.
+                        obj = event[2:].lstrip("了过")
+                        normalized = re.sub(r"[了过]", "", segment)
+                        if any(
+                            action in normalized and (obj not in normalized or action + obj in normalized)
+                            for pair in _EVENT_ALIASES if event[:2] in pair for action in pair
+                        ):
+                            continue
+                assertion = self._direct_event_segment(segment, subject, event)
+                if not assertion:
+                    previous_unconfirmed = subject in segment and event in segment and bool(
+                        _REPORT_CHECK.search(segment) or _REPORT_QUALIFIER.search(segment)
+                    )
+                    continue
+                segment = assertion
             haystack = self._normalize_claim(segment)
             overlap = self._overlap_terms(claim_terms, haystack)
             if not haystack:
                 continue
+            if event_pattern and event in haystack:
+                overlap = claim_terms
+            if generic_event and generic_event.search(haystack):
+                overlap = claim_terms
             if not self._has_sufficient_overlap(claim_terms, overlap):
-                if not (full_scope_claim and self._contains_evidence_refutation(haystack)):
+                if event or not (full_scope_claim and self._contains_evidence_refutation(haystack)):
                     continue
             matched_segment = True
             if self._disclaims_subject(segment) or self._disclaims_subject(haystack):
@@ -1910,8 +2169,10 @@ class VerdictEngine:
                 evidence_is_negative = bool(_PAID_ADMISSION_EVIDENCE.search(haystack))
             if not evidence_is_negative and self._is_context_only_segment(haystack):
                 continue
-            if claim_is_negative and not evidence_is_negative and not self._has_negative_claim_refutation_overlap(overlap):
-                continue
+            if claim_is_negative and not evidence_is_negative:
+                exact_event = event and (overlap == claim_terms or event in haystack.replace("了", ""))
+                if not exact_event and not self._has_negative_claim_refutation_overlap(overlap):
+                    continue
             if claim_is_negative == evidence_is_negative:
                 segment_supports = True
             else:
