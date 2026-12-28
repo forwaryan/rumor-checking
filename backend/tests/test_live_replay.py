@@ -63,6 +63,7 @@ def _replay_one(snapshot) -> list[dict]:
             "claim_type": cr.claim_type,
             "verdict": cr.verdict,
             "confidence": cr.confidence,
+            "notes": cr.notes,
             "evidence": [e.model_dump() for e in cr.evidence],
         }
         for cr in claim_results
@@ -281,6 +282,107 @@ def assert_injury_verdict(snapshot, rows, verdict, confidence, cited, *, claim=N
 def test_dated_injury_totals_keep_both_sources(injury_totals):
     rows = injury_totals.retrieval_results
     assert_injury_verdict(injury_totals, rows, "conflicting", "medium", rows)
+
+
+@pytest.mark.parametrize("denial", [False, True])
+@pytest.mark.parametrize("relation", ["origin", "url", "publisher", "repost", "weak"])
+def test_injury_conflict_needs_two_independent_high_trust_reports(injury_totals, denial, relation):
+    first, second = injury_totals.retrieval_results
+    if denial:
+        second = dict(second, snippet=first["snippet"].replace("为5人", "并非5人"))
+    if relation == "origin":
+        second = dict(second, origin_id=first["origin_id"])
+    elif relation == "url":
+        second = dict(second, url=first["url"])
+    elif relation == "publisher":
+        first = dict(first, origin_id="")
+        second = dict(second, origin_id="", source_name=first["source_name"])
+    elif relation == "repost":
+        second = dict(second, snippet="转引清港应急部门通报。" + second["snippet"])
+    else:
+        second = dict(second, source_tier="C")
+        assert_injury_verdict(injury_totals, [first, second], "supported", "high", [first])
+        return
+    for rows in ([first, second], [second, first]):
+        result = _replay_one(replace(injury_totals, retrieval_results=rows))[0]
+        assert (result["verdict"], result["confidence"]) == ("insufficient", "low")
+        assert not result["evidence"]
+
+
+@pytest.mark.parametrize("incident", ["事故截至", "事故中截至"])
+@pytest.mark.parametrize("denial", [False, True])
+def test_injury_conflict_checks_every_summary_at_selected_urls(injury_totals, incident, denial):
+    first, second = injury_totals.retrieval_results
+    claim = injury_totals.raw_input.replace("事故截至", incident)
+    if denial:
+        second = dict(second, snippet=first["snippet"].replace("为5人", "并非5人"))
+    collision = dict(first, result_id="collision", snippet=first["snippet"].replace("5人", "4人"))
+    unrelated = dict(collision, title="白港天气", snippet="白港明天晴。", source_name="气象台", source_tier="C")
+    for third in (collision, unrelated):
+        assert_injury_verdict(injury_totals, [first, second, third], "insufficient", "low", [], claim=claim)
+    copy = dict(second, result_id="copy", url=first["url"])
+    assert_injury_verdict(injury_totals, [first, second, copy], "conflicting", "medium", [first, second], claim=claim)
+    withdrawn = dict(second, snippet=second["snippet"] + "上述总人数已撤回。")
+    assert_injury_verdict(injury_totals, [first, withdrawn], "supported", "high", [first], claim=claim)
+    assert_injury_verdict(injury_totals, [first], "supported", "high", [first], claim=claim)
+    verdict, confidence = ("refuted", "high") if denial else ("insufficient", "low")
+    assert_injury_verdict(injury_totals, [second], verdict, confidence, [second], claim=claim)
+
+
+def test_injury_conflict_rejects_unverified_replay_origins(injury_totals):
+    first, second = injury_totals.retrieval_results
+    for rows in ([first, dict(second, origin_id="")], [dict(first, origin_id=""), dict(second, origin_id="")]):
+        for items in (rows, rows[::-1]):
+            result = _replay_one(replace(injury_totals, retrieval_results=items))[0]
+            assert (result["verdict"], result["confidence"]) == ("insufficient", "low")
+            assert not result["evidence"]
+
+
+def test_injury_conflict_checks_selected_origins_not_bundle_count(injury_totals):
+    first, second = injury_totals.retrieval_results
+    repeated = dict(second, origin_id=first["origin_id"], result_id="repeat", url="https://another.example/count")
+    unrelated = dict(second, result_id="other", snippet=second["snippet"].replace("18时", "17时"))
+    snapshot = replace(injury_totals, retrieval_results=[first, repeated, unrelated])
+    bundle = bundle_from_snapshot(snapshot)
+    assert bundle.independent_high_trust_source_count == 2
+    assert _replay_one(snapshot)[0]["verdict"] == "insufficient"
+    for rows in ([first, repeated, second], [second, repeated, first]):
+        result = _replay_one(replace(snapshot, retrieval_results=rows))[0]
+        assert result["verdict"] == "conflicting"
+        assert {item["url"] for item in result["evidence"]} == {first["url"], second["url"]}
+
+
+@pytest.mark.parametrize("cutoff", ["", "2026年8月5日", "18时"])
+def test_injury_conflict_needs_complete_cutoff(injury_totals, cutoff):
+    stamp = "2026年8月5日18时"
+    claim = injury_totals.raw_input.replace("截至" + stamp, "截至" + cutoff if cutoff else "中")
+    rows = [dict(row, snippet=row["snippet"].replace(stamp, cutoff)) for row in injury_totals.retrieval_results]
+    for items in (rows, rows[::-1]):
+        result = _replay_one(replace(injury_totals, retrieval_results=items,
+                                     expected_claims=[dict(injury_totals.expected_claims[0], claim=claim)]))[0]
+        assert (result["verdict"], result["confidence"]) == ("insufficient", "low")
+
+
+def test_undated_injury_claim_explains_only_aligned_reports(injury_totals):
+    first, second = injury_totals.retrieval_results
+    claim = "清港码头事故中共有5人受伤"
+    assert_injury_verdict(injury_totals, [first, second], "insufficient", "low", [first, second], claim=claim)
+    snapshot = replace(injury_totals, expected_claims=[dict(injury_totals.expected_claims[0], claim=claim)])
+    notes = _replay_one(snapshot)[0]["notes"]
+    assert "2026年08月05日18时" in notes and "声明未给出截止时间" in notes
+    for changed in ("17时", "", "18时，白港事故已结案", "18时，清港码头事故受伤总人数已撤回"):
+        report = dict(second, snippet=second["snippet"].replace("18时", changed))
+        assert_injury_verdict(injury_totals, [first, report], "insufficient", "low", [], claim=claim)
+    withdrawn = dict(second, snippet=second["snippet"] + "上述总人数已撤回。")
+    assert_injury_verdict(injury_totals, [first, withdrawn], "insufficient", "low", [], claim=claim)
+
+
+def test_injury_total_incident_suffix_and_publication_time(injury_totals):
+    first, second = injury_totals.retrieval_results
+    claim = injury_totals.raw_input.replace("事故截至", "事故中截至")
+    assert_injury_verdict(injury_totals, [first, second], "conflicting", "medium", [first, second], claim=claim)
+    published = dict(second, snippet="清港码头事故通报发布于2026年8月5日18时受伤总人数为3人，包括全部轻微伤人员。")
+    assert_injury_verdict(injury_totals, [first, published], "supported", "high", [first])
 
 
 @pytest.mark.parametrize("count_title", [True, False])
