@@ -865,6 +865,7 @@ _FOLLOWUP_PREDICATE = re.compile(
 _FOLLOWUP_DENIAL = re.compile(
     r"(?:校方|学校|院方|医院)?(?:表示|称|明确表示|确认)?也?(?:并未|未|没有|否认)(?:曾)?(.+)"
 )
+_FEE_OBJECT = r"(?:报名|材料|学|培训|讲座|额外)?费(?:用)?"
 _COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PATTERN.pattern)
 _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
@@ -2152,12 +2153,39 @@ class VerdictEngine:
                 _REPORT_REFERENCE.match(clause) and _REPORT_CHECK.search(clause)
             ):
                 return ""
+            separate = _FOLLOWUP_DENIAL.fullmatch(clause)
+            # In 向学生宣布举办讲座后收取报名费 the event is embedded in
+            # the timing of collection. Keep other explicit event denials.
+            if separate and clause.count(event) == 1 and re.fullmatch(
+                rf"向[^，,]+?宣布{re.escape(event)}后收取(?:{_FEE_OBJECT})?", separate[1]
+            ):
+                continue
+            # Check each denial after collection independently. A literal event
+            # substring can also name a longer object or modify a fee predicate.
+            if separate and event[:2] in ("举办", "举行") and "收取" in separate[1]:
+                denials = re.split(r"(?:并|且|也)否认(?:曾)?", separate[1].partition("收取")[2])[1:]
+                if denials:
+                    obj = re.escape(event[2:].lstrip("了过"))
+                    equivalent = VerdictEngine._equivalent_event(event)
+                    for denied in denials:
+                        # A coordinated action ends the predicate. Time and
+                        # location modifiers remain part of it for full matching.
+                        predicate = re.split(r"(?:以及|及|和|与|或|并|且|、)", denied, maxsplit=1)[0]
+                        predicate = re.sub(rf"(?:的?{_REPORT_HEAD}|这一事实|的事实|等活动)$", "", predicate)
+                        if (
+                            (equivalent and equivalent.fullmatch(predicate))
+                            or re.fullmatch(rf"办[了过]?{obj}|{obj}(?:已|已经|确已|实际)?(?:举行|举办|发生)", predicate)
+                            or _REPORT_REFERENCE.fullmatch(denied)
+                        ):
+                            retained.append(clause)
+                            break
+                    continue
             if event in clause or _REPORT_REFERENCE.match(clause):
                 retained.append(clause)
                 continue
-            separate = _FOLLOWUP_DENIAL.fullmatch(clause)
             if separate and (
-                _OTHER_ACTION_WITH_OBJECT.fullmatch(separate[1])
+                re.fullmatch(r"(?:向[^，,]+?)?收取", separate[1])
+                or _OTHER_ACTION_WITH_OBJECT.fullmatch(separate[1])
                 or separate[1] == "收费"
                 or re.fullmatch(r"提高.+费", separate[1])
             ):
