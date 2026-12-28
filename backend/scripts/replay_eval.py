@@ -18,6 +18,7 @@ import os
 import platform
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -196,6 +197,8 @@ def _replay_one(snapshot) -> list[dict]:
     claim_results, _evidence, _grade = engine.evaluate(
         request=request, event=event, claims=claims, retrieval_bundle=bundle,
     )
+    # Only repeated URLs need the cited snippet to disambiguate scoring metadata.
+    url_counts = Counter(row.url for row in bundle.canonical_results)
     return [
         {
             "claim": cr.claim,
@@ -210,6 +213,7 @@ def _replay_one(snapshot) -> list[dict]:
                     "source_name": e.source_name,
                     "source_tier": e.source_tier,
                     "published_at": e.published_at,
+                    **({"snippet": e.snippet} if url_counts[e.url] > 1 else {}),
                 }
                 for e in cr.evidence
             ],
