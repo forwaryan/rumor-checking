@@ -9,6 +9,7 @@ import pytest
 
 from backend.app.services.eval_recorder import (
     EvalSnapshot,
+    _evidence_details,
     category_metric_deltas,
     evaluate_batch,
     fever_score_claim,
@@ -277,6 +278,63 @@ def _scoring_snapshot(claims):
         case_id="scoring", recorded_at="2026-09-01T00:00:00Z", raw_input="example",
         retrieval_results=[], expected_claims=claims, metadata={},
     )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("shared_origin", [False, True])
+def test_replay_binds_cited_original_when_another_source_copies_its_url(reverse, shared_origin):
+    from backend.scripts.replay_eval import _replay_one
+
+    fixture = Path(__file__).resolve().parents[2] / "evals/live_replay/context_challenge"
+    snapshot = load_snapshot(fixture / "context_007_same_scope_quantity.json")
+    emergency, medical = snapshot.retrieval_results
+    if shared_origin:
+        medical["origin_id"] = emergency["origin_id"]
+    copy = dict(medical, result_id="copy", url=emergency["url"])
+    rows = [emergency, medical, copy]
+    snapshot.retrieval_results = rows[::-1] if reverse else rows
+
+    actual = _replay_one(snapshot)
+    cited = next(item for item in actual[0]["evidence"] if item["url"] == emergency["url"])
+    assert cited["snippet"] == emergency["snippet"]
+    details = _evidence_details(snapshot, actual[0])
+    assert {item["url"]: item["result_id"] for item in details} == {
+        emergency["url"]: "r1", medical["url"]: "r2",
+    }
+    report = evaluate_batch([snapshot], [actual])
+    assert report.fever_score == 1.0
+    assert report.source_independence_score == (0.5 if shared_origin else 1.0)
+    assert report.per_case[0]["failure_reasons"] == (["low_source_diversity"] if shared_origin else [])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("field", ["source_name", "title", "snippet"])
+def test_duplicate_url_uses_each_available_citation_field(reverse, field):
+    original = {"url": "https://a.com", "source_name": "A", "title": "Notice", "snippet": "Five",
+                "origin_id": "one", "source_tier": "S", "published_at": "2026-08-05"}
+    other = {**original, field: "different", "origin_id": "two"}
+    snapshot = _scoring_snapshot([])
+    snapshot.retrieval_results = [other, original] if reverse else [original, other]
+    citation = {key: original[key] for key in ("url", "source_name", "title", "snippet")}
+    assert _evidence_details(snapshot, {"evidence": [citation]})[0]["origin_id"] == "one"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("citation", [{}, {"title": "Notice"}, {"snippet": "unrecorded"}])
+def test_duplicate_url_without_unique_match_gives_no_metadata_credit(reverse, citation):
+    url = "https://a.com"
+    expected = {"claim": "A", "verdict": "supported", "evidence": [{"url": url}],
+                "evaluation": {"min_independent_sources": 1, "fresh_after": "2026-01-01"}}
+    snapshot = _scoring_snapshot([expected])
+    row = {"url": url, "title": "Notice", "source_name": "A", "source_tier": "S",
+           "published_at": "2026-08-05", "origin_id": "one", "snippet": "Five"}
+    other = dict(row, origin_id="two")
+    snapshot.retrieval_results = [other, row] if reverse else [row, other]
+    actual = {**expected, "evidence": [{"url": url, **citation, "origin_id": "claimed"}]}
+    report = evaluate_batch([snapshot], [[actual]])
+    assert report.fever_score == 1.0
+    assert report.source_independence_score == 0.0
+    assert report.high_trust_evidence_rate == report.dated_evidence_rate == report.fresh_evidence_rate == 0.0
 
 
 @pytest.mark.parametrize("urls, expected_pass", [

@@ -300,19 +300,24 @@ def _parse_date(value: object) -> date | None:
 
 
 def _evidence_details(snapshot: EvalSnapshot, actual: dict) -> list[dict]:
-    by_url = {
-        item.get("url", ""): item
-        for item in snapshot.retrieval_results
-        if item.get("url")
-    }
+    by_url = defaultdict(list)
+    for row in snapshot.retrieval_results:
+        if row.get("url"):
+            by_url[row["url"]].append(row)
+
     details = []
     for item in actual.get("evidence", []):
-        url = item.get("url", "")
-        detail = {**item, **by_url.get(url, {})}
-        detail["origin_id"] = by_url.get(url, {}).get("origin_id", "")
-        detail["source_name"] = by_url.get(url, {}).get("source_name", "")
-        detail["source_tier"] = by_url.get(url, {}).get("source_tier", "C")
-        detail["published_at"] = by_url.get(url, {}).get("published_at", "")
+        candidates = by_url.get(item.get("url", ""), [])
+        if len(candidates) > 1:
+            # A citation can omit fields, but every supplied identifier must agree.
+            fields = [key for key in ("source_name", "title", "snippet") if item.get(key)]
+            candidates = [row for row in candidates if all(row.get(key) == item[key] for key in fields)]
+        recorded = candidates[0] if len(candidates) == 1 else {}
+        detail = {**item, **recorded}
+        detail["origin_id"] = recorded.get("origin_id", "")
+        detail["source_name"] = recorded.get("source_name", "")
+        detail["source_tier"] = recorded.get("source_tier", "C")
+        detail["published_at"] = recorded.get("published_at", "")
         details.append(detail)
     return details
 
