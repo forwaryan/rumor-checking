@@ -309,24 +309,25 @@ def _execution_denial_still_applies(remainder: str, context: str, *, generic_iss
         other_issuer = ENTITY_PATTERN.search(predicate) or re.search(r"(?:公司|企业)(?:表示|称|否认|证实|确认)", predicate)
         if other_issuer:
             same_issuer = False
-        # A generic “公司” in the denial is ambiguous in a multi-company count.
-        if "裁员" in predicate and _MEASUREMENT.search(predicate) and (same_issuer or generic_issuer):
+        # Only an explicitly different issuer in this clause can exclude its count.
+        # A preceding foreign issuer cannot resolve a later omitted subject.
+        if "裁员" in predicate and _MEASUREMENT.search(predicate) and (not other_issuer or generic_issuer):
             return False
-        # Only a named foreign subject can exempt a terminal verb. A later
-        # bare clause can still leave the original denial unresolved.
-        if not other_issuer and _LAYOFF_EXECUTION.search(predicate):
-            return False
-        if other_issuer:
-            continue
-        if text.startswith(("此前", "去年")):
+        if other_issuer or text.startswith(("此前", "去年")):
             continue
         if re.fullmatch(r"(?:已|已经)?(?:宣布|公布|发布).+计划", predicate):
             new_plan = True
         # Repeating the issuer does not identify which of its plans is meant.
-        if new_plan:
+        # Only an explicit reference to the original plan can restore that link.
+        if new_plan and not predicate.endswith("原计划"):
             continue
-        plan = r"(?:该计划|该安排|本次裁员计划|该裁员计划)"
+        plan = r"(?:该计划|该安排|本次裁员计划|该裁员计划|原计划)"
         stage = r"第[一二三四五六七八九十百零两\d]+阶段"
+        if _LAYOFF_EXECUTION.search(predicate):
+            # A terminal verb may describe an approval step, not the layoff.
+            if re.fullmatch(rf"{plan}(?:的{stage})?的审批流程(?:已|已经)?(?:执行|实施)", predicate):
+                continue
+            return False
         if re.match(plan, predicate):
             predicate = re.sub(rf"^{plan}(?:随后|次日)?", "", predicate) + "该计划"
         # Reports of execution also make the original denial unsafe to infer.
@@ -367,6 +368,7 @@ class _Measurement:
 def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]:
     measurements = []
     pending_plan_denial = False
+    layoff_issuers = {default_context} if default_context else set()
     sentences = re.split(r"[。！？!?\n]", text.rstrip("。！？!?\n "))
     for sentence_index, sentence in enumerate(sentences):
         clauses = re.split(r"[，,；;]", sentence)
@@ -377,6 +379,10 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
         for index, clause in enumerate(clauses):
             matches = list(_MEASUREMENT.finditer(clause))
             if not matches:
+                if layoff_issuers and re.search(r"裁员|执行|实施|落实", clause):
+                    issuer = ENTITY_PATTERN.match(re.sub(r"^(?:随后|次日)", "", clause.strip()))
+                    if issuer:
+                        layoff_issuers.add(issuer.group())
                 # An intervening screenshot disclaimer does not settle whether the
                 # denial itself was verified. Stop at a new measured assertion.
                 if pending_plan_denial:
@@ -494,11 +500,25 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                         layoff_action = "announcement"
                     elif execution:
                         layoff_action = "execution"
-                        subject = _measurement_context(prefix[:execution.start()]).removeprefix("次日")
-                        context = subject or (inherited.context if follows_layoff else context)
+                        subject = _measurement_context(prefix[:execution.start()])
+                        qualified_subject = subject.startswith(("次日", "随后"))
+                        subject = re.sub(r"^(?:次日|随后)", "", subject)
+                        if not subject or subject in {"公司", "本公司", "该公司"}:
+                            # A new sentence cannot borrow the headline issuer after a subject switch.
+                            if len(layoff_issuers) > 1 or qualified_subject:
+                                context = ""
+                                layoff_action = "uncertain"
+                            elif follows_layoff:
+                                context = inherited.context
+                            else:
+                                context = default_context or subject
+                        else:
+                            context = subject
                         denied |= execution.group().startswith(("否认", "尚未", "未"))
                     if follows_layoff and context in {"公司", "本公司", "该公司"}:
                         context = inherited.context
+                    if context and context not in {"公司", "本公司", "该公司"}:
+                        layoff_issuers.add(context)
                     # Reuse the sentence-level rebuttal vocabulary within the measured
                     # assertion. A comment on implementation does not negate publication.
                     qualifier = _layoff_followup(following, context)
@@ -592,6 +612,10 @@ def _layoff_percentage_signals(
     if not expected.layoff_action:
         executions = [m for m in same if m.layoff_action == "execution"]
         if not executions:
+            # A bare percentage must not borrow the announcement's polarity when
+            # the execution figure has no identifiable issuer.
+            if any(m.layoff_action == "uncertain" and not m.context for m in measurements):
+                return False, False
             return supports, refutes
         same = executions
     # A bare match only establishes comparability. Recompute only for a direct

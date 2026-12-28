@@ -431,6 +431,23 @@ def test_announcement_and_denial_keep_both_sources():
     ('随后证实已执行该计划的第2阶段', False),
     ('随后证实已执行该计划的第二阶段的审批流程', True),
     ('晨光生物实际裁员20%', True),
+    ('晨光生物实际裁员20%。随后实际裁员40%', False),
+    ('晨光生物实际裁员20%。随后实际裁员20%', False),
+    ('晨光生物实际裁员20%。随后公司实际裁员40%', False),
+    ('晨光生物实际裁员20%。随后晨光生物实际裁员40%', True),
+    ('晨光生物实际裁员20%。实际裁员40%', False),
+    ('晨光生物实际裁员20%。实际裁员20%', False),
+    ('晨光生物实际裁员20%。公司实际裁员40%', False),
+    ('晨光生物实际裁员20%。次日实际裁员40%', False),
+    ('晨光生物已执行。随后实际裁员40%', False),
+    ('晨光生物宣布另一项裁员计划。实际裁员40%', False),
+    ('随后证实已经执行该计划。晨星生物宣布第二份裁员计划。随后晨星生物否认已执行该计划', False),
+    ('随后证实已经执行该计划。晨星生物宣布第二份裁员计划。随后公司否认已执行该计划', False),
+    ('随后证实已经执行该计划。晨星生物宣布第二份裁员计划。随后晨星生物否认已执行原计划', True),
+    ('随后证实该计划的第二阶段已执行', False),
+    ('随后证实该计划的第二阶段的审批流程已执行', True),
+    ('晨光生物实际裁员20%。随后晨星生物尚未执行该计划', True),
+    ('晨光生物实际裁员20%。随后晨光生物实际裁员20%', True),
     ('晨光生物实际裁员40%', True),
     ('晨光生物未发布任何20%裁员计划', True),
     ('晨光生物已执行20%裁员计划', True),
@@ -463,3 +480,38 @@ def test_execution_denial_tracks_only_the_original_plan(separator, followup, den
         expected = ('conflicting', 'medium', 50, 50.1) if denied else ('supported', 'medium', 75, 71.8)
         assert (result.verdict, result.confidence, result.truth_probability, report.overall_credibility_score) == expected
         assert report.sources == ([item, positive] if denied else [positive])
+
+
+@pytest.mark.parametrize('separator', ['，', '。'])
+@pytest.mark.parametrize('statement, verdict, probability', [
+    ('随后晨星生物实际裁员40%', 'supported', 90),
+    ('随后晨星生物实际裁员20%', 'refuted', 10),
+    ('次日晨星生物实际裁员40%', 'supported', 90),
+    ('随后晨星生物否认已执行40%裁员计划', 'refuted', 10),
+])
+def test_named_execution_after_another_company(separator, statement, verdict, probability):
+    item = OFFICIAL.model_copy(update={
+        'snippet': f'晨星生物宣布裁员40%，但尚未执行。晨光生物实际裁员20%{separator}{statement}。',
+    })
+    claim = '晨星生物已经裁员40%。'
+    positive = MEDIA.model_copy(update={'snippet': claim})
+    assert evaluate(CLAIM, [item]).claim_results[0].verdict == 'supported'
+    for sources in ([item], [item, positive], [positive, item]):
+        report = evaluate(claim, sources)
+        result = report.claim_results[0]
+        if len(sources) == 2 and '否认' in statement:
+            assert (result.verdict, result.confidence, result.truth_probability) == ('conflicting', 'medium', 50)
+            assert report.sources == [item, positive]
+        else:
+            assert (result.verdict, result.confidence, result.truth_probability) == (verdict, 'high', probability)
+            assert report.sources == [item]
+
+
+@pytest.mark.parametrize('separator', ['，', '。'])
+@pytest.mark.parametrize('statement', ['实际裁员40%', '随后实际裁员40%', '公司实际裁员40%'])
+def test_bare_percentage_after_multiple_issuers_is_ambiguous(separator, statement):
+    item = OFFICIAL.model_copy(update={
+        'snippet': f'晨星生物宣布裁员40%，但尚未执行。晨光生物实际裁员20%{separator}{statement}。',
+    })
+    report = evaluate('晨星生物裁员40%。', [item])
+    assert (report.claim_results[0].verdict, report.claim_results[0].confidence) == ('insufficient', 'low')
