@@ -847,8 +847,9 @@ _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_
 # In 参加了学校的学生代表大会, the possessive instead belongs to the object.
 _FOLLOWUP_PREDICATE = re.compile(
     r"(?:(?:发放|分发)了?(?:资料|图书|讲义|手册|教材|宣传册|纪念品)"
-    r"|(?:参加|参与|观摩)了?[^，,的]*(?:演练|座谈会|研讨会|培训))$"
+    r"|(?:参加|参与|观摩)(?P<completed>了)?[^，,的]*(?:演练|座谈会|研讨会|培训))$"
 )
+
 _FOLLOWUP_DENIAL = re.compile(
     r"(?:校方|学校|院方|医院)?(?:表示|称|明确表示|确认)?也?(?:并未|未|没有|否认)(?:曾)?(.+)"
 )
@@ -1345,6 +1346,18 @@ def _aligned_injury_totals(
                 denied = actual.denied or trailing_denial or bool(linked_denial)
             totals.append((actual, scope, denied))
     return totals, contradictory_correction
+
+
+def _is_followup_activity_name(action: str) -> bool:
+    modifier, separator, name = action.partition("的")
+    if not separator or not name.endswith(("班", "会", "赛", "仪式", "招募活动")):
+        return False
+    predicate = _FOLLOWUP_PREDICATE.search(modifier)
+    if not predicate:
+        return False
+    # 参加了研讨会的开幕仪式 has a complete object. A longer name such as
+    # 教师培训班开班仪式 can instead be modified by the whole preceding clause.
+    return not (predicate["completed"] and name in ("开幕仪式", "闭幕仪式", "开班仪式", "结业仪式", "筹备会"))
 
 
 class VerdictEngine:
@@ -1950,7 +1963,7 @@ class VerdictEngine:
         return None
 
     @staticmethod
-    def _direct_event_segment(segment: str, subject: str, event: str) -> str:
+    def _direct_event_segment(segment: str, subject: str, event: str, event_pattern: re.Pattern[str] | None) -> str:
         # Only the assertion outside the condition can supply a stance.
         condition = _CONDITION.search(segment)
         if condition and segment.startswith(subject) and condition.start() < len(subject):
@@ -1982,10 +1995,15 @@ class VerdictEngine:
         if _REPORT_QUALIFIER.search(action) or _REPORT_CHECK.search(action):
             return ""
         if action.startswith("后"):
-            # An unmarked relative clause can modify a separate activity.
-            # A completed predicate with an object can contain its own modifiers.
-            modifier, separator, name = action.partition("的")
-            if separator and name.endswith(("班", "会", "赛", "仪式", "招募活动")) and _FOLLOWUP_PREDICATE.search(modifier):
+            if _is_followup_activity_name(action):
+                # Recheck only a complete, explicitly attributed assertion.
+                # A single clause has no remaining comma-separated tail.
+                if event_pattern and rest:
+                    for clause in rest.split("，"):
+                        if subject in clause.partition(event)[0] and event_pattern.search(clause):
+                            assertion = VerdictEngine._direct_event_segment(clause, subject, event, event_pattern)
+                            if assertion:
+                                return assertion
                 return ""
             if "的" in action and "了" not in action and not _REPORT_REFERENCE.search(action):
                 return ""
@@ -2138,7 +2156,7 @@ class VerdictEngine:
                             for pair in _EVENT_ALIASES if event[:2] in pair for action in pair
                         ):
                             continue
-                assertion = self._direct_event_segment(segment, subject, event)
+                assertion = self._direct_event_segment(segment, subject, event, event_pattern)
                 if not assertion:
                     previous_unconfirmed = subject in segment and event in segment and bool(
                         _REPORT_CHECK.search(segment) or _REPORT_QUALIFIER.search(segment)
