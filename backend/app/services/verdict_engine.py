@@ -894,23 +894,34 @@ _INJURY_FOLLOWUP = re.compile(
 )
 
 
-def _matches_school_week(segment: str, publisher: str, school: str, week: str) -> bool:
-    # Keep a named school across adjacent clauses. Only use the publisher for
-    # a school speaking for itself when the report names no other school.
-    subject = publisher
-    for clause in re.split(r"[，,：:]", segment):
-        closure = _STOP_CLASSES.search(clause)
-        prefix = clause[:closure.start()] if closure else clause
-        names = _SCHOOL_NAME.findall(re.sub(r"^(?:网传|传言|据称|关于|针对)", "", prefix))
-        if names:
-            subject = names[0] if len(names) == 1 else ""
-        if not closure or subject != school:
-            continue
-        # A week attached to another action cannot date the closure.
-        weeks = _SCHOOL_WEEK.findall(prefix)
-        if len(weeks) == 1 and weeks[0][0] == week[0]:
-            return True
-    return False
+def _school_closure_clauses(text: str, publisher: str, claim: re.Match[str]) -> list[tuple[str, str]]:
+    # Keep a direct denial with its own assertion, but separate distinct closures.
+    text = re.sub(rf"[，,。！!；;](?={_REPORT_REFERENCE.pattern})", "，", text)
+    clauses = []
+    previous_school = ""
+    previous_notice = False
+    for sentence in re.split(r"[。！？!?；;\n]", text):
+        subject = previous_school if previous_notice else publisher
+        for clause in re.split(rf"[：:]|[，,](?!{_REPORT_REFERENCE.pattern})", sentence):
+            closure = _STOP_CLASSES.search(clause)
+            prefix = clause[:closure.start()] if closure else clause
+            prefix = re.sub(r"^(?:网传|传言|据称|关于|针对|根据|据)", "", prefix)
+            # Separate the announcement from what it says about the closure.
+            notice, *event = re.split(r"(?:(?:发布|下发|发出|公布)了?)?(?:通知|公告)(?:称|表示)?", prefix)
+            target = event[-1] if event else prefix
+            names = _SCHOOL_NAME.findall(target) or _SCHOOL_NAME.findall(notice)
+            if names:
+                subject = names[0] if len(names) == 1 else ""
+            elif "该校" in target:
+                subject = previous_school
+            previous_school = subject if names or "该校" in target else ""
+            previous_notice = bool(event and previous_school and not closure)
+            if not closure:
+                continue
+            weeks = _SCHOOL_WEEK.findall(target)
+            aligned = subject == claim['school'] and len(weeks) == 1 and weeks[0][0] == claim['week'][0]
+            clauses.append((clause, subject if aligned else ""))
+    return clauses
 
 
 def _injury_cutoff_attached(prefix: str) -> bool:
@@ -2123,8 +2134,12 @@ class VerdictEngine:
         if event:
             # Keep a directly adjacent report reference with the assertion.
             segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
+        if school_closure:
+            segments = _school_closure_clauses(segment_text, anchor_context_norm, school_closure)
+        else:
+            segments = [(text, anchor_context_norm) for text in re.split(r"[。！？!?；;\n]", segment_text)]
         previous_unconfirmed = False
-        for segment in re.split(r"[。！？!?；;\n]", segment_text):
+        for segment, anchor_context_norm in segments:
             follows_unconfirmed = previous_unconfirmed
             previous_unconfirmed = False
             if measurement_attributes:
@@ -2190,9 +2205,7 @@ class VerdictEngine:
                 core in segment or core in anchor_context_norm for core in anchor_cores
             ):
                 continue
-            if school_closure and not _matches_school_week(
-                segment, anchor_context_norm, school_closure['school'], school_closure['week'],
-            ):
+            if school_closure and not anchor_context_norm:
                 continue
             evidence_is_negative = self._contains_evidence_refutation(haystack)
             if free_price_claim:
