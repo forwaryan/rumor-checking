@@ -23,6 +23,7 @@ from backend.app.services.entity_anchor import (
 from backend.app.services.evidence_goals import apply_evidence_goals
 from backend.app.services.llm_verdict import llm_judge_claims
 from backend.app.services.page_fetcher import fetch_page_snippets
+from backend.app.services.production_halt import evaluate_production_halt
 from backend.app.services.question_intent import detect_trend_topic, is_broad_trend_claim
 from backend.app.services.retrieval_models import RetrievalBundle
 from backend.app.services.review_scope import review_claim_items, validate_review_claim_scope
@@ -1165,6 +1166,13 @@ class VerdictEngine:
             source_gap_result = self._evaluate_source_gap_claim(evidence_pool)
             if source_gap_result is not None:
                 return source_gap_result
+        halt_result = evaluate_production_halt(
+            claim_text, evidence_pool,
+            high_trust_tiers=HIGH_TRUST_SOURCE_TIERS,
+            confidence_for=self._confidence_from_high_trust_hits,
+        )
+        if halt_result is not None:
+            return halt_result
         resolution_result = self._evaluate_resolution_claim(
             claim_text=claim_text,
             normalized_claim=normalized_claim,
