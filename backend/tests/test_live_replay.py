@@ -11,6 +11,7 @@ When the LLM verdict path is available in CI, a companion test can raise the bar
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -255,6 +256,759 @@ def test_conflict_fixture_requires_both_sources_and_reposts_share_one_origin():
     official = {result["origin_id"] for result in reposts.retrieval_results if result["source_tier"] in {"A", "S"}}
     assert len(official) == 1
     assert reposts.expected_claims[0]["evaluation"]["min_independent_sources"] == len(official)
+
+
+@pytest.fixture
+def injury_totals():
+    return next(snapshot for snapshot in iter_snapshots(CONTEXT_CHALLENGE_DIR)
+                if snapshot.case_id == "context_007_same_scope_quantity")
+
+
+def assert_injury_verdict(snapshot, rows, verdict, confidence, cited, *, claim=None):
+    claim = claim or snapshot.raw_input
+    expected = dict(snapshot.expected_claims[0], claim=claim)
+    event = NormalizedEvent(title=claim, summary=claim, raw_input=claim, input_type="text_news")
+    for items in (rows, rows[::-1]) if len(rows) > 1 else (rows,):
+        replay = _replay_one(replace(snapshot, raw_input=claim, expected_claims=[expected], retrieval_results=items))[0]
+        request = AnalyzeRequest(raw_input=claim, input_type="text_news",
+                                 mock_evidence=[dict(row, relevance_reason="事故通报") for row in items])
+        mock = VerdictEngine().evaluate(request=request, event=event, claims=[ClaimItem(claim=claim, claim_type="fact")])[0][0]
+        for result in (replay, mock.model_dump()):
+            assert (result["verdict"], result["confidence"]) == (verdict, confidence)
+            assert sorted(item["url"] for item in result["evidence"]) == sorted(row["url"] for row in cited)
+
+
+def test_dated_injury_totals_keep_both_sources(injury_totals):
+    rows = injury_totals.retrieval_results
+    assert_injury_verdict(injury_totals, rows, "conflicting", "medium", rows)
+
+
+@pytest.mark.parametrize("count_title", [True, False])
+@pytest.mark.parametrize("scope", [
+    "不含轻微伤", "仅统计重伤者", "仅统计送医人员", "统计范围未说明", "包含轻微伤，但不含轻微伤",
+])
+def test_dated_injury_totals_require_same_population(injury_totals, count_title, scope):
+    first, second = injury_totals.retrieval_results
+    changed = dict(second, snippet=second["snippet"].replace("包括全部轻微伤人员", scope))
+    if not count_title:
+        changed["title"] = "事故通报"
+    assert_injury_verdict(injury_totals, [first, changed], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("tail", [
+    "", "。包括全部轻微伤人员", "，另一事故包括全部轻微伤人员",
+    "，另有2人留观，包括全部轻微伤人员", "，包含轻微伤，但仅统计送医人员",
+])
+def test_injury_scope_must_belong_to_the_count(injury_totals, tail):
+    first, second = injury_totals.retrieval_results
+    changed = dict(second, title=injury_totals.raw_input.replace("5人", "3人") + "，包含轻微伤",
+                   snippet=second["snippet"].split("，包括")[0] + tail + "。")
+    assert_injury_verdict(injury_totals, [first, changed], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("cutoff", ["截至2026年8月5日17时，", "截至2026年8月6日18时，", ""])
+def test_injury_totals_require_same_cutoff(injury_totals, cutoff):
+    first, second = injury_totals.retrieval_results
+    changed = dict(second, snippet=cutoff + second["snippet"].split("，", 1)[1])
+    assert_injury_verdict(injury_totals, [first, changed], "supported", "high", [first])
+
+
+def test_injury_claim_excluding_minor_injuries_cannot_use_inclusive_totals(injury_totals):
+    claim = injury_totals.raw_input + "，不含轻微伤"
+    expected = dict(injury_totals.expected_claims[0], claim=claim)
+    result = _replay_one(replace(injury_totals, raw_input=claim, expected_claims=[expected]))[0]
+    assert result["verdict"] == "insufficient"
+
+
+def test_injury_totals_need_a_matching_side(injury_totals):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=first["snippet"].replace("包括全部轻微伤人员", "仅统计送医人员"))
+    result = _replay_one(replace(injury_totals, retrieval_results=[changed, second]))[0]
+    assert result["verdict"] == "insufficient"
+
+
+def test_injury_totals_distinguish_treatment_outcome_from_population(injury_totals):
+    rows = [dict(row, snippet=row["snippet"].replace("包括全部轻微伤人员", "均已送医，统计包含轻微伤"))
+            for row in injury_totals.retrieval_results]
+    result = _replay_one(replace(injury_totals, retrieval_results=rows))[0]
+    assert result["verdict"] == "conflicting"
+
+
+@pytest.mark.parametrize("suffix", ["其中重伤2人。", "其中轻微伤2人。", "3人已经出院。"])
+def test_injury_subtotals_preserve_corrections(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    correction = dict(second, snippet=second["snippet"].replace("为3人", "实际为3人") + suffix)
+    assert_injury_verdict(injury_totals, [first, correction], "refuted", "high", [correction])
+    assert_injury_verdict(injury_totals, [correction], "refuted", "high", [correction])
+
+
+@pytest.mark.parametrize("original", ["，包括全部轻微伤人员。", "的说法不实，"])
+def test_injury_correction_supersedes_quoted_total(injury_totals, original):
+    first, second = injury_totals.retrieval_results
+    old = first["snippet"].split("，包括")[0] + original
+    correction = dict(second, snippet=old + second["snippet"].replace("为3人", "更正为3人"))
+    assert_injury_verdict(injury_totals, [first, correction], "refuted", "high", [correction])
+    assert_injury_verdict(injury_totals, [correction], "refuted", "high", [correction])
+
+
+@pytest.mark.parametrize("tail", ["。", "，包括全部轻微伤人员。其中轻微伤2人。", "，包含轻微伤，均已送医。"])
+def test_single_injury_total_supports_claim(injury_totals, tail):
+    first = injury_totals.retrieval_results[0]
+    support = dict(first, snippet=first["snippet"].split("，包括")[0] + tail)
+    assert_injury_verdict(injury_totals, [support], "supported", "high", [support])
+
+
+@pytest.mark.parametrize("text", ["并非5人，统计包含轻微伤人员", "不是5人，包含轻微伤", "为5人的消息不实", "为5人的说法不实"])
+def test_injury_total_explicit_denials(injury_totals, text):
+    first, second = injury_totals.retrieval_results
+    denial = dict(second, title=injury_totals.raw_input + "的说法不实",
+                  snippet=first["snippet"].split("为5人")[0] + text + "。")
+    assert_injury_verdict(injury_totals, [denial], "refuted", "high", [denial])
+    assert_injury_verdict(injury_totals, [first, denial], "conflicting", "medium", [first, denial])
+
+
+@pytest.mark.parametrize("scope", ["不含轻微伤", "仅统计轻微伤人员", "仅统计重伤者", "仅统计送医人员"])
+def test_explicitly_restricted_injury_totals(injury_totals, scope):
+    claim = injury_totals.raw_input + "，" + scope
+    rows = [dict(row, snippet=row["snippet"].replace("包括全部轻微伤人员", scope))
+            for row in injury_totals.retrieval_results]
+    assert_injury_verdict(injury_totals, rows[:1], "supported", "high", rows[:1], claim=claim)
+    assert_injury_verdict(injury_totals, rows, "conflicting", "medium", rows, claim=claim)
+
+
+def test_unaligned_injury_sources_cannot_raise_confidence_or_displace_support(injury_totals):
+    first, second = injury_totals.retrieval_results
+    hospital = dict(second, snippet=second["snippet"].replace("包括全部轻微伤人员", "仅统计送医人员"))
+    earlier = dict(second, url="https://earlier.example/notice", result_id="earlier",
+                   snippet=second["snippet"].replace("18时", "17时"))
+    low = dict(first, source_tier="C")
+    for noise in (hospital, earlier):
+        assert_injury_verdict(injury_totals, [noise, low], "insufficient", "low", [low])
+    assert_injury_verdict(injury_totals, [hospital, earlier, first], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("tail", ["上述数字不实。", "但仅统计送医人员。", "此次统计不含轻微伤。"])
+def test_injury_total_does_not_ignore_immediate_qualification(injury_totals, tail):
+    first, second = injury_totals.retrieval_results
+    changed = dict(second, snippet=second["snippet"] + tail)
+    assert_injury_verdict(injury_totals, [first, changed], "supported", "high", [first])
+
+
+def test_injury_total_does_not_borrow_another_incidents_cutoff(injury_totals):
+    first, second = injury_totals.retrieval_results
+    changed = dict(second, snippet=second["snippet"].replace("18时，", "18时，白港事故已结案，"))
+    assert_injury_verdict(injury_totals, [first, changed], "supported", "high", [first])
+
+
+def test_injury_total_denial_in_next_sentence(injury_totals):
+    first = injury_totals.retrieval_results[0]
+    denial = dict(first, snippet=first["snippet"] + "这一数字不实。")
+    assert_injury_verdict(injury_totals, [denial], "refuted", "high", [denial])
+
+
+@pytest.mark.parametrize("suffix", ["的说法不实", "的消息不实", "，包括全部轻微伤人员的说法不实"])
+def test_injury_denial_claim_preserves_polarity(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    claim = injury_totals.raw_input + suffix
+    denial = dict(second, snippet=first["snippet"].split("，包括")[0] + suffix + "。")
+    assert_injury_verdict(injury_totals, [first], "refuted", "high", [first], claim=claim)
+    assert_injury_verdict(injury_totals, [denial], "supported", "high", [denial], claim=claim)
+    assert_injury_verdict(injury_totals, [first, denial], "conflicting", "medium", [first, denial], claim=claim)
+    correction = dict(second, snippet=second["snippet"].replace("为3人", "更正为3人"))
+    assert_injury_verdict(injury_totals, [first, correction], "supported", "high", [correction], claim=claim)
+
+
+@pytest.mark.parametrize(("body", "append_total"), [
+    ("并非5人，包含轻微伤。", True),
+    ("为5人的说法不实。", True),
+    ("为5人的说法不实，实际受伤总人数为3人。", False),
+])
+def test_injury_denial_survives_another_count_in_same_source(injury_totals, body, append_total):
+    first, second = injury_totals.retrieval_results
+    text = first["snippet"].split("为5人")[0] + body
+    if append_total:
+        text += second["snippet"]
+    denial = dict(second, snippet=text)
+    assert_injury_verdict(injury_totals, [denial], "refuted", "high", [denial])
+    assert_injury_verdict(injury_totals, [first, denial], "conflicting", "medium", [first, denial])
+
+
+@pytest.mark.parametrize("separator", ["；", ";"])
+def test_injury_scope_before_semicolon_survives_subtotal(injury_totals, separator):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=first["snippet"].rstrip("。") + separator + "其中重伤2人。")
+    assert_injury_verdict(injury_totals, [changed, second], "conflicting", "medium", [changed, second])
+
+
+def test_injury_cutoff_after_another_incident_binds_to_current_total(injury_totals):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet="白港事故已结案，" + first["snippet"])
+    assert_injury_verdict(injury_totals, [changed], "supported", "high", [changed])
+    assert_injury_verdict(injury_totals, [changed, second], "conflicting", "medium", [changed, second])
+
+
+def test_injury_conflict_prefers_stronger_aligned_source_in_both_orders(injury_totals):
+    first, second = injury_totals.retrieval_results
+    weak = dict(second, source_tier="C", result_id="weak", url="https://weak.example/notice")
+    assert_injury_verdict(injury_totals, [first, weak, second], "conflicting", "medium", [first, second])
+
+
+@pytest.mark.parametrize("prefix", [
+    "白港事故已于2026年8月5日18时结案，", "白港事故截至2026年8月5日18时已结案，",
+    "白港事故通报发布于2026年8月5日18时，", "发布时间为2026年8月5日18时，",
+])
+def test_injury_total_cannot_borrow_closure_or_publication_time(injury_totals, prefix):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=prefix + first["snippet"].split("，", 1)[1])
+    assert_injury_verdict(injury_totals, [changed], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [changed, second], "insufficient", "low", [second])
+    dated = dict(first, snippet=prefix + first["snippet"])
+    assert_injury_verdict(injury_totals, [dated, second], "conflicting", "medium", [dated, second])
+
+
+@pytest.mark.parametrize("tier", ["S", "A"])
+@pytest.mark.parametrize("denial", [True, False])
+def test_injury_conflict_uses_distinct_urls_when_available(injury_totals, tier, denial):
+    first, second = injury_totals.retrieval_results
+    opposite = dict(second, source_tier=tier)
+    if denial:
+        opposite["snippet"] = first["snippet"].replace("为5人", "并非5人")
+    duplicate = dict(opposite, result_id="duplicate", url=first["url"])
+    assert_injury_verdict(injury_totals, [first, opposite, duplicate], "conflicting", "medium", [first, opposite])
+
+
+@pytest.mark.parametrize("negation", ["并非", "不是"])
+@pytest.mark.parametrize("suffix", ["的说法不实", "，包括全部轻微伤人员的消息不实"])
+def test_double_negation_of_injury_total_is_uncertain(injury_totals, negation, suffix):
+    first, second = injury_totals.retrieval_results
+    claim = injury_totals.raw_input.replace("共有5人受伤", "受伤总人数" + negation + "5人") + suffix
+    denial = dict(second, snippet=first["snippet"].replace("为5人", "并非5人"))
+    correction = dict(second, snippet=second["snippet"].replace("为3人", "更正为3人"))
+    for row in (first, denial, correction):
+        assert_injury_verdict(injury_totals, [row], "insufficient", "low", [], claim=claim)
+
+
+@pytest.mark.parametrize("restriction", ["统计不含轻微伤", "受伤总人数仅统计送医人员", "但受伤总人数不包括轻微伤"])
+def test_injury_subtotal_cannot_hide_a_conflicting_scope(injury_totals, restriction):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=first["snippet"].rstrip("。") + "；其中重伤2人；" + restriction + "。")
+    assert_injury_verdict(injury_totals, [changed], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [changed, second], "insufficient", "low", [second])
+
+
+def test_injury_scope_ends_at_next_incident(injury_totals):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=first["snippet"].rstrip("。") + "；白港事故另有3人受伤，统计不含轻微伤。")
+    assert_injury_verdict(injury_totals, [changed, second], "conflicting", "medium", [changed, second])
+
+
+@pytest.mark.parametrize("prefix", ["截至当日", "应急部门通报截至"])
+def test_injury_cutoff_can_include_report_attribution(injury_totals, prefix):
+    first, second = injury_totals.retrieval_results
+    changed = dict(first, snippet=first["snippet"].replace("截至", prefix))
+    assert_injury_verdict(injury_totals, [changed, second], "conflicting", "medium", [changed, second])
+    attributed = dict(first, snippet=first["snippet"].replace("18时，", "18时，应急部门通报，"))
+    assert_injury_verdict(injury_totals, [attributed, second], "conflicting", "medium", [attributed, second])
+
+
+@pytest.mark.parametrize("modifier", ["尚未达到", "不等于", "不是只有", "并非为"])
+def test_injury_total_with_uncertain_negation_is_conservative(injury_totals, modifier):
+    first = injury_totals.retrieval_results[0]
+    claim = injury_totals.raw_input.replace("共有5人受伤", "受伤总人数" + modifier + "5人")
+    if modifier == "并非为":
+        claim += "的说法不实"
+    assert_injury_verdict(injury_totals, [first], "insufficient", "low", [], claim=claim)
+
+
+@pytest.mark.parametrize("prefix", ["截止至2026年8月5日18时，", "截至2026年8月5日18时，据应急部门通报称，"])
+@pytest.mark.parametrize("corrected", [False, True])
+def test_injury_cutoff_preserves_opposing_total(injury_totals, prefix, corrected):
+    first, second = injury_totals.retrieval_results
+    body = prefix + second["snippet"].split("，", 1)[1]
+    if corrected:
+        body = body.replace("为3人", "实际为3人")
+    report = dict(second, snippet=body)
+    if corrected:
+        assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+        assert_injury_verdict(injury_totals, [first, report], "refuted", "high", [report])
+        claim = injury_totals.raw_input + "的说法不实"
+        assert_injury_verdict(injury_totals, [first, report], "supported", "high", [report], claim=claim)
+    else:
+        assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [report, first])
+
+
+@pytest.mark.parametrize("limit", ["没有达到", "并未达到", "未达到", "未达"])
+@pytest.mark.parametrize("scope", ["", "，包括全部轻微伤人员"])
+def test_injury_upper_limit_excludes_exact_total(injury_totals, limit, scope):
+    first, second = injury_totals.retrieval_results
+    body = first["snippet"].split("为5人")[0] + limit + "5人" + scope + "。"
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [report, first])
+    claim = injury_totals.raw_input + "的说法不实"
+    assert_injury_verdict(injury_totals, [report], "supported", "high", [report], claim=claim)
+
+
+@pytest.mark.parametrize("limit", ["没有达到6人", "没有达到5人的说法不实", "尚未达到5人"])
+def test_injury_upper_limit_does_not_supply_an_exact_count(injury_totals, limit):
+    first, second = injury_totals.retrieval_results
+    report = dict(second, snippet=first["snippet"].replace("为5人", limit))
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+
+
+@pytest.mark.parametrize("original, replacement", [
+    ("截至", "通报发布时间为"), ("截至", "白港事故结案于"),
+    ("18时，", "18时，白港事故通报称，"), ("18时，", "19时，据应急部门通报称，"),
+    ("包括全部轻微伤人员", "不含轻微伤"),
+])
+def test_injury_upper_limit_requires_aligned_time_and_scope(injury_totals, original, replacement):
+    first, second = injury_totals.retrieval_results
+    body = first["snippet"].replace("为5人", "没有达到5人").replace(original, replacement)
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("suffix", [
+    "；仅统计送医的重伤者。", "；仅统计送医的重伤者，轻伤另计。",
+    "。统计范围仅限送医人员的是林城隧道事故。",
+])
+def test_injury_subtotal_restriction_keeps_opposing_total(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    report = dict(second, snippet=second["snippet"].rstrip("。") + "；其中重伤2人" + suffix)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [report, first])
+
+
+@pytest.mark.parametrize("restriction", ["统计范围不含轻微伤", "统计不含轻微伤"])
+def test_injury_contradictory_correction_prevents_one_sided_confidence(injury_totals, restriction):
+    first, second = injury_totals.retrieval_results
+    body = second["snippet"].replace("为3人", "实际为3人") + restriction + "。"
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "insufficient", "low", [first, report])
+    denial = first["snippet"].replace("为5人", "并非5人")
+    report = dict(second, snippet=denial + body)
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
+@pytest.mark.parametrize("suffix", [
+    "。上述说法有误。", "。上述说法不属实。", "。这一说法不实，实际情况仍在核实。",
+    "；其中重伤2人。上述说法不实。", "；其中重伤2人。上述受伤总人数有误。",
+    "。上述说法不实，实际人数为5人。", "。上述总人数仅统计送医人员。",
+    "；其中重伤2人；上述说法有误。", "。上述上限已撤回。", "。上述数字有误。",
+    "。其中重伤2人。上述总人数不实。", "。其中重伤2人。上述说法不属实。",
+    "。上述数字不实，仍在核实。", "。上述数字已撤回。",
+    "。清港码头事故截至2026年8月5日18时受伤总人数有误。",
+    "。截至2026年8月5日18时,清港码头事故受伤总人数有误。",
+    "。上述说法有误，受伤总人数仅统计送医人员。",
+    "；其中重伤2人。上述说法有误，重伤人数应为3人，受伤总人数仅统计送医人员。",
+    "；其中重伤2人。上述说法有误，仅撤回重伤人数，受伤总人数有误。",
+    "；其中重伤2人。上述说法有误，重伤人数应为3人，受伤总人数仍为5人。",
+    "；其中重伤2人；上述说法有误，重伤人数应为3人，受伤总人数仅统计送医人员。",
+    "；其中重伤2人。上述说法有误，重伤人数应为3人，受伤总人数仅统计送医人员，仍在核实。",
+    "。其中2人重伤。上述总人数已撤回。", "。其中重伤2名。上述总人数已撤回。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数已达5人，清港码头事故受伤总人数已撤回。",
+    "。截至2026年8月5日19时，清港码头事故受伤总人数已达5人，仅统计送医人员，清港码头事故受伤总人数已撤回。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数已达5人，截至2026年8月5日18时，上述上限已撤回。",
+    "。白港事故受伤总人数有误,清港码头事故受伤总人数已撤回。",
+    "。白港事故受伤总人数有误；清港码头事故受伤总人数已撤回。",
+    "。白港事故截至2026年8月5日19时，受伤总人数有误，清港码头事故受伤总人数已撤回。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，指的是截至2026年8月5日18时的统计。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，撤回的是18时通报。",
+    "。白港事故受伤总人数有误，清港码头事故截至2026年8月5日18时，受伤总人数已撤回。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数为6人，统计包括全部轻微伤人员，清港码头事故受伤总人数已撤回。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数未达到6人，上述上限已撤回，指的是截至2026年8月5日18时的统计。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数为6人，上述总人数已撤回，撤回的是18时通报。",
+])
+def test_injury_withdrawn_upper_limit_is_not_evidence(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    body = first["snippet"].replace("为5人", "未达到5人").rstrip("。") + suffix
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("suffix", [
+    "。上述受伤总人数不实。", "。上述总人数不实。", "。该总人数有误。",
+    "。上述受伤总人数仅统计送医人员。", "；上文受伤总人数不实。",
+    "；上述受伤总人数仅统计送医人员。", "。上述总人数不属实，仍在核实。",
+    "。清港码头事故受伤总人数已撤回。", "。截至2026年8月5日18时，清港码头事故受伤总人数有误。",
+])
+def test_injury_withdrawn_total_after_subtotal_is_not_evidence(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    body = second["snippet"].rstrip("。") + "；其中重伤2人；仅统计送医的重伤者" + suffix
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("suffix", [
+    "。上述重伤人数不实。", "。该分项有误。", "。上述数字不实。", "。该分项仅统计送医人员。",
+    "。白港事故受伤总人数有误。", "。上述事故发生在东桥。", "。上述说法与事故起因无关。",
+    "；重伤人数有误。", "。白港事故通报称，受伤总人数不实。",
+    "。上述总人数有误，仅指白港事故。", "。上述受伤总人数仅统计送医人员的是白港事故。",
+])
+def test_injury_subtotal_or_unrelated_denial_keeps_total(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    body = second["snippet"].rstrip("。") + "；其中重伤2人；仅统计送医的重伤者" + suffix
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
+@pytest.mark.parametrize("suffix", [
+    "；白港事故受伤总人数为7人。上述总人数不实。",
+    "；白港事故受伤总人数为7人。上述受伤总人数仅统计送医人员。",
+    "；白港事故受伤总人数为7人。上述说法有误。",
+    "。截至2026年8月5日19时，清港码头事故受伤总人数有误。",
+    "。其中重伤2人。该分项有误。",
+    "。上述说法有误，指的是白港事故。", "。上述说法与救援时间无关。",
+    "。清港码头事故截至2026年8月5日19时受伤总人数有误。",
+    "；其中重伤2人。上述说法有误，仅撤回重伤人数，受伤总人数不变。",
+    "；其中重伤2人。上述说法有误，重伤人数应为3人，受伤总人数仍未达到5人。",
+    "；其中重伤2人。上述说法有误，重伤人数已更正，总人数不变。",
+    "；其中重伤2人；上述说法有误，仅指重伤分项。",
+    "；其中重伤2人；上述说法有误，重伤人数应为3人，受伤总人数仍未达到5人。",
+    "。上述说法有误，仅指白港事故，仍在核实。",
+    "；其中重伤2人；上述说法有误，指的是白港事故。",
+    "。其中重伤2人。上述说法有误，仅指重伤人数。",
+    "；其中重伤2人。上述说法有误，重伤人数改为3人。",
+    "；其中重伤2人。上述说法有误，重伤人数应为3人，受伤总人数仍为4人。",
+    "；其中重伤2人。上述说法有误，重伤人数应为3名，受伤总人数不变。",
+    "；其中重伤2人。上述说法有误，重伤人数变更为3名，受伤总人数仍未达到5人。",
+    "；其中重伤2人。上述说法有误，重伤人数应为3人，受伤总人数未达到6人的说法不实。",
+])
+def test_injury_withdrawal_is_local_to_its_report(injury_totals, suffix):
+    first, second = injury_totals.retrieval_results
+    body = first["snippet"].replace("为5人", "未达到5人").rstrip("。") + suffix
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
+@pytest.mark.parametrize("detail", [
+    "上述上限已撤回", "上述上限有误", "原上限已撤回", "受伤总人数仍为5名",
+    "受伤总人数已达到5人", "受伤总人数达到5人", "受伤总人数已达6人",
+    "受伤总人数已更正为5人", "受伤总人数实际为5名", "受伤总人数已超过5人",
+    "受伤总人数未达到5人的说法不实", "受伤总人数未达到5人的说法有误",
+    "清港码头事故受伤总人数已达到5人", "统计口径不含轻微伤", "上述上限已撤回，事故原因仍在调查",
+    "受伤总人数仍为5人，仍在核实", "受伤总人数为5人，统计包括全部轻微伤人员",
+    "清港码头事故截至2026年8月5日18时，受伤总人数已达到5人",
+    "清港码头事故截至2026年8月5日18时，上述上限已撤回",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达5人，清港码头事故受伤总人数已撤回",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达5人，仅统计送医人员，清港码头事故受伤总人数已撤回",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达5人，仅统计重伤人员，截至2026年8月5日18时，上述上限已撤回",
+])
+def test_injury_later_correction_invalidates_upper_limit_only(injury_totals, detail):
+    first, second = injury_totals.retrieval_results
+    body = first["snippet"].replace("为5人", "未达到5人").rstrip("。")
+    report = dict(second, snippet=body + "；其中重伤2人。上述说法有误，重伤人数应为3人，" + detail + "。")
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("scope, expected_verdict", [
+    ("仅统计送医人员", "insufficient"), ("包括全部轻微伤人员", "refuted"),
+])
+def test_injury_replacement_respects_restricted_population(injury_totals, scope, expected_verdict):
+    first = injury_totals.retrieval_results[0]
+    claim = injury_totals.raw_input + "，仅统计送医人员"
+    upper = first["snippet"].replace("为5人", "未达到5人").replace("包括全部轻微伤人员", "仅统计送医人员")
+    report = dict(first, snippet=upper + "受伤总人数已达到5名，" + scope + "。")
+    if expected_verdict == "insufficient":
+        assert_injury_verdict(injury_totals, [report], "insufficient", "low", [], claim=claim)
+    else:
+        assert_injury_verdict(injury_totals, [report], "refuted", "high", [report], claim=claim)
+
+
+def test_injury_plain_total_does_not_retract_earlier_upper_limit(injury_totals):
+    first, second = injury_totals.retrieval_results
+    upper = first["snippet"].replace("为5人", "未达到5人")
+    report = dict(second, snippet=upper + first["snippet"])
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("detail, verdict, confidence, cites", [
+    ("清港码头事故受伤总人数已撤回", "insufficient", "low", False),
+    ("清港码头事故受伤总人数已达到5人", "refuted", "high", True),
+])
+def test_injury_followup_after_another_incident(injury_totals, detail, verdict, confidence, cites):
+    first, second = injury_totals.retrieval_results
+    upper = first["snippet"].replace("为5人", "未达到5人")
+    report = dict(second, snippet=upper + "白港事故受伤总人数有误，" + detail + "。")
+    assert_injury_verdict(injury_totals, [report], verdict, confidence, [report] if cites else [])
+
+
+@pytest.mark.parametrize("detail", [
+    "清港码头事故截至2026年8月5日19时，受伤总人数未达到6人，上述上限已撤回",
+    "截至2026年8月5日19时，清港码头事故受伤总人数未达到6人，因重复登记，上述上限已撤回",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，统计包括全部轻微伤人员，上述总人数已撤回",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，所有伤员均已送医，仅统计送医人员",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，其中2人重伤，统计范围不含轻微伤人员",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，指的是截至2026年8月5日19时的统计",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，撤回的是19时通报",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，18时通报不变",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，18时的受伤总人数仍未达到5人",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，指的是白港事故",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，指的是清港码头事故截至2026年8月5日19时的通报",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，统计包括全部轻微伤人员，其中重伤2人，上述总人数已撤回",
+    "白港事故截至2026年8月5日19时，受伤总人数为6人，仅统计送医人员，上述总人数已撤回",
+    "截至2026年8月5日18时，白港事故受伤总人数为6人，仅统计送医人员，上述总人数已撤回",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，截至2026年8月5日18时，白港事故受伤总人数已撤回",
+    "白港事故受伤总人数有误，清港码头事故受伤总人数已撤回，指的是截至2026年8月5日19时的统计",
+])
+def test_injury_later_report_keeps_own_scope_and_withdrawal(injury_totals, detail):
+    first, second = injury_totals.retrieval_results
+    upper = first["snippet"].replace("为5人", "未达到5人")
+    report = dict(second, snippet=upper + detail + "。")
+    assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
+@pytest.mark.parametrize("count", ["未达到5人", "为3人"])
+@pytest.mark.parametrize("reference", [
+    "撤回的是18时和19时两份通报",
+    "撤回的是19时和18时两份通报",
+    "撤回的是2026年8月5日18时和19时的统计",
+    "撤回的是2026年8月5日19时、2026年8月5日18时的通报",
+    "撤回的是2026年8月6日19时和2026年8月5日18时的通报",
+    "撤回的是18时的通报和19时的通报",
+    "撤回的是8月5日18时和19时的通报",
+    "撤回的是8月6日19时和8月5日18时的通报",
+    "撤回的是清港码头事故18时的通报和白港事故19时的通报",
+    "撤回的是白港事故19时的通报和清港码头事故18时的通报",
+    "撤回的是18时的总人数和19时的重伤分项",
+    "撤回的是19时至20时的统计和18时的通报",
+    "撤回的是19时的通报，18时的受伤总人数也已撤回",
+    "撤回的是19时通报，18时的受伤总人数已撤回",
+    "撤回的是19时通报，清港码头事故受伤总人数已撤回，撤回的是18时通报",
+    "撤回的是19时通报，清港码头事故截至2026年8月5日18时，受伤总人数已撤回",
+])
+def test_injury_withdrawal_covers_each_referenced_report(injury_totals, count, reference):
+    first, second = injury_totals.retrieval_results
+    original = first["snippet"].replace("为5人", count)
+    report = dict(second, snippet=original + "清港码头事故受伤总人数已撤回，" + reference + "。")
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("reference", [
+    "撤回的是2026年8月5日19时和2026年8月6日18时的通报",
+    "撤回的是2026年8月6日18时和2026年8月5日19时的通报",
+    "撤回的是2026年8月6日19时和18时的通报",
+    "撤回的是18时30分和19时的通报",
+    "撤回的是19时通报，2026年8月6日18时的上限已撤回",
+    "因登记重复，撤回的是19时通报",
+    "因登记重复。撤回的是19时通报",
+    "撤回的是19时通报，19时的上限已撤回",
+    "撤回的是18时至19时的通报",
+    "因重复登记，18时通报仍有效",
+    "18时通报不变",
+])
+def test_injury_withdrawal_keeps_date_and_clock_together(injury_totals, reference):
+    first, second = injury_totals.retrieval_results
+    upper = first["snippet"].replace("为5人", "未达到5人")
+    report = dict(second, snippet=upper + "清港码头事故受伤总人数已撤回，" + reference + "。")
+    assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
+@pytest.mark.parametrize("count", ["未达到5人", "为3人"])
+@pytest.mark.parametrize("reference", [
+    "8月6日18时和19时的通报",
+    "8月6日19时和18时的通报",
+    "8月6日18时的通报",
+    "6日18时的通报",
+    "次日18时和19时的通报",
+    "2026年8月5日19时和8月6日18时的通报",
+    "白港事故18时的通报和清港码头事故19时的通报",
+    "清港码头事故19时的通报和白港事故18时的通报",
+    "白港事故截至2026年8月5日18时的通报和清港码头事故截至2026年8月5日19时的通报",
+    "19时的通报而非18时的通报",
+    "19时的通报而不是18时的通报",
+    "非18时的通报",
+    "19时的通报，不包括18时的通报",
+    "18时和19时的通报，不包括18时的通报",
+    "18时和19时的通报，不涉及18时通报",
+    "19时的通报，8月6日18时的通报也已撤回",
+    "18时的重伤分项和19时的总人数",
+    "18时的重伤人数统计",
+    "18时仅统计送医人员的通报和19时的通报",
+    "18时和19时仅统计送医人员的通报",
+    "18时的通报，且仅限送医人员",
+    "18时仅统计送医人员的通报",
+    "18时 至 19时的统计",
+    "19时通报，白港事故18时的通报也已撤回",
+])
+def test_injury_withdrawal_excludes_unrelated_reports(injury_totals, count, reference):
+    first, second = injury_totals.retrieval_results
+    original = first["snippet"].replace("为5人", count)
+    report = dict(second, snippet=original + "清港码头事故受伤总人数已撤回，撤回的是" + reference + "。")
+    verdict, confidence = ("refuted", "high") if count == "未达到5人" else ("insufficient", "low")
+    assert_injury_verdict(injury_totals, [report], verdict, confidence, [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
+def test_injury_withdrawal_matches_restricted_population(injury_totals):
+    scope = "仅统计送医人员"
+    claim = injury_totals.raw_input + "，" + scope
+    first, second = [dict(row, snippet=row["snippet"].replace("包括全部轻微伤人员", scope))
+                     for row in injury_totals.retrieval_results]
+    withdrawal = "清港码头事故受伤总人数已撤回，撤回的是18时仅统计送医人员的通报。"
+    report = dict(second, snippet=second["snippet"] + withdrawal)
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first], claim=claim)
+
+
+@pytest.mark.parametrize("word", ["送医", "重伤", "轻微伤"])
+@pytest.mark.parametrize("count", ["为3人", "未达到5人"])
+@pytest.mark.parametrize("reference", [
+    "18时的{word}人数统计",
+    "18时的{word}人数统计（即上述受伤总人数）",
+    "18时的{word}人数统计（该通报仅统计{word}人员）",
+    "18时仅统计{word}人员的通报中的{word}人数",
+    "清港码头事故2026年8月5日18时的{word}人数统计",
+])
+def test_injury_withdrawal_of_matching_count(injury_totals, word, count, reference):
+    scope = f"仅统计{word}人员"
+    claim = injury_totals.raw_input + "，" + scope
+    first, second = [dict(row, snippet=row["snippet"].replace("包括全部轻微伤人员", scope))
+                     for row in injury_totals.retrieval_results]
+    withdrawal = "清港码头事故受伤总人数已撤回，撤回的是" + reference.format(word=word) + "。"
+    report = dict(second, snippet=second["snippet"].replace("为3人", count) + withdrawal)
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [], claim=claim)
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first], claim=claim)
+
+
+@pytest.mark.parametrize("scope, reference", [
+    ("包括全部轻微伤人员", "送医人数"),
+    ("包括全部轻微伤人员", "重伤人数"),
+    ("仅统计送医人员", "重伤人数"),
+    ("仅统计重伤人员", "送医人数"),
+    ("仅统计重伤人员", "重伤分项"),
+    ("仅统计送医人员", "送医分项"),
+    ("仅统计送医人员", "送医人数统计（该通报仅统计重伤人员）"),
+])
+@pytest.mark.parametrize("count", ["为3人", "未达到5人"])
+def test_injury_withdrawal_of_separate_subtotal(injury_totals, scope, reference, count):
+    claim = injury_totals.raw_input + "，" + scope
+    first, second = [dict(row, snippet=row["snippet"].replace("包括全部轻微伤人员", scope))
+                     for row in injury_totals.retrieval_results]
+    withdrawal = f"清港码头事故受伤总人数已撤回，撤回的是18时的{reference}。"
+    report = dict(second, snippet=second["snippet"].replace("为3人", count) + withdrawal)
+    verdict, confidence = ("refuted", "high") if count == "未达到5人" else ("insufficient", "low")
+    assert_injury_verdict(injury_totals, [report], verdict, confidence, [report], claim=claim)
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report], claim=claim)
+
+
+@pytest.mark.parametrize("word", ["送医", "重伤"])
+@pytest.mark.parametrize("count", ["为3人", "未达到5人"])
+def test_injury_withdrawal_does_not_infer_unstated_population(injury_totals, word, count):
+    first, second = injury_totals.retrieval_results
+    original = second["snippet"].replace("为3人", count).replace("，包括全部轻微伤人员", "")
+    report = dict(second, snippet=original + f"清港码头事故受伤总人数已撤回，撤回的是18时的{word}人数。")
+    if count == "为3人":
+        assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+        assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+    else:
+        assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+        assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+    claim = injury_totals.raw_input + f"，仅统计{word}人员"
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [], claim=claim)
+
+
+def test_injury_reference_to_limit_excludes_only_limit(injury_totals):
+    first, second = injury_totals.retrieval_results
+    withdrawal = "清港码头事故受伤总人数已撤回，撤回的是18时的上限和19时的总人数。"
+    exact = dict(second, snippet=second["snippet"] + withdrawal)
+    upper = dict(second, snippet=first["snippet"].replace("为5人", "未达到5人") + withdrawal)
+    assert_injury_verdict(injury_totals, [first, exact], "conflicting", "medium", [first, exact])
+    assert_injury_verdict(injury_totals, [first, upper], "supported", "high", [first])
+
+
+@pytest.mark.parametrize("target", ["总人数", "上限"])
+def test_injury_explicit_withdrawal_distinguishes_total_from_limit(injury_totals, target):
+    first, second = injury_totals.retrieval_results
+    later = "清港码头事故截至2026年8月5日19时，受伤总人数为6人，"
+    report = dict(second, snippet=second["snippet"] + later + f"上述{target}已撤回，撤回的是19时和18时的通报。")
+    if target == "总人数":
+        assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+        assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+    else:
+        assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
+@pytest.mark.parametrize("withdrawal", [
+    "上述总人数已撤回，撤回的是19时和18时的两份通报",
+    "上述上限已撤回，撤回的是18时和19时的统计",
+    "清港码头事故受伤总人数已撤回，撤回的是19时通报，18时的上限已撤回",
+    "清港码头事故受伤总人数已撤回，撤回的是19时通报，18时的通报也已撤回",
+])
+def test_injury_withdrawal_after_later_count(injury_totals, withdrawal):
+    first, second = injury_totals.retrieval_results
+    upper = first["snippet"].replace("为5人", "未达到5人")
+    later = "清港码头事故截至2026年8月5日19时，受伤总人数为6人，"
+    report = dict(second, snippet=upper + later + withdrawal + "。")
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+def test_injury_new_total_with_own_cutoff_can_support(injury_totals):
+    first, second = injury_totals.retrieval_results
+    upper = first["snippet"].replace("为5人", "未达到5人")
+    updated = first["snippet"].replace("为5人", "已达5人")
+    report = dict(second, snippet=upper + updated)
+    assert_injury_verdict(injury_totals, [report], "supported", "high", [report])
+
+
+@pytest.mark.parametrize("detail", [
+    "仅统计送医的重伤者，受伤总人数不变", "仅统计送医的重伤者", "受伤总人数仍为4名",
+    "受伤总人数已更正为4人", "受伤总人数仍未达到5人", "受伤总人数为5人，仅指白港事故",
+    "白港事故受伤总人数已达到5人", "截至2026年8月5日19时，清港码头事故受伤总人数已达5人",
+    "受伤总人数已达5人，统计不含轻微伤", "受伤总人数不超过5人",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达到5人",
+    "清港码头事故截至2026年8月5日19时，上述上限已撤回",
+    "清港码头事故截止至2026年8月5日19时，受伤总人数有误",
+    "白港事故截至2026年8月5日18时，受伤总人数已达到5人",
+    "截至2026年8月5日19时，上述上限已撤回",
+    "受伤总人数已达5人，统计范围不含轻微伤人员",
+    "受伤总人数已达5人，均已送医，仅统计送医人员",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达到5人，仅统计送医人员",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达到5人，仅统计重伤人员",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达5人，均已送医，仅统计送医人员",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达5人，清港码头事故受伤总人数仅统计送医人员",
+    "截至2026年8月5日19时，清港码头事故受伤总人数已达5人，统计范围不含轻微伤人员",
+    "清港码头事故截至2026年8月5日19时受伤总人数已达5人，仅统计送医人员",
+    "清港码头事故截至2026年8月5日19时，受伤总人数已达5人，上述总人数已撤回",
+    "清港码头事故截至2026年8月5日18时，受伤总人数已达5人，仅统计送医人员",
+])
+def test_injury_later_subtotal_or_unaligned_count_keeps_upper_limit(injury_totals, detail):
+    first, second = injury_totals.retrieval_results
+    body = first["snippet"].replace("为5人", "未达到5人").rstrip("。")
+    report = dict(second, snippet=body + "；其中重伤2人。上述说法有误，重伤人数应为3人，" + detail + "。")
+    assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
+
+
+@pytest.mark.parametrize("detail", [
+    "上述重伤人数有误，清港码头事故受伤总人数已撤回",
+    "上述数字有误，受伤总人数不实", "上述说法有误，受伤总人数已经撤回",
+    "上述说法有误，受伤总人数已撤回", "上述说法有误，受伤总人数仅统计送医人员",
+    "上述重伤人数已撤回，受伤总人数已撤回", "上述重伤人数已撤回，受伤总人数仅统计送医人员",
+])
+def test_injury_followup_can_withdraw_total_after_subtotal(injury_totals, detail):
+    first, second = injury_totals.retrieval_results
+    report = dict(second, snippet=second["snippet"] + "其中2人重伤。" + detail + "。")
+    assert_injury_verdict(injury_totals, [report], "insufficient", "low", [])
+    assert_injury_verdict(injury_totals, [first, report], "supported", "high", [first])
+
+
+def test_injury_withdrawal_does_not_remove_separate_report(injury_totals):
+    first, second = injury_totals.retrieval_results
+    body = second["snippet"] + "上述总人数不实。" + first["snippet"].replace("为5人", "并非5人")
+    report = dict(second, snippet=body)
+    assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
 
 
 def test_context_challenges_cover_all_labels_and_nonempty_uncertainty():
