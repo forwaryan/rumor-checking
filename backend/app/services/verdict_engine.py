@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -16,6 +16,7 @@ from backend.app.models.schemas import (
 )
 from backend.app.services.claim_correction import annotate_claim_corrections
 from backend.app.services.entity_anchor import (
+    ENTITY_PATTERN,
     candidate_matches_subject_anchors,
     extract_subject_anchors,
     text_contains_subject_mismatch,
@@ -250,6 +251,172 @@ _MEASUREMENT_NOISE = re.compile(
 )
 
 
+# A statement about publishing a plan has a different predicate from carrying it out.
+# Match the action next to the percentage, within the same clause.
+_LAYOFF_PLAN_DENIAL = re.compile(
+    r"(?P<subject>.+?)(?:回复称|回应称|表示|称)?(?:尚未|并未|未曾|未|没有)"
+    r"(?:发布|公布|宣布|有)(?:任何)?\s*$"
+)
+_LAYOFF_UNCONFIRMED = re.compile(
+    r"(?:尚|仍)?(?:未|没有|无法|不能|待)(?:经|获(?:得)?)?(?:确认|核实|证实)|仍在核实|(?:尚|仍)?无定论"
+)
+_LAYOFF_ANNOUNCEMENT = re.compile(
+    r"(?:否认|没有|并未|尚未|未曾|未)?(?:已经|已|正式)?(?:宣布|发布|公布)(?:了)?\s*$"
+)
+_LAYOFF_EXECUTION = re.compile(
+    r"(?:(?:否认(?:已经|已)?|尚未|并未|未曾|未|没有|已经|已)(?:实际|执行|实施)?|实际|执行|实施)\s*$"
+)
+_LAYOFF_NOT_EXECUTED = re.compile(
+    r"(?:但|但仍|却)?(?:否认(?:已经|已)?|尚未|并未|未曾|未|没有)(?:执行|实施)(?:该计划|该安排)?\s*$"
+)
+_LAYOFF_REFERENCE = re.compile(
+    r"(?:但|不过|然而|却)?(?:该|这一|这条|此|上述|相关)?(?:说法|消息|传言|报道|传闻|比例|数字)"
+)
+_LAYOFF_FOLLOWUP = re.compile(r"(?:该|本)?公司(?:回应|表示|称)?(?:已|已经)?")
+_LAYOFF_CONTRAST = ("而非", "而不是", "而是")
+
+
+def _layoff_followup(clause: str, context: str) -> str:
+    """Limit a qualification to the preceding percentage, before any new assertion."""
+    clause = clause.strip()
+    reference = _LAYOFF_REFERENCE.match(clause)
+    if reference:
+        detail = clause[reference.end():]
+        # Match the object being verified before treating “裁员” as a new action.
+        # A date or approval step within the report does not qualify the count.
+        if detail.startswith(("中", "的")):
+            target = re.match(r"中?的(?:真实性|真伪|(?:具体)?(?:裁员)?(?:比例|数字))", detail)
+            if not target:
+                return ""
+            detail = detail[target.end():].lstrip()
+            # A nested detail belongs to the percentage, but qualifies a different fact.
+            if detail.startswith(("中", "的")):
+                return ""
+            clause = detail
+    if _MEASUREMENT.search(clause) or _MEASUREMENT_ACTION.search(clause):
+        return ""
+    if context and clause.startswith(context):
+        return clause[len(context):]
+    if reference:
+        return detail
+    company = _LAYOFF_FOLLOWUP.match(clause)
+    if company:
+        return clause[company.end():]
+    if _LAYOFF_UNCONFIRMED.match(clause.removeprefix("但")) or _LAYOFF_NOT_EXECUTED.fullmatch(clause):
+        return clause
+    return ""
+
+
+def _postposed_layoff_actor(suffix: str, following: str) -> str | None:
+    """Resolve the positive member of an explicit contrast before attributing a count."""
+    actor = re.fullmatch(r"的?(是|不是|并非)(.*)", suffix.strip())
+    if not actor:
+        return None
+    value = actor[2]
+    if following.strip().startswith(_LAYOFF_CONTRAST):
+        value += following.strip()
+    if actor[1] == "是":
+        positive, *excluded = re.split(r"而非|而不是", value)
+    else:
+        negative, separator, positive = value.partition("而是")
+        if not separator:
+            return ""
+        excluded = [negative]
+    if not ENTITY_PATTERN.fullmatch(positive) or len(excluded) > 1:
+        return ""
+    if excluded and (not ENTITY_PATTERN.fullmatch(excluded[0]) or positive == excluded[0]):
+        return ""
+    return positive
+
+
+def _layoff_speaker(clause: str) -> str:
+    """Only an explicitly named speaker can bind an omitted subject in the next clause."""
+    frame = re.fullmatch(r"(?:随后|次日)?(.+?)(?:表示|通报|说明|回应|称)", clause.strip())
+    return frame[1] if frame and ENTITY_PATTERN.fullmatch(frame[1]) else ""
+
+
+def _execution_denial_still_applies(remainder: str, context: str, *, generic_issuer: bool) -> bool:
+    """A later update can invalidate the denial without establishing the percentage."""
+    denied = True
+    same_issuer = True
+    new_plan = False
+    second_layoff_plan = False
+    speaker = ""
+    foreign_actor = False
+    parts = re.split(r"[，,；;]|(?<=。)", remainder)
+    for index, part in enumerate(parts):
+        text = part.removesuffix("。").strip()
+        previous_speaker = speaker
+        speaker = "" if part.endswith("。") else _layoff_speaker(text)
+        previous_foreign_actor, foreign_actor = foreign_actor, False
+        if previous_foreign_actor and text.startswith(_LAYOFF_CONTRAST):
+            foreign_actor = True
+            continue
+        if _LAYOFF_UNCONFIRMED.search(text):
+            # An adjacent qualification of a named foreign count cannot qualify the original denial.
+            if previous_foreign_actor and context not in text and not re.search(r"否认|原计划", text):
+                continue
+            return False
+        if not text:
+            continue
+        frame = re.match(
+            rf"(?:随后|次日)?(?:{re.escape(context)}的?|(?:该|本)?公司)?(?:随后|次日)?"
+            r"(?:表示|称|证实|确认|核实)?(?:公司)?(?:随后|次日)?", text,
+        )
+        predicate = text[frame.end():]
+        if context and context in text[:frame.end()]:
+            same_issuer = True
+        other_issuer = ENTITY_PATTERN.search(predicate) or re.search(r"(?:公司|企业)(?:表示|称|否认|证实|确认)", predicate)
+        if previous_speaker and previous_speaker != context and context not in text[:frame.end()]:
+            other_issuer = True
+        if other_issuer:
+            same_issuer = False
+        # Only an explicitly different issuer in this clause can exclude its count.
+        # A preceding foreign issuer cannot resolve a later omitted subject.
+        if "裁员" in predicate and (count := _MEASUREMENT.search(predicate)):
+            following = parts[index + 1].removesuffix("。") if index + 1 < len(parts) and not part.endswith("。") else ""
+            actor = _postposed_layoff_actor(predicate[count.end():], following)
+            if actor is not None:
+                other_issuer = bool(actor and actor != context)
+                foreign_actor = other_issuer
+            if not other_issuer or generic_issuer:
+                return False
+        if other_issuer or text.startswith(("此前", "去年")):
+            continue
+        if re.fullmatch(r"(?:已|已经)?(?:宣布|公布|发布).+计划", predicate):
+            new_plan = True
+            second_layoff_plan = predicate.endswith("第二份裁员计划")
+        if second_layoff_plan:
+            predicate = predicate.replace("第一份裁员计划", "原计划")
+        # Repeating the issuer does not identify which of its plans is meant.
+        # Only an explicit reference to the original plan can restore that link.
+        stage = r"(?:第[一二三四五六七八九十百零两\d]+|首个?|(?:最[初后]|[上下])(?:一个)?)阶段"
+        portion = r"一?部分(?:内容)?"
+        extent = rf"(?:中?的)?(?:{portion}|{stage}(?:中?的{portion})?)"
+        if new_plan and not re.search(rf"^原计划|原计划(?:{extent})?$", predicate):
+            continue
+        plan = r"(?:该计划|该安排|本次裁员计划|该裁员计划|原计划)"
+        if _LAYOFF_EXECUTION.search(predicate):
+            # A terminal verb may describe an approval step, not the layoff.
+            if re.fullmatch(rf"{plan}(?:的{stage})?的(?:部分)?审批流程(?:已|已经)?(?:执行|实施)", predicate):
+                continue
+            return False
+        if re.match(plan, predicate):
+            predicate = re.sub(rf"^{plan}(?:随后|次日)?", "", predicate) + "该计划"
+        # Reports of execution also make the original denial unsafe to infer.
+        update = re.sub(r"^有(?:消息|报道)称", "", predicate)
+        if re.fullmatch(rf"(?:已|已经)?(?:部分)?(?:执行|实施|落实)(?:了)?{plan}"
+                        rf"(?:了|{extent})?", update):
+            denied = False
+        elif re.fullmatch(r"(?:已|已经)完成(?:部分)?裁员", update):
+            denied = False
+        elif (same_issuer and re.search(r"随后|次日", text[:frame.end()])
+              and re.fullmatch(rf"(?:否认(?:已|已经)?|(?:仍|尚)?未|并未)(?:执行|实施){plan}", predicate)):
+            # A later denial must identify this plan and still belong to its issuer.
+            denied = True
+    return denied
+
+
 def _measurement_context(text: str) -> str:
     return _MEASUREMENT_NOISE.sub("", _MEASUREMENT_TIME.sub("", text)).strip()
 
@@ -266,18 +433,43 @@ class _Measurement:
     bounded: bool
     corrected: bool
     denied: bool
+    layoff_action: str = ""
+    not_executed: bool = False
+    separate_assertion: bool = False
 
 
-def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]:
+def _measurements(
+    text: str, *, default_context: str = "", title_issuers: tuple[str, ...] = (),
+) -> list[_Measurement]:
     measurements = []
-    for sentence in re.split(r"[。！？!?\n]", text):
+    pending_plan_denial = False
+    layoff_issuers = set(title_issuers)
+    if default_context:
+        layoff_issuers.add(default_context)
+    sentences = re.split(r"[。！？!?\n]", text.rstrip("。！？!?\n "))
+    for sentence_index, sentence in enumerate(sentences):
         clauses = re.split(r"[，,；;]", sentence)
+        sentence_start = len(measurements)
         inherited: _Measurement | None = None
         sentence_time: tuple[tuple[int, ...], ...] = ()
         statement_context = ""
         for index, clause in enumerate(clauses):
             matches = list(_MEASUREMENT.finditer(clause))
             if not matches:
+                if layoff_issuers and re.search(r"裁员|执行|实施|落实", clause):
+                    issuer = ENTITY_PATTERN.match(re.sub(r"^(?:随后|次日)", "", clause.strip()))
+                    if issuer:
+                        layoff_issuers.add(issuer.group())
+                # An intervening screenshot disclaimer does not settle whether the
+                # denial itself was verified. Stop at a new measured assertion.
+                if pending_plan_denial:
+                    previous = measurements[-1]
+                    qualification = _layoff_followup(clause.strip().removeprefix("否认声明"), previous.context)
+                    if _LAYOFF_UNCONFIRMED.search(qualification):
+                        measurements[-1] = replace(previous, layoff_action="uncertain")
+                        pending_plan_denial = False
+                    elif _MEASUREMENT_ACTION.search(clause):
+                        pending_plan_denial = False
                 dates = tuple(tuple(map(int, re.findall(r"\d+", value)))
                               for value in _MEASUREMENT_TIME.findall(clause))
                 if dates:
@@ -315,6 +507,12 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                         if action.lastgroup == nearest.lastgroup and action.end() == prefix_end:
                             prefix_end = action.start()
                 prefix = clause[start:prefix_end]
+                follows_layoff = (attribute == "layoffs" and match.group("unit") == "%"
+                                  and inherited is not None and inherited.attribute == "layoffs" and inherited.unit == "%")
+                if follows_layoff:
+                    # A conjunction does not introduce a new company. Preserve an
+                    # explicit subject after it, if present.
+                    prefix = re.sub(r"^\s*(?:但是|但|不过|然而|却)\s*", "", prefix)
                 # Limit correction/polarity to this measurement's relation.
                 next_action = min((action.start() for action in actions
                                    if action.start() >= match.end() and action != nearest), default=end)
@@ -323,6 +521,10 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                 correction = any(marker in local for marker in QUANTITATIVE_CORRECTION_MARKERS)
                 context = _measurement_context(prefix)
                 inherited_correction = not attribute and correction and not context and inherited is not None
+                if follows_layoff and correction and re.fullmatch(r"(?:裁员比例)?更正(?:为|至)?\s*", prefix):
+                    # A repeated unit label after the percentage still belongs to
+                    # the preceding announcement, including its time and scope.
+                    inherited_correction = bool(re.match(r"\s*裁员(?:比例|计划|安排)", clause[match.end():local_end]))
                 if inherited_correction:
                     attribute = inherited.attribute
                 # Unknown predicates retain their literal relation rather than
@@ -354,15 +556,180 @@ def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]
                 scale = {None: 1, "百": 100, "千": 1000, "万": 10000, "亿": 100000000}[match.group("scale")]
                 unit = match.group("unit")
                 unit = "person" if unit in {"人", "名", "位"} else unit
+                layoff_action = ""
+                pending_plan_denial = False
+                if attribute == "layoffs" and unit == "%":
+                    plan = re.fullmatch(r"\s*裁员(?:计划|安排)\s*", clause[match.end():local_end])
+                    denial = _LAYOFF_PLAN_DENIAL.fullmatch(prefix) if plan else None
+                    announcement = _LAYOFF_ANNOUNCEMENT.search(prefix)
+                    execution = _LAYOFF_EXECUTION.search(prefix)
+                    if inherited_correction:
+                        layoff_action = inherited.layoff_action
+                    elif denial:
+                        layoff_action = "announcement"
+                        context = _measurement_context(denial.group("subject"))
+                        denied = True
+                    elif announcement:
+                        layoff_action = "announcement"
+                        context = _measurement_context(prefix[:announcement.start()]) or context
+                        denied = announcement.group().startswith(("未", "尚未"))
+                    elif plan and prefix.endswith("没有"):
+                        layoff_action = "announcement"
+                    elif execution:
+                        layoff_action = "execution"
+                        subject = _measurement_context(prefix[:execution.start()])
+                        qualified_subject = subject.startswith(("次日", "随后"))
+                        subject = re.sub(r"^(?:次日|随后)", "", subject)
+                        # A postposed actor takes precedence over the speaker of the report.
+                        actor = _postposed_layoff_actor(clause[match.end():local_end], following)
+                        if actor is not None:
+                            # Negation inside the contrast applies to the excluded company.
+                            local = clause[start:match.end()]
+                            denied = bool(re.search(r"没有|并未|并非|不是", local))
+                            if following.strip().startswith(_LAYOFF_CONTRAST):
+                                following = clauses[index + 2] if index + 2 < len(clauses) else ""
+                            subject = actor
+                            qualified_subject = not subject
+                        elif not subject and index:
+                            subject = _layoff_speaker(clauses[index - 1])
+                        if not subject or subject in {"公司", "本公司", "该公司"}:
+                            # A new sentence cannot borrow the headline issuer after a subject switch.
+                            if len(layoff_issuers) > 1 or qualified_subject:
+                                context = ""
+                                layoff_action = "uncertain"
+                            elif follows_layoff:
+                                context = inherited.context
+                            else:
+                                context = default_context or subject
+                        else:
+                            context = subject
+                        denied |= execution.group().startswith(("否认", "尚未", "未"))
+                    if follows_layoff and context in {"公司", "本公司", "该公司"}:
+                        context = inherited.context
+                    if context and context not in {"公司", "本公司", "该公司"}:
+                        layoff_issuers.add(context)
+                    # Reuse the sentence-level rebuttal vocabulary within the measured
+                    # assertion. A comment on implementation does not negate publication.
+                    qualifier = _layoff_followup(following, context)
+                    if layoff_action == "execution" and not following and sentence_index + 1 < len(sentences):
+                        next_clause = re.split(r"[，,；;]", sentences[sentence_index + 1], maxsplit=1)[0].strip()
+                        if _LAYOFF_REFERENCE.match(next_clause):
+                            qualifier = _layoff_followup(next_clause, context)
+                    assertion = local + qualifier
+                    if layoff_action == "announcement":
+                        assertion = _LAYOFF_NOT_EXECUTED.sub("", assertion)
+                    denied |= any(marker in assertion for marker in EVIDENCE_REFUTING_MARKERS)
+                    if _LAYOFF_UNCONFIRMED.search(assertion) or (
+                        not denied and ("网传" in local or "据称" in local)
+                    ):
+                        layoff_action = "uncertain"
+                    if inherited_correction and layoff_action == "uncertain":
+                        measurements[-1] = replace(inherited, layoff_action="uncertain")
+                    pending_plan_denial = denial is not None and layoff_action == "announcement"
+                # Only a later statement about execution or verification can
+                # qualify an unnumbered execution denial. Ignore unrelated text.
+                not_executed = False
+                if layoff_action == "announcement" and not denied:
+                    following_denial = _LAYOFF_NOT_EXECUTED.fullmatch(qualifier)
+                    if following_denial or _LAYOFF_NOT_EXECUTED.search(local):
+                        start_followup = index + (2 if following_denial else 1)
+                        remainder = "。".join(["，".join(clauses[start_followup:]), *sentences[sentence_index + 1:]])
+                        not_executed = _execution_denial_still_applies(
+                            remainder, context, generic_issuer=bool(following_denial and _LAYOFF_FOLLOWUP.match(following)),
+                        )
+                separate_assertion = layoff_action == "announcement" and bool(_LAYOFF_NOT_EXECUTED.search(following))
                 current = _Measurement(Decimal(match.group("value")) * scale,
                                        unit, attribute, scope, context, time, period,
-                                       bool(_MEASUREMENT_BOUND.search(local)), correction, denied)
+                                       bool(_MEASUREMENT_BOUND.search(local)), correction, denied,
+                                       layoff_action, not_executed, separate_assertion)
+                if (inherited_correction and layoff_action == "announcement" and not denied
+                        and current.value != inherited.value and _same_measurement_relation(inherited, current)):
+                    # The earlier value is quoted for correction, not another live figure.
+                    measurements[-1] = replace(inherited, denied=True)
                 measurements.append(current)
                 inherited = current
+        # Only separate predicates within the same sentence. A denial elsewhere
+        # in the item must not promote an otherwise unconfirmed match to support.
+        layoffs = [i for i in range(sentence_start, len(measurements)) if measurements[i].layoff_action]
+        if len(layoffs) > 1 and any(measurements[i].denied or measurements[i].layoff_action == "uncertain"
+                                    for i in layoffs):
+            for i in layoffs:
+                measurements[i] = replace(measurements[i], separate_assertion=True)
     return measurements
 
 
+def _item_measurements(item: EvidenceItem) -> list[_Measurement]:
+    title_measurements = _measurements(item.title)
+    contexts = {measurement.context for measurement in title_measurements}
+    default_context = next(iter(contexts)) if len(contexts) == 1 else ""
+    title_subjects = extract_subject_anchors(item.title)
+    if not default_context and len(title_subjects) == 1:
+        default_context = title_subjects[0]
+    # A headline can name several companies even when only one has a percentage.
+    # Strip the inquiry attribution and announcement verb before counting issuers.
+    title = re.sub(r"^[^，。；：]{1,12}问询后", "", item.title)
+    title = re.sub(r"(?:已经|已)?(?:宣布|公布|发布)裁员", "裁员", title)
+    company_references = {"公司", "该公司", "本公司"}
+    title_issuers = tuple(name for name in extract_subject_anchors(title) if name not in company_references)
+    body = _measurements(item.snippet, default_context=default_context, title_issuers=title_issuers)
+    if any(m.layoff_action and m.context in company_references for m in body):
+        subjects = set(title_issuers).union(extract_subject_anchors(item.snippet)) - company_references
+        if item.source_tier == "S" and item.source_name:
+            subjects.add(item.source_name)
+        if len(subjects) == 1:
+            company = subjects.pop()
+            body = [replace(m, context=company) if m.layoff_action and m.context in company_references else m
+                    for m in body]
+
+    # A headline can repeat the claim that the body denies or leaves unconfirmed.
+    qualified = {(m.context, m.value, m.time, m.scope) for m in body
+                 if m.layoff_action == "uncertain" or (m.layoff_action == "announcement" and m.denied)}
+    measurements = [m for m in title_measurements if not (
+        m.layoff_action == "announcement" and not m.denied and (m.context, m.value, m.time, m.scope) in qualified
+    )] + body
+    # Keep one parsed measurement per numeric token. Only evidence comparison
+    # needs the implied execution denial alongside the announcement.
+    return measurements + [replace(m, layoff_action="execution", denied=True, corrected=False, not_executed=False)
+                           for m in measurements if m.not_executed]
+
+
+def _layoff_percentage_signals(
+    expected: _Measurement, item: EvidenceItem, supports: bool, refutes: bool, claim_is_negative: bool,
+) -> tuple[bool, bool]:
+    measurements = _item_measurements(item)
+    if not expected.layoff_action and not any(m.layoff_action for m in measurements):
+        return supports, refutes
+    same = [m for m in measurements if _same_measurement_relation(expected, m)
+            and not m.bounded and m.value == expected.value]
+    if not same:
+        return False, False
+    if not expected.layoff_action:
+        executions = [m for m in same if m.layoff_action == "execution"]
+        if not executions:
+            # A bare percentage must not borrow the announcement's polarity when
+            # the execution figure has no identifiable issuer.
+            if any(m.layoff_action == "uncertain" and not m.context for m in measurements):
+                return False, False
+            return supports, refutes
+        same = executions
+    # A bare match only establishes comparability. Recompute only for a direct
+    # denial or an assertion separated from another predicate in its sentence.
+    if not any(m.denied or m.not_executed or m.separate_assertion for m in same):
+        return supports, refutes
+    negative = any(m.denied for m in same)
+    positive = any(not m.denied for m in same)
+    return (negative, positive) if claim_is_negative or expected.denied else (positive, negative)
+
+
 def _same_measurement_relation(expected: _Measurement, actual: _Measurement) -> bool:
+    if expected.attribute == "layoffs" and expected.unit == "%":
+        if actual.layoff_action == "uncertain" or expected.layoff_action == "uncertain":
+            return False
+        if expected.layoff_action:
+            if expected.layoff_action != actual.layoff_action or expected.context != actual.context:
+                return False
+        elif actual.layoff_action == "announcement" and actual.denied:
+            return False
     # Missing scope, date or period is uncertainty, not a wildcard. Named
     # contexts must align locally; a different entity elsewhere in the document
     # cannot borrow the claim subject from the first sentence.
@@ -1192,6 +1559,7 @@ class VerdictEngine:
         supporting: list[EvidenceItem] = []
         refuting: list[EvidenceItem] = []
         relevant: list[EvidenceItem] = []
+        claim_measurements = _measurements(normalized_claim) if "%" in normalized_claim else []
         for item in evidence_pool:
             item_text = f"{item.title} {item.snippet} {item.source_name}"
             if text_contains_subject_mismatch(
@@ -1223,12 +1591,20 @@ class VerdictEngine:
             )
             if matched_segment:
                 relevant.append(item)
+                if len(claim_measurements) == 1:
+                    expected = claim_measurements[0]
+                    if expected.attribute == "layoffs" and expected.unit == "%":
+                        segment_supports, segment_refutes = _layoff_percentage_signals(
+                            expected, item, segment_supports, segment_refutes, claim_is_negative,
+                        )
                 if segment_supports:
                     supporting.append(item)
                 if segment_refutes:
                     refuting.append(item)
                 continue
 
+        bare_layoff = (len(claim_measurements) == 1 and claim_measurements[0].attribute == "layoffs"
+                       and claim_measurements[0].unit == "%" and not claim_measurements[0].layoff_action)
         # For claims asserting a *current* state ("最新/近日/已经宣布"…), recency is
         # a tiebreaker within the same source tier when choosing which evidence to
         # show. Source authority remains primary and verdict logic is unchanged.
@@ -1257,6 +1633,11 @@ class VerdictEngine:
                     aligned[:2],
                 )
 
+        elif bare_layoff:
+            # Bare percentages have no recency cue, but still need a stable source order.
+            supporting.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
+            refuting.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
+
         # Only weigh a quantitative conflict against evidence we've already
         # deemed on-topic for this claim (subject-anchor + term overlap). Scanning
         # the raw pool let an unrelated source's number masquerade as a conflict —
@@ -1281,6 +1662,9 @@ class VerdictEngine:
                 confidence = self._confidence_from_high_trust_hits(refuting_high_trust)
                 return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", (refuting + supporting)[:2]
             confidence = "medium" if (supporting_high_trust or refuting_high_trust) else "low"
+            if bare_layoff:
+                # A single item may describe both an announcement and a denial of execution.
+                supporting = [item for item in supporting if item not in refuting]
             return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", (refuting + supporting)[:2]
         if refuting:
             high_trust_hits = [item for item in refuting if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
@@ -1693,14 +2077,7 @@ class VerdictEngine:
         aligned: set[int] = set()
         uncertain = False
         for item in evidence_pool:
-            title_measurements = _measurements(item.title)
-            contexts = {measurement.context for measurement in title_measurements}
-            default_context = next(iter(contexts)) if len(contexts) == 1 else ""
-            if not default_context:
-                title_subjects = extract_subject_anchors(item.title)
-                if len(title_subjects) == 1:
-                    default_context = title_subjects[0]
-            measurements = title_measurements + _measurements(item.snippet, default_context=default_context)
+            measurements = _item_measurements(item)
             for index, expected in enumerate(claim_measurements):
                 comparable = [measurement for measurement in measurements
                               if _same_measurement_relation(expected, measurement)]
