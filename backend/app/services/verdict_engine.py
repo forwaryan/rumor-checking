@@ -533,13 +533,13 @@ def _injury_followup_target(followup: str, expected: _Measurement) -> str:
     if re.match(r"[^，,；;]+事故", followup) and not followup.startswith(expected.context):
         # Only an explicit withdrawal can return to this incident after a
         # different report. A new undated count cannot inherit its cutoff.
-        _, _, remainder = followup.partition("，")
-        remainder = remainder.strip()
-        if not remainder.startswith(expected.context) or not _INJURY_TOTAL_WITHDRAWAL.match(
-            remainder.removeprefix(expected.context)
-        ):
-            return ""
-        followup = remainder
+        for part in re.split(r"[，,；;]", followup)[1:]:
+            part = part.strip()
+            if part.startswith(expected.context) and _INJURY_TOTAL_WITHDRAWAL.match(
+                part.removeprefix(expected.context)
+            ):
+                return part.removeprefix(expected.context)
+        return ""
     target = followup.removeprefix(expected.context).strip()
     if not target.startswith(("截至", "截止")):
         return target
@@ -566,7 +566,25 @@ def _injury_followup_clauses(followup: str, expected: _Measurement) -> list[str]
             clauses[-1] += "，" + part
         else:
             clauses.append(part)
-    return [_injury_followup_target(clause, expected) for clause in clauses]
+    # A different cutoff excludes the count and its attached qualifications.
+    # An explicitly named withdrawal is a separate statement, even without a
+    # new cutoff. Keep it available to the original report.
+    targets = []
+    outside_cutoff = False
+    for clause in clauses:
+        detail = clause.removeprefix(expected.context)
+        if outside_cutoff and (
+            detail == "均已送医" or _INJURY_FOLLOWUP.match(detail)
+            or _INJURY_TOTAL_WITHDRAWAL.match(clause)
+        ):
+            continue
+        target = _injury_followup_target(clause, expected)
+        outside_cutoff = (
+            not target and detail.startswith(("截至", "截止"))
+            and bool(_MEASUREMENT_TIME.search(detail) and _MEASUREMENT.search(detail))
+        )
+        targets.append(target)
+    return targets
 
 
 def _invalidates_injury_limit(detail: str, expected: _Measurement) -> bool:
@@ -672,7 +690,13 @@ def _aligned_injury_totals(
         separate_subtotal = bool(re.fullmatch(r"其中(?:重伤(?:者)?\d+[人名]|\d+人重伤)", followup))
         if separate_subtotal and position + 2 < len(sentences):
             followup = sentences[position + 2].strip()
-        followup = _injury_followup_target(followup, expected)
+        # A standalone report at another cutoff may still be followed by a
+        # separate withdrawal of the original count. Scan its clauses before
+        # dropping the report as a whole.
+        dated_followup = followup.removeprefix(expected.context).startswith(("截至", "截止"))
+        target = _injury_followup_target(followup, expected)
+        if target or not dated_followup:
+            followup = target
         restricted = _INJURY_FOLLOWUP.match(followup)
         counts = list(_MEASUREMENT.finditer(sentence))
         measurements = _measurements(sentence)
