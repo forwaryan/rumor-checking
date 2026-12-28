@@ -613,6 +613,12 @@ def test_injury_contradictory_correction_prevents_one_sided_confidence(injury_to
     "。白港事故受伤总人数有误,清港码头事故受伤总人数已撤回。",
     "。白港事故受伤总人数有误；清港码头事故受伤总人数已撤回。",
     "。白港事故截至2026年8月5日19时，受伤总人数有误，清港码头事故受伤总人数已撤回。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，指的是截至2026年8月5日18时的统计。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，撤回的是18时通报。",
+    "。白港事故受伤总人数有误，清港码头事故截至2026年8月5日18时，受伤总人数已撤回。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数为6人，统计包括全部轻微伤人员，清港码头事故受伤总人数已撤回。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数未达到6人，上述上限已撤回，指的是截至2026年8月5日18时的统计。",
+    "。清港码头事故截至2026年8月5日19时，受伤总人数为6人，上述总人数已撤回，撤回的是18时通报。",
 ])
 def test_injury_withdrawn_upper_limit_is_not_evidence(injury_totals, suffix):
     first, second = injury_totals.retrieval_results
@@ -732,6 +738,32 @@ def test_injury_followup_after_another_incident(injury_totals, detail, verdict, 
     upper = first["snippet"].replace("为5人", "未达到5人")
     report = dict(second, snippet=upper + "白港事故受伤总人数有误，" + detail + "。")
     assert_injury_verdict(injury_totals, [report], verdict, confidence, [report] if cites else [])
+
+
+@pytest.mark.parametrize("detail", [
+    "清港码头事故截至2026年8月5日19时，受伤总人数未达到6人，上述上限已撤回",
+    "截至2026年8月5日19时，清港码头事故受伤总人数未达到6人，因重复登记，上述上限已撤回",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，统计包括全部轻微伤人员，上述总人数已撤回",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，所有伤员均已送医，仅统计送医人员",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，其中2人重伤，统计范围不含轻微伤人员",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，指的是截至2026年8月5日19时的统计",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，撤回的是19时通报",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，18时通报不变",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，18时的受伤总人数仍未达到5人",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，指的是白港事故",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，清港码头事故受伤总人数已撤回，指的是清港码头事故截至2026年8月5日19时的通报",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，统计包括全部轻微伤人员，其中重伤2人，上述总人数已撤回",
+    "白港事故截至2026年8月5日19时，受伤总人数为6人，仅统计送医人员，上述总人数已撤回",
+    "截至2026年8月5日18时，白港事故受伤总人数为6人，仅统计送医人员，上述总人数已撤回",
+    "清港码头事故截至2026年8月5日19时，受伤总人数为6人，截至2026年8月5日18时，白港事故受伤总人数已撤回",
+    "白港事故受伤总人数有误，清港码头事故受伤总人数已撤回，指的是截至2026年8月5日19时的统计",
+])
+def test_injury_later_report_keeps_own_scope_and_withdrawal(injury_totals, detail):
+    first, second = injury_totals.retrieval_results
+    upper = first["snippet"].replace("为5人", "未达到5人")
+    report = dict(second, snippet=upper + detail + "。")
+    assert_injury_verdict(injury_totals, [report], "refuted", "high", [report])
+    assert_injury_verdict(injury_totals, [first, report], "conflicting", "medium", [first, report])
 
 
 def test_injury_new_total_with_own_cutoff_can_support(injury_totals):
