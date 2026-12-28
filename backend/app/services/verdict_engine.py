@@ -2055,6 +2055,30 @@ class VerdictEngine:
         return None
 
     @staticmethod
+    def _unverified_confirmation(remainder: str, obj: str) -> bool:
+        # Scope qualifications before a named confirmation becomes a direct assertion.
+        for clause in remainder.split("，"):
+            reference = re.sub(r"^但(?:是)?\s*", "", clause.strip())
+            reference = re.sub(r"^(这|该|此|上述|以上|相关)(?:条|则|篇)", r"\1", reference)
+            report = _REPORT_REFERENCE.match(reference)
+            if not report:
+                continue
+            qualifier = _REPORT_QUALIFIER.search(reference)
+            if not qualifier and not _REPORT_CHECK.search(reference):
+                continue
+            if qualifier:
+                detail = re.fullmatch(
+                    r"(?:中提(?:及|到)的|所涉(?:及)?的?|称(?=另))(.+)",
+                    reference[report.end():qualifier.start()],
+                )
+                if detail and obj not in detail[1] and not re.match(
+                    r"(?:这|此|该|上述|以上|相关|全部|活动|事项|事件)", detail[1]
+                ):
+                    continue
+            return True
+        return False
+
+    @staticmethod
     def _direct_event_segment(segment: str, subject: str, event: str, event_pattern: re.Pattern[str] | None) -> str:
         # Only the assertion outside the condition can supply a stance.
         condition = _CONDITION.search(segment)
@@ -2252,10 +2276,15 @@ class VerdictEngine:
                         assertion, _, remainder = segment.replace(",", "，").partition("，")
                         for pair in _EVENT_ALIASES:
                             if event[:2] in pair and re.fullmatch(
-                                rf"(?:校方|院方)(?:随后)?(?:证实|确认){re.escape(event[2:])}"
+                                rf"(?:{re.escape(subject)}|校方|院方)(?:随后)?(?:证实|确认){re.escape(event[2:])}"
                                 rf"(?:确已|已经|已)(?:{'|'.join(pair)})",
                                 assertion.strip(),
                             ):
+                                if assertion.strip().startswith(subject) and self._unverified_confirmation(
+                                    remainder, event[2:]
+                                ):
+                                    segment = ""
+                                    break
                                 segment = subject + event + ("，" + remainder if remainder else "")
                                 break
                     segment, matches = event_pattern.subn(lambda _: event, segment)
