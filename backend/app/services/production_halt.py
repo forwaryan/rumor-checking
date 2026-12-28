@@ -2,8 +2,9 @@
 
 import re
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, date, datetime
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from backend.app.models.schemas import EvidenceItem
 from backend.app.services.entity_anchor import text_contains_subject_mismatch
@@ -24,12 +25,14 @@ _SHARED_SUBJECT = re.compile(r"(?P<first>\w{1,24}?厂)(?:与|和|及|、)(?P<sec
 _SUBJECT_BOUNDARY = re.compile(r"称|表示|报道|关于|指出|回应|网传|据悉|据|与|和|及|、")
 _CLAUSES = re.compile(r"[^，,。；;！？!?\n]+[，,。；;！？!?\n]?")
 _BARE_TIME = re.compile(r"(?:截至|截止|至|在|于|公司称|报道明确称|记者称|报道称|报道|[，,\s])*")
-_OTHER_SUBJECT = re.compile(r"后者|前者|另一家|其他厂|其余工厂|车间|分厂|分支|供应商")
+_OTHER_SUBJECT = re.compile(r"后者|前者|另一家|其他厂|其余工厂|车间|分厂|分支|供应商|同行|其他生产商|另一生产商")
 _SUPPLY_REASON = re.compile(r"(?:因|由于|虽有)供应商(?:断货|断供|缺货)")
 _CUTOFF = re.compile(
     r"(?<!\d)(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})[日号]?"
     r"(?:[ T]*(\d{1,2})[时点:：](?:(\d{1,2})分?)?)?(?!\d)"
 )
+_TIME_ZONES = {"北京时间": "Asia/Shanghai", "纽约时间": "America/New_York", "伦敦时间": "Europe/London", "UTC": "UTC"}
+_ZONE = re.compile(r"北京时间|纽约时间|伦敦时间|UTC|当地时间|GMT|[东西]部时间|(?:东京|巴黎|香港|上海|洛杉矶)时间")
 _UNRESOLVED_TIME = re.compile(
     rf"{_RELATIVE_TIME}|截至|截止|\d{{1,2}}月\d{{1,2}}日|\d{{1,2}}[时点:：]|[上下]午|当天|随后|之后|小时后|钟头后|傍晚"
 )
@@ -69,15 +72,36 @@ _MENTION = re.compile(r"网传|传言|传闻|(?:的?消息|的?说法)(?:在网�
 _DENIED_RUNNING = re.compile(r"否认了?(?:仍)?有(?:任何)?(?:产线|生产线)(?:继续|正常|仍在|在)?(?:生产|运行)")
 _DENIAL_MODIFIER = r"(?:明确|正式|再次)?"
 _REPORT_REFERENCE = r"(?:该|这条|此|这一)?(?:消息|说法)"
+_OTHER_DENIAL = re.compile(rf"(?:公司|厂|企业|集团)(?:明确|正式)?否认了?{_REPORT_REFERENCE}")
+_RESTART = re.compile(
+    r"(?:已(?:经)?|现有|又|随后|随即|重新|[一二两三四五六七八九十\d]+条)"
+    r"(?:有?[一二两三四五六七八九十\d]+条)?(?:生产线|产线)?(?:已(?:经)?)?(?:部分|全部|全面|复工)?"
+    r"(?:复产|恢复(?:正常)?生产|恢复运行)[了。！!，,；;]*$"
+)
+_RESTART_PENDING = re.compile(r"未|没有|待|拟|计划|考虑|准备|希望|争取|能否|无法|不再|否认")
+_RESTART_IN_PROGRESS = re.compile(r"正在(?:逐步|分批|部分)?(?:复产|恢复生产)")
+_PRIOR_STATE = re.compile(rf"(?:此前|一度|先是|曾经)(?:否认)?(?:已经|已)?{_SCOPE}")
+_CURRENT_STATE = re.compile(r"^(?:目前|现在|现已|如今|随后|随即|继而|现有)")
 _FOLLOWUP = re.compile(
     rf"(?:厂方|公司)?(?:澄清)?(?:{_DENIAL_MODIFIER}否认了?(?:{_REPORT_REFERENCE})?|已?辟谣|这是谣言|(?:此|该|这条)?消息不实)"
 )
 _SUPPLIER_DISPUTE = re.compile(
-    rf"供应商(?:称|表示)?[“‘\"']?(?:{_DENIAL_MODIFIER}否认{_REPORT_REFERENCE}|"
+    rf"供应商(?:称|表示)?[“‘\"']?(?:{_DENIAL_MODIFIER}否认了?{_REPORT_REFERENCE}|"
     rf"{_REPORT_REFERENCE}(?:不实|(?:尚|仍)?{_UNVERIFIED})|{_UNVERIFIED}{_REPORT_REFERENCE})"
 )
 _QUOTES = re.compile(r'[“”「」『』"\'‘’]')
-_EXPLICIT_REFERENCE = re.compile(r"(?:所指为|指的是)([^，,。；;！？!?\n]+)")
+_REFERENCE_TIME = re.compile(rf"(?:截至|截止|在|于)?{_CUTOFF.pattern}(?:{_ZONE.pattern})?")
+_REFERENCE_FACTORY = r"\w{1,24}?厂"
+_REFERENCE_OBJECT = (
+    rf"(?P<target>[“‘「『\"']?"
+    rf"(?:(?:{_REFERENCE_TIME.pattern}[，,](?:{_REFERENCE_FACTORY}[，,])?)|"
+    rf"(?:{_REFERENCE_FACTORY}[，,]?(?:{_REFERENCE_TIME.pattern}[，,])?))?"
+    r"[^，,。；;！？!?\n]+[？?]?)"
+)
+_EXPLICIT_REFERENCE = re.compile(rf"(?:所指为|指的是){_REFERENCE_OBJECT}")
+_QUOTED_DENIAL = re.compile(
+    rf"(?P<speaker>厂方|公司|供应商){_DENIAL_MODIFIER}否认了?(?=[“‘「『\"']){_REFERENCE_OBJECT}"
+)
 _DIRECT_HALT = re.compile(rf"(?:{_ALL_STOPPED.pattern}|{_NONE_RUNNING})[”’」』\"']?[，,。；;！!]?$")
 _NON_STATE_ACTION = re.compile(
     r"发布(?:新(?:的)?情况通报|公告|新闻|通告|通知|报告)|召开(?:新闻)?发布会|召开会议|记者询问|公布事故原因"
@@ -85,19 +109,31 @@ _NON_STATE_ACTION = re.compile(
 _CONDITIONAL_PREFIX = re.compile(rf"(?:{_CONDITION})[^。；;！？!?\n]*[，,]$")
 
 
-def _cutoff(text: str) -> tuple[int, ...] | None:
-    # Do not bind a state to the first date in a timeline. Repeating the same
-    # instant in a title and body is fine, but date-only and midnight differ.
+def _cutoff(text: str) -> date | None:
+    # Keep calendar dates, local wall times and explicitly zoned instants distinct.
     times = set()
+    zones = set(_ZONE.findall(text))
+    if len(zones) > 1 or zones and not zones.issubset(_TIME_ZONES):
+        return None
     for match in _CUTOFF.finditer(text):
         year, month, day, hour, minute = match.groups()
-        date = (int(year), int(month), int(day))
-        cutoff = date if hour is None else (*date, int(hour), int(minute or 0))
+        calendar = (int(year), int(month), int(day))
         try:
-            datetime(*cutoff)
-        except ValueError:
+            if hour is None:
+                if zones:
+                    return None
+                times.add(date(*calendar))
+                continue
+            instant = datetime(*calendar, int(hour), int(minute or 0))
+            if zones:
+                zone = ZoneInfo(_TIME_ZONES[next(iter(zones))])
+                instant = instant.replace(tzinfo=zone)
+                if instant.utcoffset() != instant.replace(fold=1).utcoffset():
+                    return None
+                instant = instant.astimezone(UTC)
+            times.add(instant)
+        except (ValueError, OverflowError, ZoneInfoNotFoundError):
             return None
-        times.add(cutoff)
     remainder = _CUTOFF.sub("", text)
     if len(times) != 1 or _UNRESOLVED_TIME.search(remainder.replace("截至", "").replace("截止", "")):
         return None
@@ -136,6 +172,10 @@ def _stance(text: str) -> str | None:
     if _QUALIFIED_NO_LINE.search(remaining):
         return "insufficient"
     refutes = remaining != text or _PARTIAL.search(_NO_LINE_STATEMENT.sub("", remaining))
+    if _RESTART.search(remaining) and not _RESTART_PENDING.search(remaining):
+        if re.search(r"(?:停产|停止生产)后", remaining):
+            return "refuted"
+        refutes = True
     supports = denied or _NO_LINE_STATEMENT.search(remaining) or _ALL_STOPPED.search(remaining)
     if refutes and supports:
         return "insufficient"
@@ -151,20 +191,20 @@ def _subjects(text: str) -> set[str]:
     return names - {"工厂", "化工厂", "全厂", "本厂", "公司", "该公司"}
 
 
-def _reference_stance(target: str, plant: str, cutoff: tuple[int, ...] | None) -> str | None:
+def _reference_stance(target: str, plant: str, cutoff: date | None) -> str | None:
     # Consume only the named factory and its observation time. A different
     # subject or a qualifier left in the object must fail the full match.
     subject = rf"^(?:{re.escape(plant)}|该厂|本厂)"
     predicate, named_first = re.subn(subject, "", target)
+    predicate = predicate.lstrip("，,")
     if _CUTOFF.search(predicate):
-        predicate = re.sub(r"^(?:截至|截止|在|于)", "", predicate)
-        time = _CUTOFF.match(predicate)
+        time = _REFERENCE_TIME.match(predicate)
         if not time or cutoff is None or _cutoff(predicate) != cutoff:
             return None
         predicate = predicate[time.end():].lstrip("，,")
         if not named_first:
-            predicate = re.sub(subject, "", predicate)
-    predicate = re.sub(r"的?(?:消息|说法)$", "", predicate).removesuffix("了")
+            predicate = re.sub(subject, "", predicate).lstrip("，,")
+    predicate = re.sub(r"的?(?:消息|说法|报道|传闻)$", "", predicate).removesuffix("了")
     predicate = re.sub(r"^(?:已经|已)", "", predicate)
     if predicate == "全厂停工":
         return "supported"
@@ -173,13 +213,14 @@ def _reference_stance(target: str, plant: str, cutoff: tuple[int, ...] | None) -
     return None
 
 
-def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int, ...] | None] | None:
+def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | None] | None:
     # A bare cutoff can introduce the next clause. An announcement, a question
     # or a different subject cannot lend its time or predicate to that clause.
     active = inherited
     cutoff = None
     states = set()
     pending_mention = False
+    historical_state = False
     previous_direct = None
     shared = None
     leading_time = ""
@@ -195,29 +236,40 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             active = names == {plant} or bool(shared and names == set(shared.groups()) and plant in names)
         if both_factories:
             active = True
-        followup = _FOLLOWUP.fullmatch(clause.rstrip("，,。；;！!"))
+        statement = clause.rstrip("，,。；;！!")
+        followup = _FOLLOWUP.fullmatch(statement)
         dispute = _SUPPLIER_DISPUTE.search(clause)
-        if active and (followup or dispute):
-            # An explicit object belongs to the denial, not to a new observation.
-            reference = _EXPLICIT_REFERENCE.match(text, match.end()) if clause.endswith(("，", ",")) else None
+        if not active and follows_direct and _OTHER_DENIAL.search(clause):
+            return None
+        quoted = _QUOTED_DENIAL.match(text, match.start()) if states else None
+        if active and (followup or dispute or quoted):
+            # A quoted denial starts in this clause. A separate reference starts at the next one.
+            reference = quoted
+            if quoted:
+                dispute = quoted["speaker"] == "供应商"
+                followup = not dispute
+            elif clause.endswith(("，", ",")):
+                reference = _EXPLICIT_REFERENCE.match(text, match.end())
             if reference:
-                target = _QUOTES.sub("", reference[1])
-                first = next(clauses).group()
-                if first.endswith(("，", ",")) and _CUTOFF.search(target) and _BARE_TIME.fullmatch(_CUTOFF.sub("", target)):
-                    # A leading date and the next predicate form one object, even
-                    # when the date or factory differs from the original report.
-                    rest = next(clauses, None)
-                    if rest:
-                        target += rest.group().rstrip("，,。；;！？!?")
-                follows_direct = _reference_stance(target, plant, cutoff)
+                # Consume only the clauses spanned by the complete object, even
+                # when its factory or time differs from the original report.
+                target = reference["target"]
+                for _ in range(target.count("，") + target.count(",") + int(not quoted)):
+                    next(clauses)
+                follows_direct = _reference_stance(_QUOTES.sub("", target), plant, cutoff)
                 if follows_direct is None:
                     continue
-            if followup and follows_direct == "refuted" and states == {"refuted"}:
-                # Withdrawing a counter-report leaves no affirmative observation.
-                if reference or re.search(rf"否认了?{_REPORT_REFERENCE}", clause):
+            if followup and follows_direct == "refuted":
+                # A bare “消息不实” can refer to the original halt rumor. A
+                # withdrawal of the counter-report does not establish a halt.
+                if states == {"refuted"} and statement != "消息不实":
                     return None
+                continue
             if dispute and states and (reference or follows_direct):
                 return None
+            if quoted:
+                # The quoted time belongs to the denied proposition alone.
+                clause = statement = quoted["speaker"] + "否认"
         if _OTHER_SUBJECT.search(_SUPPLY_REASON.sub("", clause)):
             if states and "另一家" in clause and not cutoff:
                 return None
@@ -235,9 +287,19 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
                 return None
             continue
         state_text = _OTHER_QUESTION.sub("", clause)
-        if _QUALIFICATION.search(state_text):
+        if _QUALIFICATION.search(state_text) or _RESTART_IN_PROGRESS.search(state_text):
+            return None
+        if not names and not states and re.search(r"协会|新闻发布会", clause):
             return None
         stance = _stance(state_text)
+        if stance in ("supported", "refuted") and _PRIOR_STATE.search(clause):
+            historical_state = True
+            continue
+        if historical_state:
+            if not _CURRENT_STATE.match(clause) or stance not in ("supported", "refuted"):
+                return None
+            historical_state = False
+            clause = clause.removeprefix("随后")
         if shared or both_factories:
             # 均、都、皆 bind the current predicate only. An omitted subject
             # after a shared activity is ambiguous until a factory is named.
@@ -248,7 +310,16 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
         leading_time = ""
         if stance == "insufficient" and states and not re.search(r"停产|产线|生产线", clause):
             continue
+        # Only an explicit transition can supersede an undated observation.
+        transition = _CURRENT_STATE.match(clause) or text.endswith(("停产后，", "停产后,"), 0, match.start())
+        if stance == "refuted" and states == {"supported"} and not cutoff and transition:
+            states.clear()
+            timed = timed.removeprefix("随后")
+        if stance == "refuted" and _RESTART.search(clause) and cutoff and not _CUTOFF.search(timed):
+            return None
         if _CUTOFF.search(timed) or _UNRESOLVED_TIME.search(timed):
+            if stance is None and "接受采访" in clause:
+                continue
             if stance is None and _NON_STATE_ACTION.search(clause):
                 if states and cutoff:
                     continue
@@ -270,7 +341,8 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
             continue
         if stance:
             # Only the immediately preceding direct assertion can be retracted.
-            if _DIRECT_HALT.search(clause) or _PARTIAL.search(clause):
+            if (_DIRECT_HALT.search(clause) or _PARTIAL.search(clause)
+                    or _DENIAL.search(_QUOTES.sub("", clause)) or _RESTART.search(clause)):
                 previous_direct = stance
             states.add(stance)
             pending_mention = False
@@ -279,7 +351,7 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, tuple[int,
     return states.pop(), cutoff
 
 
-def _observation(item: EvidenceItem, plant: str) -> tuple[str, tuple[int, ...] | None] | None:
+def _observation(item: EvidenceItem, plant: str) -> tuple[str, date | None] | None:
     if text_contains_subject_mismatch(item.title, item.snippet, item.source_name, item.relevance_reason):
         return None
     title_names = _subjects(item.title)

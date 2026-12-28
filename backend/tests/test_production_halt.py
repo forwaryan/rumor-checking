@@ -77,6 +77,110 @@ def test_same_instant_can_use_different_clock_formats():
     assert evaluate(SUPPORT, item).verdict == "conflicting"
 
 
+@pytest.mark.parametrize("time, expected", [
+    ("2026年3月5日4时UTC", "conflicting"),
+    ("2026年3月5日12时纽约时间", "insufficient"),
+    ("2026年3月5日12时伦敦时间", "insufficient"),
+    ("2026年3月5日12时", "insufficient"),
+])
+def test_observations_require_comparable_instants(time, expected):
+    first = SUPPORT.model_copy(update={
+        "title": "生产简报", "snippet": "北城区化工厂截至2026年3月5日12时北京时间已全面停产。",
+    })
+    second = REFUTE.model_copy(update={
+        "title": "生产简报", "snippet": f"北城区化工厂截至{time}仍有产线正常生产。",
+    })
+    for items in [(first, second), (second, first)]:
+        result = evaluate(*items)
+        assert result.verdict == expected
+        assert [e.url for e in result.evidence] == ([first.url, second.url] if expected == "conflicting" else [])
+
+
+@pytest.mark.parametrize("target, expected", [
+    ("2026年3月5日4时UTC", "refuted"),
+    ("2026年3月5日12时纽约时间", "supported"),
+])
+def test_denial_object_uses_the_same_instant_as_the_observation(target, expected):
+    item = SUPPORT.model_copy(update={
+        "title": "生产简报",
+        "snippet": "北城区化工厂截至2026年3月5日12时北京时间已全面停产。"
+        f"厂方否认该消息，指的是截至{target}，北城区化工厂，已全面停产。",
+    })
+    assert evaluate(item).verdict == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("此前全面停产，现在已经复产", "refuted"),
+    ("全面停产后已有两条产线复产", "refuted"),
+    ("全面停产后，已有两条产线复产", "refuted"),
+    ("先是全面停产，随后恢复生产", "refuted"),
+    ("此前全面停产，现已全面复产", "refuted"),
+    ("已全面停产，正在复产", "insufficient"),
+    ("已全面停产，厂方否认已复产", "supported"),
+    ("已全面停产，正在研究复产方案", "supported"),
+    ("全面停产后，计划明天恢复生产", "supported"),
+    ("已全面停产。厂方否认‘并未全面停产’", "supported"),
+    ("并未全面停产。厂方否认‘并未全面停产’", "insufficient"),
+    ("已全面停产。厂方否认‘全面停产’的传闻", "refuted"),
+    ("一度全面停产，目前已全部复产", "refuted"),
+    ("已全面停产，随后又恢复生产", "refuted"),
+    ("已全面停产，现有三条产线已恢复生产", "refuted"),
+    ("三条生产线已经恢复运行", "refuted"),
+    ("此前否认全面停产，现已确认全面停产", "supported"),
+    ("全面停产，计划两周后恢复生产", "supported"),
+    ("全面停产，尚未恢复生产", "supported"),
+    ("全面停产，是否已经恢复生产？", "supported"),
+    ("全面停产，若订单恢复再考虑复产", "supported"),
+    ("全面停产后将恢复生产", "insufficient"),
+    ("今日已恢复生产", "insufficient"),
+    ("截至2026年3月5日12时已全面停产。随即恢复生产", "insufficient"),
+    ("截至2026年3月5日12时已全面停产，13时已恢复生产", "insufficient"),
+    ("截至2026年3月5日12时并未全面停产，消息不实", "refuted"),
+    ("截至2026年3月5日12时已有两条生产线恢复生产", "refuted"),
+    ("仍在生产，另一生产商已全面停产", "insufficient"),
+    ("尚在生产。外地同行却全面停产", "insufficient"),
+    ("并未全面停产。这条消息不实", "insufficient"),
+    ("“并未全面停产”，厂方否认", "insufficient"),
+    ("全面停产的消息不实。厂方否认了这一说法", "insufficient"),
+    ("已全面停产，其他公司否认这一说法", "insufficient"),
+    ("已全面停产，南城区化工厂否认这一说法", "insufficient"),
+    ("已全面停产，南城区化工厂否认欠薪", "supported"),
+])
+def test_state_depends_on_completed_actions_and_what_was_withdrawn(text, expected):
+    item = SUPPORT.model_copy(update={"title": "生产简报", "snippet": "北城区化工厂" + text + "。"})
+    result = evaluate(item)
+    assert result.verdict == expected
+    assert [e.url for e in result.evidence] == ([] if expected == "insufficient" else [item.url])
+
+
+def test_interview_time_does_not_date_the_next_statement():
+    item = SUPPORT.model_copy(update={
+        "title": "生产简报", "snippet": "北城区化工厂于2026年3月5日12时接受采访。已全面停产。",
+    })
+    assert evaluate(item, claim="北城区化工厂截至2026年3月5日12时已经全面停产").verdict == "insufficient"
+    assert evaluate(item, REFUTE).verdict == "insufficient"
+
+
+@pytest.mark.parametrize("text", ["工业协会表示全面停产。", "新闻发布会证实全面停产。"])
+def test_title_cannot_supply_the_subject_of_an_unattributed_announcement(text):
+    item = SUPPORT.model_copy(update={"title": "北城区化工厂生产简报", "snippet": text})
+    assert evaluate(item).verdict == "insufficient"
+
+
+@pytest.mark.parametrize("time, expected", [("12时", "conflicting"), ("13时", "insufficient")])
+def test_completed_restart_is_an_observation_at_its_own_time(time, expected):
+    item = REFUTE.model_copy(update={
+        "title": "生产简报", "snippet": f"北城区化工厂截至2026年3月5日{time}已恢复正常生产。",
+    })
+    assert evaluate(item).verdict == "refuted"
+    for items in [(SUPPORT, item), (item, SUPPORT)]:
+        result = evaluate(*items)
+        assert result.verdict == expected
+        assert [e.url for e in result.evidence] == ([SUPPORT.url, item.url] if expected == "conflicting" else [])
+        result = evaluate(*items, claim="北城区化工厂截至2026年3月5日12时已经全面停产")
+        assert result.verdict == ("conflicting" if expected == "conflicting" else "supported")
+
+
 def test_shared_publication_date_cannot_replace_a_missing_cutoff():
     untimed = REFUTE.model_copy(update={"snippet": "公司称只有一条产线停产，其余产线正常生产。"})
     assert evaluate(SUPPORT, untimed).verdict == "insufficient"
@@ -412,6 +516,10 @@ def test_followup_about_the_previous_message_prevents_reliance(tail):
     "。交货日期为下周一。供应商正式否认该说法。",
     "。厂方明确否认欠薪一事。",
     "。厂方明确否认该消息，指的是拖欠工资。",
+    "。厂方明确否认该消息，指的是截至2026年3月5日12时，北城区化工厂，已全面停产？",
+    "。供应商否认这一说法，指的是北城区化工厂截至2026年3月5日12时，已全面停产？",
+    "。厂方明确否认该消息，指的是北城区化工厂截至2026年3月5日11时，已全面停产。",
+    "。供应商否认这一说法，指的是截至2026年3月5日12时，南城区化工厂，已全面停产。",
     "。厂方明确否认该消息，指的是截至2026年3月5日11时，北城区化工厂已全面停产。",
     "。厂方明确否认该消息，指的是截至2026年3月5日12时，南城区化工厂已全面停产。",
     "。供应商否认这一说法，指的是截至2026年3月5日11时，北城区化工厂已全面停产。",
@@ -449,6 +557,10 @@ def test_other_facts_do_not_change_the_factories_observation(tail):
     ("已全面停产。供应商否认这一说法，指的是“全面停产”。", REFUTE),
     ("已全面停产。供应商否认这一说法，指的是截至2026年3月5日12时北城区化工厂已全面停产。", REFUTE),
     ("已全面停产。供应商否认这一说法，指的是截至2026年3月5日12时，北城区化工厂已全面停产。", REFUTE),
+    ("已全面停产。供应商否认这一说法，指的是北城区化工厂截至2026年3月5日12时，已全面停产。", REFUTE),
+    ("已全面停产。供应商否认这一说法，指的是截至2026年3月5日12时，北城区化工厂，已全面停产。", REFUTE),
+    ("已全面停产。供应商否认了这一说法，指的是截至2026年3月5日12时，北城区化工厂，已全面停产的报道。", REFUTE),
+    ("已全面停产。供应商明确否认‘截至2026年3月5日12时，北城区化工厂已全面停产’。", REFUTE),
     ("已全面停产。供应商否认这一说法，指的是北城区化工厂截至2026年3月5日12时已全面停产。", REFUTE),
     ("并未全面停产。供应商称该消息尚未核实，所指为北城区化工厂截至2026年3月5日12时并未全面停产。", SUPPORT),
     ("已全面停产。所有产线均已停产。供应商否认这一说法。", REFUTE),
@@ -470,6 +582,12 @@ def test_supplier_dispute_tracks_the_referenced_state(text, opposite):
     "明确否认该消息，指的是‘已经全面停产’",
     "明确否认该消息，指的是截至2026年3月5日12时北城区化工厂已全面停产",
     "明确否认该消息，指的是截至2026年3月5日12时，北城区化工厂已全面停产",
+    "明确否认该消息，指的是北城区化工厂截至2026年3月5日12时，已全面停产",
+    "明确否认该消息，指的是截至2026年3月5日12时，北城区化工厂，已全面停产",
+    "明确否认该消息，指的是北城区化工厂，截至2026年3月5日12时，已全面停产的报道",
+    "明确否认‘截至2026年3月5日12时，北城区化工厂已全面停产’",
+    "明确否认该消息，指的是截至2026年3月5日12时，北城区化工厂，已全面停产的传闻",
+    "正式否认该消息，指的是北城区化工厂截至2026年3月5日12时，已全面停产的说法",
     "明确否认该消息，指的是该厂已全面停产",
     "明确否认该消息，指的是北城区化工厂“已全面停产”",
     "明确否认该消息，指的是北城区化工厂已经全面停产了",
@@ -505,11 +623,13 @@ def test_factory_denial_matches_the_proposition_even_after_another_fact(target, 
         assert [e.url for e in result.evidence] == [support.url, refute.url]
 
 
-@pytest.mark.parametrize("target", ["", "，指的是北城区化工厂截至2026年3月5日12时并未全面停产"])
-def test_factory_withdrawal_of_refutation_leaves_only_independent_support(target):
+@pytest.mark.parametrize("denial", [
+    "明确否认", "明确否认该消息", "明确否认该消息，指的是北城区化工厂截至2026年3月5日12时并未全面停产",
+])
+def test_factory_withdrawal_of_refutation_leaves_only_independent_support(denial):
     item = REFUTE.model_copy(update={
         "title": "生产简报",
-        "snippet": f"北城区化工厂截至2026年3月5日12时并未全面停产。厂方明确否认该消息{target}。",
+        "snippet": f"北城区化工厂截至2026年3月5日12时并未全面停产。厂方{denial}。",
     })
     result = evaluate(item)
     assert (result.verdict, result.confidence, result.evidence) == ("insufficient", "low", [])
