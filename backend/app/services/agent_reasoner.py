@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Set
+from collections.abc import Sequence, Set
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1940,7 +1940,7 @@ class LlmAgentReasoner:
         grounded_quotes: set[GroundedQuote] | None = None,
         summary_records: SummaryRecords | None = None,
     ) -> list[ClaimResult]:
-        """Re-judge claims that the critic downgraded against the first eight hits.
+        """Re-judge claims that the critic downgraded against up to eight hits.
 
         Each downgraded claim gets one chance to find grounding among those hits.
         Returns input unchanged when nothing was downgraded or the LLM call fails."""
@@ -1953,19 +1953,26 @@ class LlmAgentReasoner:
         if not downgraded:
             return claim_results
 
-        # Keep the first eight candidates in their existing order. Repeated IDs
-        # resolve to the first record sent to the prompt builder.
-        candidates: dict[str, SearchResult] = {}
-        for result in retrieval_bundle.canonical_results[:8]:
-            candidates.setdefault(result.result_id, result)
+        from backend.app.services.evidence_ranker import matches_refinement_claim, select_refinement_hits
+
+        claims = [cr.claim for _, cr in downgraded]
+        original = retrieval_bundle.canonical_results[:8]
+        selected_for: dict[str, str] = {}
+        hits = select_refinement_hits(
+            retrieval_bundle, claims, fetched_bodies or {}, limit=8, selected_for=selected_for,
+        )
 
         model = self._fast_model() if len(downgraded) == 1 else self._reasoning_model()
         output_reserve = (
             self.settings.llm_reasoning_max_tokens if self.settings.is_reasoning_model(model)
             else self.settings.llm_max_tokens
         )
-        try:
-            user_prompt = build_evidence_prompt(
+
+        def pack(rows: Sequence[SearchResult]) -> tuple[dict[str, SearchResult], EvidencePrompt]:
+            candidates: dict[str, SearchResult] = {}
+            for result in rows:
+                candidates.setdefault(result.result_id, result)
+            prompt = build_evidence_prompt(
                 context={"flagged_claims": [{"index": i, "claim": cr.claim} for i, cr in downgraded]},
                 hits=[self._serialize_result(result) for result in candidates.values()],
                 fetched_bodies=fetched_bodies or {},
@@ -1977,6 +1984,29 @@ class LlmAgentReasoner:
                 layered=self.settings.agent_layered_context_enabled,
                 instructions="Re-judge only the flagged_claims using the evidence supplied below.",
             )
+            return candidates, prompt
+
+        try:
+            candidates, user_prompt = pack(hits)
+            if tuple(hits) != original:
+                # A longer replacement can crowd out an existing excerpt even
+                # when it only replaces an empty index entry. Check the packed
+                # text before sending the single refinement request.
+                original_candidates, baseline = pack(original)
+                preserves_original = all(
+                    user_prompt.retained_excerpts.get(key) == text
+                    for key, text in baseline.retained_excerpts.items()
+                )
+                # The matching sentence may have been cut from the full body.
+                # Validate each addition against its own claim and displayed excerpts.
+                visible_matches = all(
+                    key in user_prompt.citable_result_ids
+                    and matches_refinement_claim(claim, user_prompt.retained_excerpts[key])
+                    for key, claim in selected_for.items()
+                )
+                if not preserves_original or not visible_matches:
+                    candidates, user_prompt = original_candidates, baseline
+                    selected_for.clear()
         except ContextBudgetExceeded:
             observe(EvidenceTrace.blocked_pack)
             emit_log(
@@ -2018,8 +2048,13 @@ class LlmAgentReasoner:
             confidence = self._normalize_confidence(item.get("confidence"))
             evidence_ids = self._normalize_string_list(item.get("evidence_result_ids"))
             evidence_entries = item.get("evidence") if isinstance(item.get("evidence"), list) else None
+            claim = claim_results[idx].claim
+            claim_map = {
+                key: hit for key, hit in result_map.items()
+                if key not in selected_for or matches_refinement_claim(claim, user_prompt.retained_excerpts[key])
+            }
             selected_evidence = self._evidence_from_entries(
-                result_map=result_map, evidence_entries=evidence_entries,
+                result_map=claim_map, evidence_entries=evidence_entries,
                 evidence_ids=evidence_ids, verdict=verdict, prompt=user_prompt,
             )
             if verdict != "insufficient" and not selected_evidence:

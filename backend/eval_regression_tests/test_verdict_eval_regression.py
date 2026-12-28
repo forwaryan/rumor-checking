@@ -10,18 +10,13 @@ DECISIVE_VERDICTS = {"supported", "refuted", "conflicting"}
 VERDICT_CASES = load_eval_fixture("verdict_cases.json")
 
 
-def _event_fixture(case_id: str) -> NormalizedEvent:
+def _event_fixture(claim: str) -> NormalizedEvent:
+    # Subject extraction falls back to the event text when the claim has no explicit subject.
     return NormalizedEvent(
-        title=f"Verdict regression {case_id}",
-        summary="Independent verdict regression fixture.",
-        keywords=["eval", "verdict"],
-        source_name="fixed regression fixture",
-        source_url="https://example.org/eval-regression/verdict",
-        published_at="2026-03-14T00:00:00+08:00",
+        title=claim,
+        summary=claim,
+        raw_input=claim,
         input_type="text_news",
-        mode_hint="partial",
-        fallback_used=False,
-        raw_input="independent verdict regression fixture",
     )
 
 
@@ -32,7 +27,7 @@ def _evaluate_case(case: dict) -> CaseEvaluation:
             input_type="text_news",
             mock_evidence=case["evidence"],
         ),
-        event=_event_fixture(case["case_id"]),
+        event=_event_fixture(case["claim"]),
         claims=[ClaimItem(claim=case["claim"], claim_type=case["claim_type"])],
     )
     actual = results[0]
