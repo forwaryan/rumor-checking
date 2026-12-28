@@ -22,7 +22,7 @@ _CLAIM = re.compile(
 )
 _ENTITY = re.compile(r"\w{1,24}?(?:厂|公司|集团|企业|车间|分支)")
 _SHARED_SUBJECT = re.compile(r"(?P<first>\w{1,24}?厂)(?:与|和|及|、)(?P<second>\w{1,24}?厂)(?:均|都|皆)")
-_SUBJECT_BOUNDARY = re.compile(r"称|表示|报道|关于|指出|回应|网传|据悉|据|与|和|及|、|随后|是否(?=全厂停产)")
+_SUBJECT_BOUNDARY = re.compile(r"称|表示|报道|关于|指出|回应|网传|据悉|据|与|和|及|、|随后|(?:确认|证实)(?=全厂)|是否(?=全厂停产)")
 _CLAUSES = re.compile(r"[^，,。；;！？!?\n]+[，,。；;！？!?\n]?")
 _BARE_TIME = re.compile(r"(?:截至|截止|至|在|于|公司称|报道明确称|记者称|报道称|报道|[，,\s])*")
 _OTHER_SUBJECT = re.compile(r"后者|前者|另一家|其他厂|其余工厂|车间|分厂|分支|供应商|同行|其他生产商|另一生产商")
@@ -50,7 +50,8 @@ _COUNTED_LINES = re.compile(rf"({_LINE_NUMBER})条(?:生产线|产线)")
 _LINE_RESTRICTION = rf"(?:停产范围仅限{_LINE_COUNT}|(?:仅有|只有|仅|只){_LINE_COUNT}(?:暂停|停产|停止生产))"
 _LINE_LIMIT = re.compile(rf"(?:^|表示|称|确认|澄清|其实|实际(?:上)?){_LINE_RESTRICTION}了?$")
 _LINE_WITHDRAWAL = re.compile(
-    rf"否认了?{_LINE_RESTRICTION}|{_LINE_RESTRICTION}的?(?:消息|说法|报道)(?:不实|并?不属实|被否认|有误|尚不确定)"
+    rf"否认了?{_LINE_RESTRICTION}(?:(?:和|或|及|、){_LINE_RESTRICTION})*(?:的?(?:消息|说法|报道))?|"
+    rf"{_LINE_RESTRICTION}的?(?:消息|说法|报道)也?(?:不实|并?不属实|被否认|有误|尚不确定)"
 )
 _SCOPE_UNCERTAIN = re.compile(
     r"(?:^|停产|表示|称|具体)范围(?:[尚仍]不明确|[尚仍]不确定|[尚仍]未明确|仍待明确|有待核实|不明)|"
@@ -213,7 +214,11 @@ def _line_count(text: str) -> int | None:
     match = _COUNTED_LINES.search(text)
     if not match:
         return None
-    number = match[1].replace("两", "二")
+    return _line_number(match[1])
+
+
+def _line_number(number: str) -> int:
+    number = number.replace("两", "二")
     if number.isdecimal():
         return int(number)
     if "十" not in number:
@@ -337,11 +342,19 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
             return None
         if (states == {"supported"} or line_count is not None) and _SCOPE_UNCERTAIN.search(state_text):
             return None
-        withdrawal = _LINE_WITHDRAWAL.search(_QUOTES.sub("", statement))
-        if withdrawal:
-            if line_count is None or _line_count(withdrawal.group()) == line_count:
+        # Check each denied object, including coordinated limits under one denial.
+        # A different count leaves the correction in force and the next assertion readable.
+        unquoted = _QUOTES.sub("", clause)
+        for withdrawal in _LINE_WITHDRAWAL.finditer(unquoted):
+            if line_count is None or any(
+                _line_number(count[1]) == line_count for count in _COUNTED_LINES.finditer(withdrawal.group())
+            ):
                 return None
-            continue
+        remaining = _LINE_WITHDRAWAL.sub("", unquoted)
+        if remaining != unquoted:
+            clause = remaining
+            statement = clause.rstrip("，,。；;！!")
+            state_text = _OTHER_QUESTION.sub("", clause)
         if not names and not states and re.search(r"协会|新闻发布会", clause):
             return None
         stance = _stance(state_text)
