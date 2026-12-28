@@ -2007,6 +2007,10 @@ class VerdictEngine:
                     scope = [clause]
                     for adjacent in clauses[index + 1:]:
                         other = adjacent.strip().removeprefix(subject)
+                        # In 该消息未获清江大学证实, the institution verifies the report.
+                        # Ignore that role only for the actor boundary, keeping the full clause below.
+                        if _REPORT_REFERENCE.match(other) and _REPORT_CHECK.search(other):
+                            other = re.sub(rf"(?<=获){re.escape(subject)}(?=(?:证实|核实|确认)$)", "", other)
                         if ENTITY_PATTERN.search(other):
                             break
                         has_action = any(verb in other for pair in _EVENT_ALIASES for verb in pair)
