@@ -294,18 +294,24 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
 
 
 @pytest.mark.parametrize('confirmation', [
-    '清江大学随后证实讲座已举行。',
-    '清江大学随后证实讲座已经举行。',
-    '校方随后证实讲座已举行。',
-    '院方随后确认讲座已经举行。',
+    '清江大学随后证实讲座已举行',
+    '清江大学随后证实讲座已经举行',
+    '校方随后证实讲座已举行',
+    '院方随后确认讲座已经举行',
 ])
-@pytest.mark.parametrize('with_denial', [False, True])
-def test_adjacent_confirmation_after_unverified_report(confirmation, with_denial):
+@pytest.mark.parametrize(('suffix', 'confirmed'), [
+    ('。', True),
+    ('，但该消息未获证实。', False),
+    ('，但该消息尚未核实。', False),
+    ('，但该消息是假的。', False),
+    ('，但另一场演出的消息未获证实。', True),
+    ('，但校方尚未确认下周的演出安排。', True),
+])
+@pytest.mark.parametrize('source_order', [(0,), (0, 1), (1, 0)])
+def test_adjacent_confirmation_after_unverified_report(confirmation, suffix, confirmed, source_order):
     claim = '清江大学举办讲座'
     report = claim + '后向学生发放了讲义。上述消息尚未得到证实。'
-    snippets = [report + confirmation]
-    if with_denial:
-        snippets.append('清江大学并未举办讲座。')
+    snippets = [report + confirmation + suffix, '清江大学并未举办讲座。']
     items = [
         EvidenceItem(
             title='公开信息', snippet=snippet, source_name='公开报道', source_tier='A',
@@ -314,13 +320,17 @@ def test_adjacent_confirmation_after_unverified_report(confirmation, with_denial
         for index, snippet in enumerate(snippets)
     ]
     results, _, _ = VerdictEngine().evaluate(
-        request=AnalyzeRequest(raw_input=claim, mock_evidence=items),
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[items[i] for i in source_order]),
         event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
         claims=[ClaimItem(claim=claim, claim_type='fact')],
     )
-    assert results[0].verdict == ('conflicting' if with_denial else 'supported')
-    assert results[0].confidence == 'medium'
-    assert [e.url for e in results[0].evidence] == [item.url for item in reversed(items)]
+    if len(source_order) == 1:
+        verdict, indices = ('supported', [0]) if confirmed else ('insufficient', [])
+    else:
+        verdict, indices = ('conflicting', [1, 0]) if confirmed else ('refuted', [1])
+    assert results[0].verdict == verdict
+    assert results[0].confidence == ('medium' if indices else 'low')
+    assert [e.url for e in results[0].evidence] == [items[i].url for i in indices]
 
 
 @pytest.mark.parametrize(('first', 'second', 'expected', 'indices'), [

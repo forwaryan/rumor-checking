@@ -1997,8 +1997,13 @@ class VerdictEngine:
             clause = clause.strip()
             if not clause:
                 continue
+            # A contrastive conjunction can introduce a qualification of the
+            # same report. An explicit object before the reference changes its scope.
+            reference = clause.removeprefix("但").lstrip()
             if _REPORT_QUALIFIER.match(clause) or (
-                _REPORT_REFERENCE.match(clause) and _REPORT_CHECK.search(clause)
+                _REPORT_REFERENCE.match(reference) and (
+                    _REPORT_CHECK.search(reference) or _REPORT_QUALIFIER.search(reference)
+                )
             ):
                 return ""
             if event in clause or _REPORT_REFERENCE.match(clause):
