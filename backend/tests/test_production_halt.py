@@ -365,12 +365,59 @@ def test_unconfirmed_halt_does_not_count_toward_either_side(opening, qualificati
 @pytest.mark.parametrize("opening", ["", "已复产，目前"])
 @pytest.mark.parametrize("correction", [
     "厂方表示停产范围仅限一条生产线", "其实只有一条生产线暂停", "厂方表示仅一条产线停产",
+    "厂方表示停产范围仅限两条生产线", "厂方表示停产范围仅限一条生产线了",
 ])
 def test_explicit_line_limit_corrects_full_halt_in_both_orders(opening, correction):
     item = REFUTE.model_copy(update={
         "title": "生产简报", "snippet": f"北城区化工厂{opening}截至2026年3月5日12时已全面停产。{correction}。",
     })
     assert evaluate(item).verdict == "refuted"
+    for items in [(item, SUPPORT), (SUPPORT, item)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("conflicting", "medium")
+        assert [e.url for e in result.evidence] == [SUPPORT.url, item.url]
+
+
+@pytest.mark.parametrize("correction", [
+    "停产范围仅限一条生产线", "仅一条产线停产", "其实只有一条生产线暂停",
+])
+@pytest.mark.parametrize("followup", [
+    "厂方明确否认该消息", "厂方明确否认该消息，指的是停产范围仅限一条产线",
+    "厂方明确否认该消息，指的是仅一条生产线停产", "厂方否认‘该厂停产范围仅限一条生产线’",
+    "厂方表示停产范围尚不明确", "厂方表示范围仍待明确", "厂方表示是否全面停产仍在调查",
+    "厂方表示停产消息尚未核实", "厂方表示停产范围仍未明确", "厂方表示正在调查停产范围",
+    "厂方明确否认仅一条生产线停产", "厂方表示停产范围仅限一条生产线的消息不实",
+    "厂方否认该消息，指的是本厂，截至2026年3月5日12时，停产范围仅限一条生产线",
+    "厂方否认该消息，指的是其实只有一条生产线暂停", "厂方表示上述说法尚不确定",
+])
+def test_uncertain_or_withdrawn_line_limit_is_excluded_in_both_orders(correction, followup):
+    item = REFUTE.model_copy(update={
+        "title": "生产简报", "source_name": "城市日报", "url": "https://city.example.com/industry",
+        "snippet": f"北城区化工厂截至2026年3月5日12时已全面停产。厂方表示{correction}。{followup}。",
+    })
+    assert evaluate(item).evidence == []
+    for independent, verdict in [(SUPPORT, "supported"), (REFUTE, "refuted")]:
+        for items in [(item, independent), (independent, item)]:
+            result = evaluate(*items)
+            assert (result.verdict, result.confidence) == (verdict, "medium")
+            assert [e.url for e in result.evidence] == [independent.url]
+
+
+@pytest.mark.parametrize("followup", [
+    "厂方表示停产原因仍在调查", "厂方否认该消息，指的是欠款金额",
+    "厂方否认该消息，指的是南城区化工厂停产范围仅限一条产线",
+    "厂方否认该消息，指的是截至2026年3月5日11时停产范围仅限一条生产线",
+])
+def test_unrelated_followup_preserves_line_limit_as_independent_refutation(followup):
+    item = REFUTE.model_copy(update={
+        "title": "生产简报", "source_name": "城市日报", "url": "https://city.example.com/industry",
+        "snippet": f"北城区化工厂截至2026年3月5日12时已全面停产。厂方表示停产范围仅限一条生产线。{followup}。",
+    })
+    assert evaluate(item).verdict == "refuted"
+    for items in [(item, REFUTE), (REFUTE, item)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("refuted", "high")
+        assert [e.url for e in result.evidence] == [e.url for e in items]
     for items in [(item, SUPPORT), (SUPPORT, item)]:
         result = evaluate(*items)
         assert (result.verdict, result.confidence) == ("conflicting", "medium")

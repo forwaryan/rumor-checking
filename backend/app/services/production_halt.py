@@ -43,14 +43,17 @@ _QUALIFICATION = re.compile(
 )
 _OTHER_TOPIC = r"原因|出处|传闻来源|(?:工伤|受伤|伤亡)人数|人员伤亡|(?:损失|欠款)金额"
 _OTHER_QUESTION = re.compile(rf"(?:{_OTHER_TOPIC})(?:尚|仍)?{_UNVERIFIED}|{_UNVERIFIED}(?:{_OTHER_TOPIC})")
-_LINE_RESTRICTION = (
-    r"(?:停产范围仅限(?:一|1)条(?:生产线|产线)|"
-    r"(?:仅有|只有|仅|只)(?:一|1)条(?:生产线|产线)(?:暂停|停产|停止生产))"
+_LINE_COUNT = r"(?:[一二两三四五六七八九十]|[1-9]\d*)条(?:生产线|产线)"
+_LINE_RESTRICTION = rf"(?:停产范围仅限{_LINE_COUNT}|(?:仅有|只有|仅|只){_LINE_COUNT}(?:暂停|停产|停止生产))"
+_LINE_LIMIT = re.compile(rf"(?:^|表示|称|确认|澄清|其实|实际(?:上)?){_LINE_RESTRICTION}了?$")
+_LINE_WITHDRAWAL = re.compile(
+    rf"否认了?{_LINE_RESTRICTION}|{_LINE_RESTRICTION}的?(?:消息|说法|报道)(?:不实|有误|尚不确定)"
 )
 _SCOPE_UNCERTAIN = re.compile(
-    r"(?:^|停产|表示|称|具体)范围(?:尚不明确|尚未明确|仍待明确|不明)|"
-    r"(?:是否(?:全厂|全面|完全|全部)?停产|停产范围|^(?:厂方(?:表示|称)?)?)(?:尚待|仍待|尚在|还在|正在|仍在)调查|"
-    r"(?:拒绝|尚不能|仍不能)确认|(?:^|全面停产|表示|称)尚不确定|^(?:只是传闻|说法不实)|"
+    r"(?:^|停产|表示|称|具体)范围(?:尚不明确|尚未明确|仍未明确|仍待明确|不明)|"
+    r"(?:是否(?:全厂|全面|完全|全部)?停产|停产范围|几条产线|^(?:厂方(?:表示|称)?)?)(?:尚待|仍待|尚在|还在|正在|仍在)调查|"
+    r"(?:正在|仍在)调查停产范围|(?:拒绝|尚不能|仍不能)确认|(?:^|全面停产|表示|称|上述说法)尚不确定|"
+    r"(?:^|表示|称)(?:只是传闻|说法不实|上述消息不实|相关报道有误)|"
     rf"(?:可能|预计|据称){_LINE_RESTRICTION}"
 )
 _UNCERTAIN = re.compile(
@@ -73,7 +76,6 @@ _DENIAL = re.compile(
     rf"{_NO_LINE}(?:停产|停止生产)|"
     r"(?:没有|并非|不是|并未)(?:全部|所有)(?:生产线|产线)(?:均|都|已)*(?:停产|停止生产)"
 )
-_LINE_LIMIT = re.compile(rf"(?:^|表示|称|确认|澄清|其实|实际(?:上)?){_LINE_RESTRICTION}$")
 _PARTIAL = re.compile(
     r"(?:仅有|仅|只|只有|部分)(?:一条|\d+条)?(?:生产线|产线)(?:已|暂)?(?:停产|停止生产)|"
     r"(?:其余|其他|剩余|还有|仍有|有|部分|一条|\d+条)(?:产线|生产线|[一二三四五六七八九十\d]+条)"
@@ -218,7 +220,7 @@ def _reference_stance(target: str, plant: str, cutoff: date | None) -> str | Non
         if not named_first:
             predicate = re.sub(subject, "", predicate).lstrip("，,")
     predicate = re.sub(r"的?(?:消息|说法|报道|传闻)$", "", predicate).removesuffix("了")
-    if _RESTART_OBJECT.fullmatch(predicate):
+    if _RESTART_OBJECT.fullmatch(predicate) or _LINE_LIMIT.fullmatch(predicate):
         return "refuted"
     predicate = re.sub(r"^(?:已经|已)", "", predicate)
     if predicate == "全厂停工":
@@ -236,6 +238,7 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
     states = set()
     pending_mention = False
     historical_state = False
+    line_limited = False
     previous_direct = None
     previous_restart = False
     shared = None
@@ -247,7 +250,9 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
         follows_restart = previous_restart
         previous_direct = None
         previous_restart = False
-        names = _subjects(clause)
+        # A factory named inside a quotation is the denial object, not the speaker.
+        quoted = _QUOTED_DENIAL.match(text, match.start()) if states and active else None
+        names = set() if quoted else _subjects(clause)
         both_factories = shared and plant in shared.groups() and clause.startswith("两厂均")
         shared = _SHARED_SUBJECT.search(clause)
         if names:
@@ -258,7 +263,6 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
         followup = _FOLLOWUP.fullmatch(statement)
         dispute = _SUPPLIER_DISPUTE.search(clause)
         other_denial = not active and states and _OTHER_DENIAL.search(statement)
-        quoted = _QUOTED_DENIAL.match(text, match.start()) if states and active else None
         if other_denial or (active and (followup or dispute or quoted)):
             # A quoted denial starts in this clause. A separate reference starts at the next one.
             reference = quoted
@@ -312,13 +316,16 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
         state_text = _OTHER_QUESTION.sub("", clause)
         if _QUALIFICATION.search(state_text) or _RESTART_IN_PROGRESS.search(state_text):
             return None
-        if states == {"supported"} and _SCOPE_UNCERTAIN.search(state_text):
+        if (states == {"supported"} or line_limited) and _SCOPE_UNCERTAIN.search(state_text):
+            return None
+        if _LINE_WITHDRAWAL.search(_QUOTES.sub("", statement)):
             return None
         if not names and not states and re.search(r"协会|新闻发布会", clause):
             return None
         stance = _stance(state_text)
         # A confirmed limit on the stoppage corrects the earlier full-halt report.
-        if stance != "insufficient" and _LINE_LIMIT.search(statement):
+        line_limit = stance != "insufficient" and _LINE_LIMIT.search(statement)
+        if line_limit:
             states.discard("supported")
             stance = "refuted"
         if stance != "insufficient" and _PRIOR_STATE.search(clause):
@@ -376,7 +383,8 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
         if stance:
             # Only the immediately preceding direct assertion can be retracted.
             previous_restart = stance == "refuted" and bool(_RESTART.search(clause))
-            if (_DIRECT_HALT.search(clause) or _PARTIAL.search(clause)
+            line_limited = bool(line_limit) or (line_limited and stance == "refuted")
+            if (_DIRECT_HALT.search(clause) or _PARTIAL.search(clause) or line_limit
                     or _DENIAL.search(_QUOTES.sub("", clause)) or previous_restart):
                 previous_direct = stance
             states.add(stance)
