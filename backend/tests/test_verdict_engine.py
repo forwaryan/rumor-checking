@@ -433,11 +433,19 @@ def test_postposed_denial_preserves_independent_evidence(event, denial, positive
     '向学生收取报名费',
     '向学生收取',
     '向学生宣布举办讲座后收取报名费',
+    '向学生宣布举办讲座后收取费用',
+    '向学生宣布举办讲座后收取',
 ])
 @pytest.mark.parametrize(('sources', 'expected', 'indices'), [
     (['{confirmed}。'], 'supported', [0]),
     (['{confirmed}，校方否认举办讲座。'], 'refuted', [0]),
     (['{confirmed}并否认举办讲座。'], 'refuted', [0]),
+    (['{confirmed}并否认讲座已举行及收费。'], 'refuted', [0]),
+    (['{confirmed}并否认讲座已举行及收费。', '石桥大学并未举办讲座。'], 'refuted', [0, 1]),
+    (['石桥大学并未举办讲座。', '{confirmed}并否认讲座已举行及收费。'], 'refuted', [0, 1]),
+    (['{confirmed}并否认举行过讲座或收费。'], 'refuted', [0]),
+    (['{confirmed}并否认讲座已经举行或收取费用。'], 'refuted', [0]),
+    (['{confirmed}并否认讲座已举行并收费。'], 'refuted', [0]),
     (['{unconfirmed}。'], 'insufficient', []),
     (['石桥大学校方否认曾{predicate}。'], 'insufficient', []),
     (['{confirmed}。', '石桥大学并未举办讲座。'], 'conflicting', [1, 0]),
@@ -463,7 +471,10 @@ def test_collection_denial_preserves_event_evidence(predicate, sources, expected
     )
     assert results[0].verdict == expected
     assert [e.url for e in results[0].evidence] == [items[i].url for i in indices]
-    assert results[0].confidence == ('low' if expected == 'insufficient' else 'medium')
+    confidence = 'low' if expected == 'insufficient' else 'medium'
+    if expected == 'refuted' and len(indices) == 2:
+        confidence = 'high'
+    assert results[0].confidence == confidence
 
 
 def test_supporting_report_with_sleep_duration_is_not_misclassified_as_refutation():

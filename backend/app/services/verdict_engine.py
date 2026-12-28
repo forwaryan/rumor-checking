@@ -2005,9 +2005,19 @@ class VerdictEngine:
             # In 向学生宣布举办讲座后收取报名费 the event is embedded in
             # the timing of collection. Keep other explicit event denials.
             if separate and clause.count(event) == 1 and re.fullmatch(
-                rf"向[^，,]+?宣布{re.escape(event)}后收取(?:[^，,]*费(?:用)?)?", separate[1]
+                rf"向[^，,]+?宣布{re.escape(event)}后收取(?:(?:报名|材料|学|培训|讲座|额外)?费(?:用)?)?", separate[1]
             ):
                 continue
+            # An ordinary collection predicate can also precede a second
+            # denial with a fronted object, e.g. 并否认讲座已举行及收费.
+            if separate and "收取" in separate[1] and event[:2] in ("举办", "举行"):
+                obj = re.escape(event[2:].lstrip("了过"))
+                if obj and re.search(
+                    rf"(?:并|且|也)否认(?:曾)?(?:{obj}(?:已|已经|确已|实际)?(?:举行|举办)|(?:举行|举办)[了过]?{obj})",
+                    separate[1].partition("收取")[2],
+                ):
+                    retained.append(clause)
+                    continue
             if event in clause or _REPORT_REFERENCE.match(clause):
                 retained.append(clause)
                 continue
