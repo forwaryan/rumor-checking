@@ -520,6 +520,25 @@ def _injury_population(tail: str) -> str | None:
     return population
 
 
+def _injury_reference_matches_time(reference: str, expected: _Measurement) -> bool | None:
+    # Each clock belongs to the most recent explicit date. A new date starts
+    # another report, even when its hour matches the original report's hour.
+    date = ()
+    matched = None
+    for match in _MEASUREMENT_TIME.finditer(reference):
+        if re.match(r"(?:至|到|[-—~～])", reference[match.end():]):
+            return False
+        value = tuple(map(int, re.findall(r"\d+", match.group())))
+        if "时" not in match.group():
+            date = (value,)
+            matched = False
+            continue
+        if date + (value,) == expected.time or (not date and (value,) == expected.time[-1:]):
+            return True
+        matched = False
+    return matched
+
+
 def _injury_withdrawal_reference(clause: str, reference: str, expected: _Measurement) -> bool | None:
     """Return whether a withdrawal explicitly targets this report, if specified."""
     if not (_INJURY_TOTAL_WITHDRAWAL.match(clause) or _INJURY_LIMIT_WITHDRAWAL.match(clause)):
@@ -527,9 +546,9 @@ def _injury_withdrawal_reference(clause: str, reference: str, expected: _Measure
     if re.match(r"(?:仅指|指的是|撤回的是|具体为|截至|截止)", reference):
         if "事故" in reference and expected.context not in reference:
             return False
-        times = tuple(tuple(map(int, re.findall(r"\d+", value))) for value in _MEASUREMENT_TIME.findall(reference))
-        if times:
-            return times == expected.time or times == expected.time[-1:]
+        matches = _injury_reference_matches_time(reference, expected)
+        if matches is not None:
+            return matches
     # An explicit reaffirmation of the original report excludes it from the
     # withdrawal, even if the earlier clause named the same incident.
     clock = _MEASUREMENT_TIME.match(reference)
@@ -574,6 +593,21 @@ def _injury_followup_target(followup: str, expected: _Measurement) -> str:
     return rest.removeprefix(expected.context).strip()
 
 
+def _injury_timed_withdrawal(detail: str, expected: _Measurement) -> str | None:
+    # A second withdrawal can name its own report directly, e.g. 17时的上限已撤回.
+    prefix = re.match(rf"(?:{_MEASUREMENT_TIME.pattern}){{1,2}}的?", detail)
+    if not prefix:
+        return None
+    statement = detail[prefix.end():]
+    if re.fullmatch(r"(?:通报|统计)也?已撤回", statement):
+        statement = "受伤总人数已撤回"
+    elif statement.startswith("上限"):
+        statement = "该" + statement
+    if not (_INJURY_TOTAL_WITHDRAWAL.match(statement) or _INJURY_LIMIT_WITHDRAWAL.match(statement)):
+        return None
+    return statement if _injury_reference_matches_time(prefix.group(), expected) else ""
+
+
 def _injury_followup_clauses(followup: str, expected: _Measurement) -> list[str]:
     # Keep a standalone cutoff with the statement it qualifies, including
     # when the incident comes first. Never reinterpret it as undated.
@@ -597,12 +631,21 @@ def _injury_followup_clauses(followup: str, expected: _Measurement) -> list[str]
         foreign = bool(re.match(r"[^，,；;]+事故", detail)) and not dated
         named_withdrawal = clause != detail and _INJURY_TOTAL_WITHDRAWAL.match(detail)
         target = _injury_followup_target(clause, expected)
+        timed = _injury_timed_withdrawal(detail, expected)
+        if timed is not None:
+            target = timed
         reference = clauses[index + 1] if index + 1 < len(clauses) else ""
         applies = _injury_withdrawal_reference(target, reference, expected)
+        if timed is not None and applies is None:
+            applies = bool(timed)
         if dated or foreign:
             outside_report = not target
         if applies is False or (outside_report and not (dated or foreign or named_withdrawal or applies)):
             continue
+        # An explicit reference resolves a pronoun to this total even after
+        # another report. Keep an upper-limit withdrawal specific to the limit.
+        if applies and _INJURY_TOTAL_WITHDRAWAL.match(target):
+            target = "受伤总人数已撤回"
         targets.append(target)
     return targets
 
@@ -710,16 +753,31 @@ def _aligned_injury_totals(
         separate_subtotal = bool(re.fullmatch(r"其中(?:重伤(?:者)?\d+[人名]|\d+人重伤)", followup))
         if separate_subtotal and position + 2 < len(sentences):
             followup = sentences[position + 2].strip()
+        # A short explanation may intervene before the explicit reference,
+        # including when the reference starts a separate sentence.
+        next_position = position + 2 + int(separate_subtotal)
+        if "撤回" in followup and next_position < len(sentences):
+            reference = sentences[next_position].strip()
+            if reference.startswith("撤回的是") or re.fullmatch(r"\d{1,2}时通报(?:不变|仍然?有效|未撤回)", reference):
+                followup += "，" + reference
+        followup = re.sub(r"(?<=撤回)[，,；;]因[^，,；;]+[，,；;](?=撤回的是|\d{1,2}时通报)", "，", followup)
         # Keep a rejected report intact for the clause scan. Its later
         # statements can explicitly return to this incident or cutoff.
         target = _injury_followup_target(followup, expected)
         starts_report = re.match(r"(?:[^，,；;]+事故)?(?:截至|截止)|[^，,；;]+事故受伤", followup)
         if target or not starts_report:
             followup = target
-        if _INJURY_TOTAL_WITHDRAWAL.match(followup) or _INJURY_LIMIT_WITHDRAWAL.match(followup):
-            parts = re.split(r"[，,；;]", followup, maxsplit=2)
-            if len(parts) > 1 and _injury_withdrawal_reference(parts[0], parts[1].strip(), expected) is False:
-                followup = parts[2].strip() if len(parts) == 3 else ""
+        parts = re.split(r"[，,；;]", followup, maxsplit=2)
+        timed = _injury_timed_withdrawal(parts[0], expected)
+        if timed is not None:
+            parts[0] = timed
+            followup = "，".join(parts)
+        reference = parts[1].strip() if len(parts) > 1 else ""
+        if timed == "" or _injury_withdrawal_reference(parts[0], reference, expected) is False:
+            # Keep the remaining statements, including a second withdrawal
+            # that explicitly returns to the original time.
+            rest = parts[2:] if timed != "" else parts[1:]
+            followup = "，".join(_injury_followup_clauses("，".join(rest), expected))
         restricted = _INJURY_FOLLOWUP.match(followup)
         counts = list(_MEASUREMENT.finditer(sentence))
         measurements = _measurements(sentence)
