@@ -24,6 +24,7 @@ from backend.app.core import config
 from backend.app.models.schemas import AnalyzeRequest, EvidenceItem, EvidenceSnapshot, EvidenceStance, Report
 from backend.app.services import agent_reasoner, llm_verdict, model_health, page_fetcher, verdict_engine
 from backend.app.services.analyze_pipeline import AnalyzePipeline
+from backend.app.services.evidence_context import EvidencePrompt
 from backend.app.services.progress import get_retrieval_stage_key, reset_progress_callback, set_progress_callback
 from backend.app.services.retrieval_models import SearchResult
 from backend.app.services.retrieval_service import RetrievalService
@@ -153,6 +154,8 @@ class RecordedBoundaries:
         self.fixture = fixture
         self.settings = settings
         self.model_calls: list[dict] = []
+        # Keep the actual L1/L2 passages in memory only. A missing pack is unknown.
+        self.evidence_prompts: list[tuple[str, str]] = []
         self.retrieval_calls: list[dict] = []
         self.page_calls: list[dict] = []
         self.violations: list[str] = []
@@ -236,6 +239,8 @@ class RecordedBoundaries:
             "output_evidence_ids": [],
         }
         self.model_calls.append(call)
+        if template in {"CLAIMS_ONLY_SYSTEM_PROMPT", "CRITIC_REFINE_SYSTEM_PROMPT"}:
+            self.evidence_prompts.append((template, user_prompt))
         if index >= len(self.fixture["completions"]):
             self.reject(f"unrecorded_model_call:{template}")
         record = self.fixture["completions"][index]
@@ -283,11 +288,46 @@ def _matches_quote(evidence: EvidenceItem, quote: str, snapshots: dict[str, Evid
     )
 
 
-def _citation_failures(fixture: dict, report: Report | None, returned_ids: set[str]) -> list[str]:
-    by_claim = fixture["expected"].get("citation_groups")
-    if not by_claim:
-        return []
-    source_urls = {source["result_id"]: source["url"] for source in fixture["sources"]}
+def _visible_passages(prompts: list[tuple[str, str]]) -> list[tuple[set[str] | None, dict]]:
+    """Index only evidence sent to synthesis or to refinement of the named claims."""
+    packs = []
+    for template, prompt in prompts:
+        if not isinstance(prompt, EvidencePrompt):
+            continue
+        # The pack exposes passages by runtime ID. Its index supplies URL and claim scope.
+        payload = prompt.partition("<untrusted-input>\n")[2].removesuffix("\n</untrusted-input>")
+        try:
+            context = json.loads(payload)
+            scope = None
+            if template == "CRITIC_REFINE_SYSTEM_PROMPT":
+                scope = {item["claim"] for item in context["flagged_claims"]}
+            passages = {}
+            for hit in context["retrieval_hits"]:
+                rid = hit["result_id"]
+                # Retrieval namespaces query IDs, then optionally per-claim batches.
+                source_id = re.sub(r"^(?:b\d+-)?q\d+-", "", rid)
+                passages.setdefault((source_id, hit["url"]), []).extend(prompt.retained_excerpts.get(rid, ()))
+        except (ValueError, KeyError, TypeError):
+            # An unreadable pack cannot establish a miss.
+            continue
+        packs.append((scope, passages))
+    return packs
+
+
+def _citation_coverage(fixture: dict, report: Report | None, boundaries: RecordedBoundaries) -> tuple[list[str], dict]:
+    """Count each annotated group entry independently of verdict and alternative-group gates.
+
+    Candidate means the recorded provider returned the source with the quote in its
+    snippet. Visibility requires a single retained L1/L2 excerpt. Citation uses the
+    existing claim, URL, anchor and optional stance checks. Unknowns stay outside
+    the denominator. Only hashes and recorded source IDs leave this function.
+    """
+    by_claim = fixture["expected"].get("citation_groups", {})
+    sources = {source["result_id"]: source for source in fixture["sources"]}
+    returned_ids = {sid for call in boundaries.retrieval_calls if call["recorded"] for sid in call["result_ids"]}
+    retrieval_complete = bool(boundaries.retrieval_calls) and all(call["recorded"] for call in boundaries.retrieval_calls)
+    packs = _visible_passages(boundaries.evidence_prompts) if by_claim else []
+    items = []
     evidence_by_claim = {claim.claim: claim.evidence for claim in report.claim_results} if report else {}
     snapshots = {snapshot.snapshot_id: snapshot for snapshot in report.evidence_snapshots} if report else {}
     failures = []
@@ -295,12 +335,26 @@ def _citation_failures(fixture: dict, report: Report | None, returned_ids: set[s
         claim_hash = fingerprint(claim)
         claim_evidence = evidence_by_claim.get(claim, [])
         claim_failures = []
+        matched_group = False
+        applicable = [pack for scope, pack in packs if scope is None or claim in scope]
         for group_number, group in enumerate(groups, start=1):
             group_failures = []
             for citation in group:
                 source_id, quote = citation["source_id"], citation["quote"]
-                cited = [item for item in claim_evidence if item.url == source_urls[source_id]]
-                if source_id not in returned_ids:
+                source = sources[source_id]
+                returned = source_id in returned_ids
+                candidate = "unknown"
+                if returned or retrieval_complete:
+                    candidate = "hit" if returned and quote in source["snippet"] else "miss"
+                visible = "unknown"
+                if applicable:
+                    visible = "hit" if any(
+                        quote in text for pack in applicable for text in pack.get((source_id, source["url"]), ())
+                    ) else "miss"
+
+                cited = [item for item in claim_evidence if item.url == source["url"]]
+                reason = None
+                if not returned:
                     reason = "citation_provider_not_returned"
                 elif not cited:
                     reason = "citation_not_linked_to_claim"
@@ -311,15 +365,29 @@ def _citation_failures(fixture: dict, report: Report | None, returned_ids: set[s
                         reason = "citation_quote_or_anchor_mismatch"
                     elif stance is not None and all(item.stance != stance for item in anchored):
                         reason = "citation_stance_mismatch"
-                    else:
-                        continue
-                group_failures.append(f"{reason}:{claim_hash}:{group_number}:{source_id}:{fingerprint(quote)}")
-            if not group_failures:
-                break
+                quote_hash = fingerprint(quote)
+                items.append({
+                    "claim_sha256": claim_hash, "group": group_number, "source_id": source_id,
+                    "quote_sha256": quote_hash, "candidate": candidate, "visible": visible,
+                    "cited": "unknown" if report is None else "miss" if reason else "hit",
+                    "citation_failure": reason if report is not None else None,
+                })
+                if reason:
+                    group_failures.append(f"{reason}:{claim_hash}:{group_number}:{source_id}:{quote_hash}")
+            matched_group |= not group_failures
             claim_failures.extend(group_failures)
-        else:
+        if not matched_group:
             failures.extend(claim_failures)
-    return failures
+    return failures, {"items": items, "counts": _coverage_counts(items)}
+
+
+def _coverage_counts(items: list[dict]) -> dict:
+    counts = {}
+    for stage in ("candidate", "visible", "cited"):
+        hits = sum(item[stage] == "hit" for item in items)
+        unknown = sum(item[stage] == "unknown" for item in items)
+        counts[stage] = {"hits": hits, "denominator": len(items) - unknown, "unknown": unknown}
+    return counts
 
 
 def replay_case(fixture: dict) -> dict:
@@ -397,9 +465,10 @@ def replay_case(fixture: dict) -> dict:
     output_ids = sorted({source_map[evidence.url] for claim in report.claim_results for evidence in claim.evidence if evidence.url in source_map}) if report else []
     if report and any(evidence.url not in source_map for claim in report.claim_results for evidence in claim.evidence):
         failures.append("unrecorded_cited_source")
-    returned_ids = {source_id for call in boundaries.retrieval_calls if call["recorded"] for source_id in call["result_ids"]}
-    failures.extend(_citation_failures(fixture, report, returned_ids))
+    citation_failures, coverage = _citation_coverage(fixture, report, boundaries)
+    failures.extend(citation_failures)
     return {
+        "citation_coverage": coverage,
         "case_id": fixture["id"], "fixture_sha256": fingerprint(fixture), "passed": not failures,
         "failures": failures, "actions": actions, "model_call_count": len(boundaries.model_calls),
         "model_calls": boundaries.model_calls,
@@ -423,5 +492,7 @@ def replay_directory(directory: Path) -> dict:
         except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError) as exc:
             raise FixtureLoadError(path, exc) from None
         cases.append(replay_case(fixture))
+    items = [item for case in cases for item in case["citation_coverage"]["items"]]
     return {"schema_version": 1, "offline": True, "runtime": "single_agent_deep", "passed": all(case["passed"] for case in cases),
+            "citation_coverage_counts": _coverage_counts(items),
             "case_count": len(cases), "passed_count": sum(case["passed"] for case in cases), "cases": cases}
