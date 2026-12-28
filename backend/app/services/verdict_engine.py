@@ -2001,12 +2001,19 @@ class VerdictEngine:
                 _REPORT_REFERENCE.match(clause) and _REPORT_CHECK.search(clause)
             ):
                 return ""
+            separate = _FOLLOWUP_DENIAL.fullmatch(clause)
+            # In 向学生宣布举办讲座后收取报名费 the event is embedded in
+            # the timing of collection. Keep other explicit event denials.
+            if separate and clause.count(event) == 1 and re.fullmatch(
+                rf"向[^，,]+?宣布{re.escape(event)}后收取(?:[^，,]*费(?:用)?)?", separate[1]
+            ):
+                continue
             if event in clause or _REPORT_REFERENCE.match(clause):
                 retained.append(clause)
                 continue
-            separate = _FOLLOWUP_DENIAL.fullmatch(clause)
             if separate and (
-                _OTHER_ACTION_WITH_OBJECT.fullmatch(separate[1])
+                re.fullmatch(r"(?:向[^，,]+?)?收取", separate[1])
+                or _OTHER_ACTION_WITH_OBJECT.fullmatch(separate[1])
                 or separate[1] == "收费"
                 or re.fullmatch(r"提高.+费", separate[1])
             ):

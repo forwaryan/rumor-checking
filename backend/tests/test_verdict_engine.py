@@ -429,6 +429,43 @@ def test_postposed_denial_preserves_independent_evidence(event, denial, positive
     assert results[0].confidence == 'medium'
 
 
+@pytest.mark.parametrize('predicate', [
+    '向学生收取报名费',
+    '向学生收取',
+    '向学生宣布举办讲座后收取报名费',
+])
+@pytest.mark.parametrize(('sources', 'expected', 'indices'), [
+    (['{confirmed}。'], 'supported', [0]),
+    (['{confirmed}，校方否认举办讲座。'], 'refuted', [0]),
+    (['{confirmed}并否认举办讲座。'], 'refuted', [0]),
+    (['{unconfirmed}。'], 'insufficient', []),
+    (['石桥大学校方否认曾{predicate}。'], 'insufficient', []),
+    (['{confirmed}。', '石桥大学并未举办讲座。'], 'conflicting', [1, 0]),
+    (['石桥大学并未举办讲座。', '{confirmed}。'], 'conflicting', [0, 1]),
+])
+def test_collection_denial_preserves_event_evidence(predicate, sources, expected, indices):
+    claim = '石桥大学举办讲座'
+    report = f'{claim}后向学生发放了讲义。该消息{{status}}，校方否认曾{predicate}'
+    confirmed = report.format(status='已得到证实')
+    unconfirmed = report.format(status='未获证实')
+    snippets = [source.format(confirmed=confirmed, unconfirmed=unconfirmed, predicate=predicate) for source in sources]
+    items = [
+        EvidenceItem(
+            title='公开信息', snippet=snippet, source_name='公开报道', source_tier='A',
+            url=f'https://example.com/{index}', published_at='2026-01-02', relevance_reason='公开信息',
+        )
+        for index, snippet in enumerate(snippets)
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=items),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    assert [e.url for e in results[0].evidence] == [items[i].url for i in indices]
+    assert results[0].confidence == ('low' if expected == 'insufficient' else 'medium')
+
+
 def test_supporting_report_with_sleep_duration_is_not_misclassified_as_refutation():
     engine = VerdictEngine()
     event = NormalizedEvent(
