@@ -466,15 +466,19 @@ _OTHER_ACTION_WITH_OBJECT = re.compile(
     r"(?:影响|要求|让|促成|增加|增设|扩建|安排|组织|举行|举办|取消|关闭|开设|恢复|提供|发布|调整"
     r"|收取|改变|延长|占用|限制).+"
 )
+_REPORT_HEAD = r"(?:消息|报道|说法|传闻|传言|一事)"
 _REPORT_QUALIFIER = re.compile(
-    r"(?:消息|报道|说法|传闻|传言|一事)?(?:尚未|未|未经|尚待|有待|待)"
+    rf"(?:{_REPORT_HEAD})?(?:尚未|未|未经|尚待|有待|待)"
     r"(?:得到|获得|获|经|被)?(?:官方|校方|学校|院方|医院)?(?:正式|明确)?(?:证实|确认|核实)"
-    r"|(?:消息|报道|说法|传闻|传言)是假的"
+    rf"|{_REPORT_HEAD}是假的"
 )
-_FOLLOWUP_NAME = re.compile(r"的[^，,]*(?:培训|研讨会|调研会|演练|课程|会议)")
+# Anchor the qualification to the report and its verification predicate.
+# Modifiers and the verifying party may intervene between them.
+_REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
+_REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
+_FOLLOWUP_NAME = re.compile(r"的[^，,]*(?:培训|研讨会|调研会|演练|课程|会议)班$")
 _FOLLOWUP_DENIAL = re.compile(
-    r"(?:校方|学校|院方|医院)?(?:表示|称|明确表示)?(?:并未|未|没有|否认)"
-    r"(?:收费|收取.+|提高.+费|发布.+)"
+    r"(?:校方|学校|院方|医院)?(?:表示|称|明确表示)?也?(?:并未|未|没有|否认)(?:曾)?(.+)"
 )
 _COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PATTERN.pattern)
 _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
@@ -1095,16 +1099,35 @@ class VerdictEngine:
         # is explicitly shared. Never infer a new actor from an adverb.
         if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
             return ""
-        # Inspect the complete assertion before stripping a separate denial.
-        # A report about a later action can qualify the entire event.
-        if tail.startswith(("后", "并未", "未", "没有", "也未")) and _REPORT_QUALIFIER.search(tail):
+        # Resolve the scope of the assertion before discarding another action.
+        action, _, rest = tail.replace(",", "，").partition("，")
+        if _REPORT_QUALIFIER.search(action) or _REPORT_CHECK.search(action):
             return ""
-        if tail.startswith("后"):
-            action, _, followup = tail.replace(",", "，").partition("，")
-            if _FOLLOWUP_NAME.search(action) or re.search(r"(?:并未|未能|没有)落实$", action):
+        if action.startswith("后"):
+            # An unmarked relative clause can modify a separate activity.
+            # A completed predicate with an object can contain its own modifiers.
+            if _FOLLOWUP_NAME.search(action):
                 return ""
-            if _FOLLOWUP_DENIAL.fullmatch(followup.strip()):
-                segment = before + direct
+            if "的" in action and "了" not in action and not _REPORT_REFERENCE.search(action):
+                return ""
+            if re.search(r"(?:并未|未能|没有)落实$", action):
+                return ""
+        followup, _, later = rest.partition("，")
+        if _REPORT_QUALIFIER.match(followup) or (
+            _REPORT_REFERENCE.match(followup) and _REPORT_CHECK.search(followup)
+        ):
+            return ""
+        # An independent verification or denial has its own named object.
+        separate = _FOLLOWUP_DENIAL.fullmatch(followup.strip())
+        other_action = separate and (
+            _OTHER_ACTION_WITH_OBJECT.fullmatch(separate[1])
+            or separate[1] == "收费"
+            or re.fullmatch(r"提高.+费", separate[1])
+        )
+        other_report = _REPORT_CHECK.search(followup) or _REPORT_QUALIFIER.search(followup)
+        if event not in followup and (other_action or other_report):
+            rest = later
+            segment = before + direct + action + ("，" + rest if rest else "")
         # A predicate with its own object can end in the same verb as an
         # event denial. Match the entire predicate before isolating it.
         denial = re.match(r"(?:也|并)?(?:未能?|没有)([^，,]+)", tail)
@@ -1116,7 +1139,7 @@ class VerdictEngine:
                 # The shared polarity detector recognizes 并未, not bare 未.
                 segment = before + direct + "并未" + tail[denial.start(1):]
             elif _OTHER_ACTION_WITH_OBJECT.fullmatch(predicate):
-                segment = before + direct + tail[denial.end():]
+                segment = before + direct + ("，" + rest if rest else "")
             else:
                 # An unknown denial cannot establish a positive fact.
                 return ""
@@ -1179,6 +1202,9 @@ class VerdictEngine:
         # overlap or support/refute scoring — those must stay driven by the segment
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
+        if event:
+            # Keep a directly adjacent report reference with the assertion.
+            segment_text = re.sub(rf"[。；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
         for segment in re.split(r"[。！？!?；;\n]", segment_text):
             if measurement_attributes:
                 # Do not borrow polarity from a separately quantified attribute:
