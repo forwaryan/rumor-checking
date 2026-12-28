@@ -285,9 +285,13 @@ def _layoff_followup(clause: str, context: str) -> str:
         # A date or approval step within the report does not qualify the count.
         if detail.startswith(("中", "的")):
             target = re.match(r"中?的(?:真实性|真伪|(?:具体)?(?:裁员)?(?:比例|数字))", detail)
-            if target and _LAYOFF_UNCONFIRMED.fullmatch(detail[target.end():]):
-                return detail
-            return ""
+            if not target:
+                return ""
+            detail = detail[target.end():].lstrip()
+            # A nested detail belongs to the percentage, but qualifies a different fact.
+            if detail.startswith(("中", "的")):
+                return ""
+            clause = detail
     if _MEASUREMENT.search(clause) or _MEASUREMENT_ACTION.search(clause):
         return ""
     if context and clause.startswith(context):

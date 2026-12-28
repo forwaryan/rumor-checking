@@ -503,6 +503,22 @@ def test_execution_denial_tracks_only_the_original_plan(separator, followup, den
     assert_execution_denial(separator, followup, denied)
 
 
+@pytest.mark.parametrize('qualification, denied', [
+    ('，但这一说法中的比例不实', True),
+    ('，但这一说法中的比例不属实', True),
+    ('，但这一说法中的比例仍在核实中', False),
+    ('，但这一说法中的比例尚未核实', False),
+    ('，但这一说法中的比例待核实', False),
+    ('，但这一消息的具体比例不实', True),
+    ('，但这一说法的真伪仍在核实中', False),
+    ('。这条消息中的裁员比例不实', True),
+    ('的是晨星生物而非晨光生物，但这一说法中的具体裁员比例不属实', True),
+])
+def test_execution_qualification_by_object(qualification, denied):
+    followup = '晨光生物实际裁员20%。随后晨星生物表示，实际裁员40%' + qualification
+    assert_execution_denial('。', followup, denied)
+
+
 def assert_execution_denial(separator, followup, denied):
     claim = '晨星生物已经裁员40%。'
     item = OFFICIAL.model_copy(update={'snippet': f'晨星生物宣布裁员40%，但尚未执行{separator}{followup}。'})
@@ -571,6 +587,10 @@ def test_original_plan_update_after_second_plan(separator, update, denied):
     ('随后晨星生物表示，实际裁员40%，但这一说法中的日期尚未核实', 'supported', 90),
     ('随后晨星生物表示，实际裁员40%，但这一说法中的审批流程尚未核实', 'supported', 90),
     ('随后晨星生物表示，实际裁员40%，但这一消息的具体比例已经核实', 'supported', 90),
+    ('随后晨星生物表示，实际裁员40%，但这一说法中的比例已经核实', 'supported', 90),
+    ('随后晨星生物表示，实际裁员40%，但这一说法中的日期不实', 'supported', 90),
+    ('随后晨星生物表示，实际裁员40%，但这一说法中的审批流程不属实', 'supported', 90),
+    ('随后晨星生物表示，实际裁员40%，但这一说法中的比例的核实日期不实', 'supported', 90),
     ('随后晨星生物表示，实际裁员40%，但这一说法中的裁员比例的核实日期尚未核实', 'supported', 90),
     ('随后晨星生物表示，实际裁员40%。这条消息中的裁员审批日期尚未核实', 'supported', 90),
     ('随后晨星生物表示，实际裁员40%，但这一说法中提及的日期尚未核实', 'supported', 90),
