@@ -846,7 +846,8 @@ _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_
 # A relative clause can end in a complete verb-object pair before 的.
 # In 参加了学校的学生代表大会, the possessive instead belongs to the object.
 _FOLLOWUP_PREDICATE = re.compile(
-    r"(?:(?:发放|分发)了?(?:资料|图书|讲义|手册|教材)|(?:参加|参与|观摩)了?[^，,的]*演练)$"
+    r"(?:(?:发放|分发)了?(?:资料|图书|讲义|手册|教材|宣传册|纪念品)"
+    r"|(?:参加|参与|观摩)了?[^，,的]*(?:演练|座谈会|研讨会|培训))$"
 )
 _FOLLOWUP_DENIAL = re.compile(
     r"(?:校方|学校|院方|医院)?(?:表示|称|明确表示|确认)?也?(?:并未|未|没有|否认)(?:曾)?(.+)"
@@ -1984,7 +1985,7 @@ class VerdictEngine:
             # An unmarked relative clause can modify a separate activity.
             # A completed predicate with an object can contain its own modifiers.
             modifier, separator, name = action.partition("的")
-            if separator and name.endswith(("班", "会", "赛", "仪式")) and _FOLLOWUP_PREDICATE.search(modifier):
+            if separator and name.endswith(("班", "会", "赛", "仪式", "招募活动")) and _FOLLOWUP_PREDICATE.search(modifier):
                 return ""
             if "的" in action and "了" not in action and not _REPORT_REFERENCE.search(action):
                 return ""
