@@ -858,8 +858,10 @@ _SCHOOL_REPLY = re.compile(
 # A relative clause can end in a complete verb-object pair before 的.
 # In 参加了学校的学生代表大会, the possessive instead belongs to the object.
 _FOLLOWUP_PREDICATE = re.compile(
-    r"(?:(?:发放|分发)了?(?:资料|图书|讲义|手册|教材)|(?:参加|参与|观摩)了?[^，,的]*演练)$"
+    r"(?:(?:发放|分发)了?(?:资料|图书|讲义|手册|教材|宣传册|纪念品)"
+    r"|(?:参加|参与|观摩)(?P<completed>了)?[^，,的]*(?:演练|座谈会|研讨会|培训))$"
 )
+
 _FOLLOWUP_DENIAL = re.compile(
     r"(?:校方|学校|院方|医院)?(?:表示|称|明确表示|确认)?也?(?:并未|未|没有|否认)(?:曾)?(.+)"
 )
@@ -1430,6 +1432,18 @@ def _undated_injury_total(
     stamp = stamp.strftime("%Y年%m月%d日%H时" + ("%M分" if len(first.time[1]) == 2 else ""))
     return ("insufficient", "low", f"两份正文截至{stamp}的受伤总人数分别为{first.value}人和{second.value}人，"
             "均含轻微伤。声明未给出截止时间，需核实两份通报的原始出处。", [a, b])
+
+
+def _is_followup_activity_name(action: str) -> bool:
+    modifier, separator, name = action.partition("的")
+    if not separator or not name.endswith(("班", "会", "赛", "仪式", "招募活动")):
+        return False
+    predicate = _FOLLOWUP_PREDICATE.search(modifier)
+    if not predicate:
+        return False
+    # 参加了研讨会的开幕仪式 has a complete object. A longer name such as
+    # 教师培训班开班仪式 can instead be modified by the whole preceding clause.
+    return not (predicate["completed"] and name in ("开幕仪式", "闭幕仪式", "开班仪式", "结业仪式", "筹备会"))
 
 
 class VerdictEngine:
@@ -2041,7 +2055,7 @@ class VerdictEngine:
         return None
 
     @staticmethod
-    def _direct_event_segment(segment: str, subject: str, event: str) -> str:
+    def _direct_event_segment(segment: str, subject: str, event: str, event_pattern: re.Pattern[str] | None) -> str:
         # Only the assertion outside the condition can supply a stance.
         condition = _CONDITION.search(segment)
         if condition and segment.startswith(subject) and condition.start() < len(subject):
@@ -2073,10 +2087,31 @@ class VerdictEngine:
         if _REPORT_QUALIFIER.search(action) or _REPORT_CHECK.search(action):
             return ""
         if action.startswith("后"):
-            # An unmarked relative clause can modify a separate activity.
-            # A completed predicate with an object can contain its own modifiers.
-            modifier, separator, name = action.partition("的")
-            if separator and name.endswith(("班", "会", "赛", "仪式")) and _FOLLOWUP_PREDICATE.search(modifier):
+            if _is_followup_activity_name(action):
+                if not event_pattern or not rest:
+                    return ""
+                clauses = rest.split("，")
+                for index, clause in enumerate(clauses):
+                    if subject not in clause.partition(event)[0] or not event_pattern.search(clause):
+                        continue
+                    # Keep adjacent qualifications for the usual report and polarity checks.
+                    # A different institution or a new event ends this assertion's scope.
+                    scope = [clause]
+                    for adjacent in clauses[index + 1:]:
+                        other = adjacent.strip().removeprefix(subject)
+                        # In 该消息未获清江大学证实, the institution verifies the report.
+                        # Ignore that role only for the actor boundary, keeping the full clause below.
+                        if _REPORT_REFERENCE.match(other) and _REPORT_CHECK.search(other):
+                            other = re.sub(rf"(?<=获){re.escape(subject)}(?=(?:证实|核实|确认)$)", "", other)
+                        if ENTITY_PATTERN.search(other):
+                            break
+                        has_action = any(verb in other for pair in _EVENT_ALIASES for verb in pair)
+                        if has_action and not event_pattern.search(other):
+                            break
+                        scope.append(adjacent)
+                    assertion = VerdictEngine._direct_event_segment("，".join(scope), subject, event, event_pattern)
+                    if assertion:
+                        return assertion
                 return ""
             if "的" in action and "了" not in action and not _REPORT_REFERENCE.search(action):
                 return ""
@@ -2234,7 +2269,7 @@ class VerdictEngine:
                             for pair in _EVENT_ALIASES if event[:2] in pair for action in pair
                         ):
                             continue
-                assertion = self._direct_event_segment(segment, subject, event)
+                assertion = self._direct_event_segment(segment, subject, event, event_pattern)
                 if not assertion:
                     previous_unconfirmed = subject in segment and event in segment and bool(
                         _REPORT_CHECK.search(segment) or _REPORT_QUALIFIER.search(segment)
