@@ -306,12 +306,30 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     ('，但该消息是假的。', False),
     ('，但另一场演出的消息未获证实。', True),
     ('，但校方尚未确认下周的演出安排。', True),
+    ('，但该消息中提及的演出未获证实。', True),
+    ('，但该消息所涉收费尚未核实。', True),
+    ('，但该消息中提及的讲座未获证实。', False),
 ])
 @pytest.mark.parametrize('source_order', [(0,), (0, 1), (1, 0)])
 def test_adjacent_confirmation_after_unverified_report(confirmation, suffix, confirmed, source_order):
+    report = '清江大学举办讲座后向学生发放了讲义。上述消息尚未得到证实。'
+    _check_lecture_evidence(report + confirmation + suffix, confirmed, source_order)
+
+
+@pytest.mark.parametrize(('suffix', 'confirmed'), [
+    ('，但该消息未获证实。', False),
+    ('，但该消息中提及的演出未获证实。', True),
+    ('，但该消息中提到的收费尚未核实。', True),
+    ('，但该消息中提及的讲座未获证实。', False),
+])
+@pytest.mark.parametrize('source_order', [(0,), (0, 1), (1, 0)])
+def test_direct_assertion_with_report_qualification(suffix, confirmed, source_order):
+    _check_lecture_evidence('清江大学举办讲座' + suffix, confirmed, source_order)
+
+
+def _check_lecture_evidence(positive, confirmed, source_order):
     claim = '清江大学举办讲座'
-    report = claim + '后向学生发放了讲义。上述消息尚未得到证实。'
-    snippets = [report + confirmation + suffix, '清江大学并未举办讲座。']
+    snippets = [positive, '清江大学并未举办讲座。']
     items = [
         EvidenceItem(
             title='公开信息', snippet=snippet, source_name='公开报道', source_tier='A',

@@ -843,6 +843,7 @@ _REPORT_QUALIFIER = re.compile(
 # Modifiers and the verifying party may intervene between them.
 _REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
 _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
+_REPORT_DETAIL = re.compile(r"(?:中(?:提(?:及|到)的|的|有关|关于)|所涉(?:及)?的?|称)(.+)")
 # A relative clause can end in a complete verb-object pair before 的.
 # In 参加了学校的学生代表大会, the possessive instead belongs to the object.
 _FOLLOWUP_PREDICATE = re.compile(
@@ -2000,12 +2001,19 @@ class VerdictEngine:
             # A contrastive conjunction can introduce a qualification of the
             # same report. An explicit object before the reference changes its scope.
             reference = clause.removeprefix("但").lstrip()
-            if _REPORT_QUALIFIER.match(clause) or (
-                _REPORT_REFERENCE.match(reference) and (
-                    _REPORT_CHECK.search(reference) or _REPORT_QUALIFIER.search(reference)
-                )
-            ):
+            if _REPORT_QUALIFIER.match(clause):
                 return ""
+            report = _REPORT_REFERENCE.match(reference)
+            if report:
+                qualifier = _REPORT_QUALIFIER.search(reference)
+                if qualifier:
+                    # A detail mentioned in the report can have its own verification status.
+                    detail = _REPORT_DETAIL.fullmatch(reference, report.end(), qualifier.start())
+                    if detail and (event[2:] or event) not in detail[1]:
+                        continue
+                    return ""
+                if _REPORT_CHECK.search(reference):
+                    return ""
             if event in clause or _REPORT_REFERENCE.match(clause):
                 retained.append(clause)
                 continue
