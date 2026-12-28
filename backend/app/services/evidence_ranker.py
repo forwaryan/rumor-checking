@@ -18,9 +18,13 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
+from collections.abc import Sequence
 
 from backend.app.core.config import get_settings
-from backend.app.services.retrieval_models import TIER_WEIGHTS, SearchResult
+from backend.app.services.entity_anchor import extract_subject_anchors
+from backend.app.services.evidence_goals import _attribute_action
+from backend.app.services.retrieval_models import TIER_WEIGHTS, RetrievalBundle, SearchResult, compact_retrieval_text
+from backend.app.services.retrieval_url import retrieval_url_identity
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +104,87 @@ def _rank_by_tokens(
     scored = [(_score_result(result, ref_tokens, ref_numbers), result) for result in results]
     scored.sort(key=lambda x: x[0], reverse=True)
     return [r for _, r in scored[:limit]]
+
+
+def matches_refinement_claim(claim: str, excerpts: Sequence[str]) -> bool:
+    """Require the subject and action in one clause of one independent excerpt."""
+    anchors = extract_subject_anchors(claim)
+    action = _attribute_action(claim)
+    if len(anchors) != 1 or action is None:
+        return False
+    return any(
+        action.search(part) and extract_subject_anchors(part) == anchors
+        for excerpt in excerpts
+        for part in re.split(r"[，,。！？；;\n]", excerpt)
+    )
+
+
+def select_refinement_hits(
+    bundle: RetrievalBundle, claims: Sequence[str], bodies: dict[str, str], limit: int,
+    *, selected_for: dict[str, str] | None = None,
+) -> list[SearchResult]:
+    """Fill empty slots and optionally record which claim justified each addition."""
+    hits = bundle.canonical_results
+    selected = list(hits[:max(limit, 0)])
+    if len(hits) <= limit or limit <= 0 or len({hit.result_id for hit in hits}) != len(hits):
+        return selected
+
+    def route(hit: SearchResult) -> tuple[str, str]:
+        return hit.provider_name, compact_retrieval_text(hit.query)
+
+    # A merged ID alone can denote a repost. Verify the same page and count
+    # each provider/query pair only once, excluding ambiguous raw IDs.
+    counts = Counter(item.result_id for item in bundle.raw_results)
+    raw = {item.result_id: item for item in bundle.raw_results if counts[item.result_id] == 1}
+    routes = {route(hit) for hit in hits}
+    shared: dict[str, int] = {}
+    for hit in hits:
+        if not hit.merged_result_ids or hit.is_repost_like:
+            continue
+        page = retrieval_url_identity(hit.url)
+        if not page:
+            continue
+        matches = {route(hit)}
+        for merged_id in hit.merged_result_ids:
+            other = raw.get(merged_id)
+            if other and not other.is_repost_like and retrieval_url_identity(other.url) == page:
+                matches.add(route(other))
+        routes.update(matches)
+        if len(matches) > 1:
+            shared[hit.result_id] = len(matches)
+    if len(routes) < 2:
+        return selected
+
+    # A repeated hit can change order within the window, never its membership.
+    # Keep ties in input order and exclude reposts and non-citable entries.
+    def has_text(hit: SearchResult) -> bool:
+        return bool(hit.snippet.strip() or bodies.get(hit.result_id, "").strip())
+
+    if shared:
+        selected.sort(key=lambda hit: shared.get(hit.result_id, 0) if has_text(hit) else 0, reverse=True)
+
+    # Never evict a source with citable text. A label, query or title alone
+    # cannot establish that an excerpt concerns the same event as a claim.
+    slots = [i for i, hit in enumerate(selected) if not has_text(hit)]
+    if not slots:
+        return selected
+    ids = {hit.result_id for hit in selected}
+    pool = [hit for hit in hits[limit:] if hit.result_id not in ids and not hit.is_repost_like]
+    pool.sort(key=lambda hit: shared.get(hit.result_id, 0), reverse=True)
+    for claim in dict.fromkeys(claims):
+        if not slots:
+            break
+        for hit in pool:
+            if hit.result_id in ids:
+                continue
+            if not matches_refinement_claim(claim, (hit.snippet, bodies.get(hit.result_id, ""))):
+                continue
+            selected[slots.pop()] = hit
+            ids.add(hit.result_id)
+            if selected_for is not None:
+                selected_for[hit.result_id] = claim
+            break
+    return selected
 
 
 def rank_results(
