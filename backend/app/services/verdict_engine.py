@@ -819,6 +819,12 @@ TIER_PRIORITY = {"S": 0, "A": 1, "B": 2, "C": 3}
 _CONDITION = re.compile(r"若|如果|假如|倘若|一旦|假设|要是|只有.+才")
 _EVENT_ALIASES = (("举办", "举行"), ("恢复", "重启"), ("开设", "设立"))
 _STOP_CLASSES = re.compile(r"停课[了过]?|停止[了过]?上课")
+_SCHOOL_NAME = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]{2,24}?(?:中学|小学|学校|大学|[一二三四五六七八九十0-9]+中)")
+_SCHOOL_WEEK = re.compile(r"[上下本](?:周|星期)")
+_SCHOOL_CLOSURE = re.compile(
+    rf"(?P<school>{_SCHOOL_NAME.pattern})(?:将|会|计划|预计)?(?:从|自|于)?"
+    rf"(?P<week>{_SCHOOL_WEEK.pattern})(?:起|开始)?(?:将|会)?(?:全面|全校)?{_STOP_CLASSES.pattern}"
+)
 _EVENT_OUTCOME = re.compile(
     r"(?:在(?:本|上|下|这|那)(?:周|月|年|季度|学期)内?)?"
     r"(?:正式|实际|真正|如期|最终|成功|顺利|完全|及时|按期)?(?:得到|得以)?"
@@ -843,6 +849,12 @@ _REPORT_QUALIFIER = re.compile(
 # Modifiers and the verifying party may intervene between them.
 _REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
 _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
+# A bare reply can refer to the immediately preceding closure. A denial with
+# its own object, school or week must be evaluated separately.
+_SCHOOL_REPLY = re.compile(
+    rf"(?:校方|该校)(?:(?:回应称|表示|称){_REPORT_REFERENCE.pattern}(?:不实|不属实)"
+    r"|(?:已|明确|正式)?(?:否认|辟谣))(?=[，,]|$)"
+)
 # A relative clause can end in a complete verb-object pair before 的.
 # In 参加了学校的学生代表大会, the possessive instead belongs to the object.
 _FOLLOWUP_PREDICATE = re.compile(
@@ -886,6 +898,36 @@ _INJURY_FOLLOWUP = re.compile(
     r"(?:但|此次|本次|以上|该|上述|上文)?(?:受伤总人数|总人数|数字)?(?:统计(?:范围)?)?"
     r"(?:不含|不包括|不包含|排除|仅统计|只统计|仅含|只含|仅包括|只包括|只计算|仅限)"
 )
+
+
+def _school_closure_clauses(text: str, publisher: str, claim: re.Match[str]) -> list[tuple[str, str]]:
+    # Keep a direct denial with its own assertion, but separate distinct closures.
+    text = re.sub(rf"[，,。！!；;](?={_REPORT_REFERENCE.pattern})", "，", text)
+    clauses = []
+    previous_school = ""
+    previous_notice = False
+    for sentence in re.split(r"[。！？!?；;\n]", text):
+        subject = previous_school if previous_notice else publisher
+        for clause in re.split(rf"[：:]|[，,](?!{_REPORT_REFERENCE.pattern}|{_SCHOOL_REPLY.pattern})", sentence):
+            closure = _STOP_CLASSES.search(clause)
+            prefix = clause[:closure.start()] if closure else clause
+            prefix = re.sub(r"^(?:网传|传言|据称|关于|针对|根据|据)", "", prefix)
+            # Separate the announcement from what it says about the closure.
+            notice, *event = re.split(r"(?:(?:发布|下发|发出|公布)了?)?(?:通知|公告)(?:称|表示)?", prefix)
+            target = event[-1] if event else prefix
+            names = _SCHOOL_NAME.findall(target) or _SCHOOL_NAME.findall(notice)
+            if names:
+                subject = names[0] if len(names) == 1 else ""
+            elif "该校" in target:
+                subject = previous_school
+            previous_school = subject if names or "该校" in target else ""
+            previous_notice = bool(event and previous_school and not closure)
+            if not closure:
+                continue
+            weeks = _SCHOOL_WEEK.findall(target)
+            aligned = subject == claim['school'] and len(weeks) == 1 and weeks[0][0] == claim['week'][0]
+            clauses.append((clause, subject if aligned else ""))
+    return clauses
 
 
 def _injury_cutoff_attached(prefix: str) -> bool:
@@ -1635,6 +1677,7 @@ class VerdictEngine:
             return resolution_result
 
         claim_terms = self._extract_terms(normalized_claim)
+        school_closure = _SCHOOL_CLOSURE.match(normalized_claim)
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
         measurement_attributes = frozenset(item.attribute for item in _measurements(normalized_claim))
         generic_event = None
@@ -1691,6 +1734,7 @@ class VerdictEngine:
                 free_price_claim=free_price_claim,
                 subject_anchors=subject_anchors,
                 anchor_context=item.source_name,
+                school_closure=school_closure,
                 measurement_attributes=measurement_attributes,
                 generic_event=generic_event,
                 event=event,
@@ -2125,6 +2169,7 @@ class VerdictEngine:
         free_price_claim: bool = False,
         subject_anchors: list[str] | None = None,
         anchor_context: str | None = None,
+        school_closure: re.Match[str] | None = None,
         measurement_attributes: frozenset[str] = frozenset(),
         generic_event: re.Pattern[str] | None = None,
         event: str = "",
@@ -2143,8 +2188,12 @@ class VerdictEngine:
         if event:
             # Keep a directly adjacent report reference with the assertion.
             segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
+        if school_closure:
+            segments = _school_closure_clauses(segment_text, anchor_context_norm, school_closure)
+        else:
+            segments = [(text, anchor_context_norm) for text in re.split(r"[。！？!?；;\n]", segment_text)]
         previous_unconfirmed = False
-        for segment in re.split(r"[。！？!?；;\n]", segment_text):
+        for segment, anchor_context_norm in segments:
             follows_unconfirmed = previous_unconfirmed
             previous_unconfirmed = False
             if measurement_attributes:
@@ -2209,6 +2258,8 @@ class VerdictEngine:
             if anchor_cores and not any(
                 core in segment or core in anchor_context_norm for core in anchor_cores
             ):
+                continue
+            if school_closure and not anchor_context_norm:
                 continue
             evidence_is_negative = self._contains_evidence_refutation(haystack)
             if free_price_claim:

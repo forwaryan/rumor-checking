@@ -287,6 +287,133 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     assert {e.url for e in result.evidence} == (set() if expected == 'insufficient' else {item.url})
 
 
+@pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
+    ('北川市教育局', '网传全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
+    ('北川市教育局', '网传全面停课一个月消息不实，北川市所有中学下周正常上课。', 'insufficient'),
+    ('北川中学', '网传北川二中下周起全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
+    ('北川中学', '网传北川二中下周起全面停课一个月消息不实。', 'insufficient'),
+    ('北川中学', '北川二中发布通知，下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川中学', '北川市所有中学下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川市教育局', '北川中学发布通知，下周起全面停课一个月的消息不实。', 'refuted'),
+    ('北川中学', '北川二中发布通知，该校下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川中学', '北川二中发布通知。该校下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川中学', '北川二中发布通知。下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川中学', '北川二中发布通知。另有消息。该校下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川中学', '北川二中发布通知。北川中学下周起全面停课一个月的消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学发布通知。该校下周起全面停课一个月的消息不实。', 'refuted'),
+    ('北川市教育局', '据北川中学通知，下周起全面停课一个月的消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，北川二中下周起全面停课一个月的消息不实。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，北川中学本周起全面停课一个月的消息不实。', 'supported'),
+    ('北川市教育局', '北川中学本周起全面停课一个月的消息不实，下周起全面停课一个月。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月的消息不实，北川二中下周起全面停课一个月。', 'refuted'),
+    ('北川市教育局', '北川中学下周发布通知称全面停课一个月消息不实。', 'insufficient'),
+    ('北川市教育局', '北川中学本周发布通知称下周起全面停课一个月消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学下周发布通知称北川二中下周起全面停课一个月消息不实。', 'insufficient'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，消息不实。', 'refuted'),
+    ('北川市教育局', '网传北川中学下周起全面停课一个月，校方回应称该消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，校方明确否认收费。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，校方明确否认北川二中停课。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，校方表示本周停课消息不实。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，北川二中下周停课，校方已辟谣。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，北川中学本周停课，校方明确否认。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月。北川二中发布通知。该校表示消息不实。', 'supported'),
+    ('北川市教育局', '网传北川中学本周起全面停课一个月消息不实，学校本周正常上课。', 'insufficient'),
+    ('北川市教育局', '网传北川中学本周起全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
+    ('北川市教育局', '网传北川中学全面停课一个月消息不实。', 'insufficient'),
+    ('北川市教育局', '网传北川中学全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
+    ('北川市教育局', '网传北川中学下周起全面停课一个月消息不实，学校下周正常上课。', 'refuted'),
+    ('北川中学', '网传下周起全面停课一个月消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学下周起全面停课一个月。', 'supported'),
+])
+def test_school_closure_requires_same_school_and_week(publisher, snippet, expected):
+    claim = '北川中学将从下周起全面停课一个月。'
+    item = EvidenceItem(
+        title='北川市教育局辟谣说明', snippet=snippet, source_name=publisher, source_tier='S',
+        url='https://edu.example.cn/beichuan/2026-03-07', published_at='2026-03-07',
+        relevance_reason='直接否定 claim。',
+    )
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[item]),
+        event=NormalizedEvent(title=claim, raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    assert results[0].confidence == ('low' if expected == 'insufficient' else 'high')
+    if expected != 'insufficient':
+        assert [e.url for e in results[0].evidence] == [item.url]
+
+
+@pytest.mark.parametrize('publisher', ['北川市教育局', '北川中学'])
+@pytest.mark.parametrize('reply', [
+    '校方称消息不实', '校方表示消息不实', '校方明确否认', '校方已辟谣', '校方回应称该消息不实',
+])
+@pytest.mark.parametrize('order', [(0,), (0, 1), (1, 0)])
+def test_school_closure_keeps_adjacent_denial(publisher, reply, order):
+    claim = '北川中学将从下周起全面停课一个月。'
+    assertion = '北川中学下周起全面停课一个月'
+    items = [
+        EvidenceItem(
+            title='校方通知', snippet=snippet, source_name=publisher, source_tier='S',
+            url=f'https://example.com/{index}', published_at='2026-03-07', relevance_reason='停课通知',
+        )
+        for index, snippet in enumerate([f'{assertion}，{reply}。', f'{assertion}。'])
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[items[i] for i in order]),
+        event=NormalizedEvent(title=claim, raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert (results[0].verdict, results[0].confidence) == ('refuted', 'high')
+    assert [e.url for e in results[0].evidence] == [items[0].url]
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize(('snippet', 'expected', 'indices'), [
+    ('白沙学校发布通知。该校下周停课的消息不实。', 'supported', [1]),
+    ('青柳学校下周发布通知称停课消息不实。', 'supported', [1]),
+    ('据青柳学校通知，下周停课的消息不实。', 'conflicting', [0, 1]),
+])
+def test_school_closure_distinguishes_report_from_event(reverse, snippet, expected, indices):
+    claim = '青柳学校下周停课。'
+    items = [
+        EvidenceItem(
+            title='校方通知', snippet=text, source_name='青柳学校', source_tier='S',
+            url=f'https://example.com/{index}', published_at='2026-03-07', relevance_reason='停课通知',
+        )
+        for index, text in enumerate([snippet, '青柳学校下周停课。'])
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=items[::-1] if reverse else items),
+        event=NormalizedEvent(title=claim, raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    assert [e.url for e in results[0].evidence] == [items[i].url for i in indices]
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_school_closure_cites_only_the_matching_report(reverse):
+    claim = '青柳学校将于下周停课。'
+    items = [
+        EvidenceItem(
+            title='校方通知', snippet=snippet, source_name='青柳学校', source_tier='S',
+            url=f'https://example.com/{index}', published_at='2026-03-07', relevance_reason='停课通知',
+        )
+        for index, snippet in enumerate([
+            '青柳学校本周停课的消息不实。',
+            '白沙学校下周停课的消息不实。',
+            '青柳学校下周停课。',
+        ])
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=items[::-1] if reverse else items),
+        event=NormalizedEvent(title=claim, raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert (results[0].verdict, results[0].confidence) == ('supported', 'high')
+    assert [e.url for e in results[0].evidence] == [items[2].url]
+
+
 @pytest.mark.parametrize(('first', 'second', 'expected', 'indices'), [
     ('石桥大学发布通知，明确否认停课。', '石桥大学停课。', 'conflicting', [0, 1]),
     ('石桥大学发布通知，明确否认停课。', '石桥大学并未停课。', 'refuted', [0, 1]),
