@@ -507,6 +507,24 @@ def test_named_execution_after_another_company(separator, statement, verdict, pr
             assert report.sources == [item]
 
 
+@pytest.mark.parametrize('statement, verdict', [
+    ('实际裁员40%', 'insufficient'),
+    ('公司已执行40%裁员计划', 'insufficient'),
+    ('公司否认已执行40%裁员计划', 'insufficient'),
+    ('晨星生物已执行40%裁员计划', 'supported'),
+    ('晨星生物否认已执行40%裁员计划', 'refuted'),
+])
+def test_execution_needs_an_issuer_when_only_one_of_two_headline_companies_has_a_count(statement, verdict):
+    item = OFFICIAL.model_copy(update={
+        'title': '晨星生物宣布裁员40%，晨光生物发布公告',
+        'snippet': statement + '。',
+    })
+    report = evaluate('晨星生物已经裁员40%。', [item])
+    result = report.claim_results[0]
+    assert (result.verdict, result.confidence) == (verdict, 'low' if verdict == 'insufficient' else 'high')
+    assert report.sources == [item]
+
+
 @pytest.mark.parametrize('separator', ['，', '。'])
 @pytest.mark.parametrize('statement', ['实际裁员40%', '随后实际裁员40%', '公司实际裁员40%'])
 def test_bare_percentage_after_multiple_issuers_is_ambiguous(separator, statement):

@@ -365,10 +365,14 @@ class _Measurement:
     separate_assertion: bool = False
 
 
-def _measurements(text: str, *, default_context: str = "") -> list[_Measurement]:
+def _measurements(
+    text: str, *, default_context: str = "", title_issuers: tuple[str, ...] = (),
+) -> list[_Measurement]:
     measurements = []
     pending_plan_denial = False
-    layoff_issuers = {default_context} if default_context else set()
+    layoff_issuers = set(title_issuers)
+    if default_context:
+        layoff_issuers.add(default_context)
     sentences = re.split(r"[。！？!?\n]", text.rstrip("。！？!?\n "))
     for sentence_index, sentence in enumerate(sentences):
         clauses = re.split(r"[，,；;]", sentence)
@@ -572,14 +576,15 @@ def _item_measurements(item: EvidenceItem) -> list[_Measurement]:
     title_subjects = extract_subject_anchors(item.title)
     if not default_context and len(title_subjects) == 1:
         default_context = title_subjects[0]
-    body = _measurements(item.snippet, default_context=default_context)
+    # A headline can name several companies even when only one has a percentage.
+    # Strip the inquiry attribution and announcement verb before counting issuers.
+    title = re.sub(r"^[^，。；：]{1,12}问询后", "", item.title)
+    title = re.sub(r"(?:已经|已)?(?:宣布|公布|发布)裁员", "裁员", title)
     company_references = {"公司", "该公司", "本公司"}
+    title_issuers = tuple(name for name in extract_subject_anchors(title) if name not in company_references)
+    body = _measurements(item.snippet, default_context=default_context, title_issuers=title_issuers)
     if any(m.layoff_action and m.context in company_references for m in body):
-        # Resolve a company reference only if the item names one entity. A heading
-        # may contain a leading inquiry attribution or repeat the announcement verb.
-        title = re.sub(r"^[^，。；：]{1,12}问询后", "", item.title)
-        title = re.sub(r"(?:已经|已)?(?:宣布|公布|发布)裁员", "裁员", title)
-        subjects = set(extract_subject_anchors(title) + extract_subject_anchors(item.snippet)) - company_references
+        subjects = set(title_issuers).union(extract_subject_anchors(item.snippet)) - company_references
         if item.source_tier == "S" and item.source_name:
             subjects.add(item.source_name)
         if len(subjects) == 1:
