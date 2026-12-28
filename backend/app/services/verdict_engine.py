@@ -529,12 +529,18 @@ def _injury_reference_scope_matches(report: str, population: str, upper_limit: b
     # A subtotal or a restricted population can be withdrawn independently.
     if "上限" in report and not upper_limit:
         return False
-    if re.search(r"(?:重伤|轻微伤|送医)(?:人数|分项)", report):
+    if re.search(r"(?:重伤|轻微伤|送医)分项", report):
         return False
-    for name, pattern in _INJURY_POPULATIONS.items():
-        if re.search(pattern, report.replace("仅限", "仅统计")):
-            return name == (population or "inclusive")
-    return True
+    # A named count is the total only when the report itself is restricted
+    # to that population. A separate, explicit restriction must also agree.
+    for word, name in (("送医", "hospital"), ("重伤", "severe"), ("轻微伤", "minor")):
+        if word + "人数" in report and population != name:
+            return False
+    return all(
+        name == (population or "inclusive")
+        for name, pattern in _INJURY_POPULATIONS.items()
+        if re.search(pattern, report.replace("仅限", "仅统计"))
+    )
 
 
 def _injury_reference_matches_report(
@@ -858,8 +864,6 @@ def _aligned_injury_totals(
                 if not (actual.corrected and index and totals and measurements[index - 1] is totals[-1][0]):
                     continue
             upper_limit = bool(_INJURY_UPPER_LIMIT.search(prefix))
-            followup = _resolve_injury_withdrawal(raw_followup, expected, population, upper_limit=upper_limit)
-            restricted = _INJURY_FOLLOWUP.match(followup)
             end = len(sentence)
             # A following sentence can refer back across subtotals, but not
             # across a new total or a different incident.
@@ -888,21 +892,23 @@ def _aligned_injury_totals(
                 if _restricts_injury_total(later_clauses[:boundary], expected, upper_limit=upper_limit):
                     continue
                 owns_followup = limit == len(sentence) and boundary == len(later_clauses)
+            tail = sentence[count.end():end]
+            scope = _injury_population(tail)
+            if scope is None or (population and scope != population) or (not population and scope not in {"", "inclusive"}):
+                continue
+            followup = _resolve_injury_withdrawal(raw_followup, expected, scope, upper_limit=upper_limit)
+            restricted = _INJURY_FOLLOWUP.match(followup)
             has_subtotal = separate_subtotal or index + 1 < len(counts)
             if owns_followup and _INJURY_TOTAL_WITHDRAWAL.match(followup):
                 continue
             if owns_followup and not upper_limit and any(
                 _INJURY_TOTAL_WITHDRAWAL.match(part) or _INJURY_FOLLOWUP.match(part)
-                for part in _injury_followup_clauses(followup, expected, population, upper_limit=False)[1:]
+                for part in _injury_followup_clauses(followup, expected, scope, upper_limit=False)[1:]
                 if part.startswith(("受伤总人数", "总人数"))
             ):
                 continue
             if (owns_followup and has_subtotal
                     and re.fullmatch(r"统计口径不(?:含|包括|包含)轻微伤(?:人员|者)?", followup)):
-                continue
-            tail = sentence[count.end():end]
-            scope = _injury_population(tail)
-            if scope is None or (population and scope != population) or (not population and scope not in {"", "inclusive"}):
                 continue
             if owns_followup and restricted:
                 # An aligned correction that both includes and excludes minor
