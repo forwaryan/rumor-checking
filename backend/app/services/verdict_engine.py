@@ -27,7 +27,7 @@ from backend.app.services.llm_verdict import llm_judge_claims
 from backend.app.services.page_fetcher import fetch_page_snippets
 from backend.app.services.production_halt import evaluate_production_halt
 from backend.app.services.question_intent import detect_trend_topic, is_broad_trend_claim
-from backend.app.services.retrieval_models import RetrievalBundle
+from backend.app.services.retrieval_models import RetrievalBundle, build_independence_key, looks_like_repost
 from backend.app.services.review_scope import review_claim_items, validate_review_claim_scope
 from backend.app.services.run_control import check_run_control
 from backend.app.services.supplemental_evidence import merge_supplemental_evidence
@@ -819,6 +819,12 @@ TIER_PRIORITY = {"S": 0, "A": 1, "B": 2, "C": 3}
 _CONDITION = re.compile(r"若|如果|假如|倘若|一旦|假设|要是|只有.+才")
 _EVENT_ALIASES = (("举办", "举行"), ("恢复", "重启"), ("开设", "设立"))
 _STOP_CLASSES = re.compile(r"停课[了过]?|停止[了过]?上课")
+_SCHOOL_NAME = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]{2,24}?(?:中学|小学|学校|大学|[一二三四五六七八九十0-9]+中)")
+_SCHOOL_WEEK = re.compile(r"[上下本](?:周|星期)")
+_SCHOOL_CLOSURE = re.compile(
+    rf"(?P<school>{_SCHOOL_NAME.pattern})(?:将|会|计划|预计)?(?:从|自|于)?"
+    rf"(?P<week>{_SCHOOL_WEEK.pattern})(?:起|开始)?(?:将|会)?(?:全面|全校)?{_STOP_CLASSES.pattern}"
+)
 _EVENT_OUTCOME = re.compile(
     r"(?:在(?:本|上|下|这|那)(?:周|月|年|季度|学期)内?)?"
     r"(?:正式|实际|真正|如期|最终|成功|顺利|完全|及时|按期)?(?:得到|得以)?"
@@ -843,11 +849,19 @@ _REPORT_QUALIFIER = re.compile(
 # Modifiers and the verifying party may intervene between them.
 _REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
 _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
+# A bare reply can refer to the immediately preceding closure. A denial with
+# its own object, school or week must be evaluated separately.
+_SCHOOL_REPLY = re.compile(
+    rf"(?:校方|该校)(?:(?:回应称|表示|称){_REPORT_REFERENCE.pattern}(?:不实|不属实)"
+    r"|(?:已|明确|正式)?(?:否认|辟谣))(?=[，,]|$)"
+)
 # A relative clause can end in a complete verb-object pair before 的.
 # In 参加了学校的学生代表大会, the possessive instead belongs to the object.
 _FOLLOWUP_PREDICATE = re.compile(
-    r"(?:(?:发放|分发)了?(?:资料|图书|讲义|手册|教材)|(?:参加|参与|观摩)了?[^，,的]*演练)$"
+    r"(?:(?:发放|分发)了?(?:资料|图书|讲义|手册|教材|宣传册|纪念品)"
+    r"|(?:参加|参与|观摩)(?P<completed>了)?[^，,的]*(?:演练|座谈会|研讨会|培训))$"
 )
+
 _FOLLOWUP_DENIAL = re.compile(
     r"(?:校方|学校|院方|医院)?(?:表示|称|明确表示|确认)?也?(?:并未|未|没有|否认)(?:曾)?(.+)"
 )
@@ -889,13 +903,43 @@ _INJURY_FOLLOWUP = re.compile(
 )
 
 
+def _school_closure_clauses(text: str, publisher: str, claim: re.Match[str]) -> list[tuple[str, str]]:
+    # Keep a direct denial with its own assertion, but separate distinct closures.
+    text = re.sub(rf"[，,。！!；;](?={_REPORT_REFERENCE.pattern})", "，", text)
+    clauses = []
+    previous_school = ""
+    previous_notice = False
+    for sentence in re.split(r"[。！？!?；;\n]", text):
+        subject = previous_school if previous_notice else publisher
+        for clause in re.split(rf"[：:]|[，,](?!{_REPORT_REFERENCE.pattern}|{_SCHOOL_REPLY.pattern})", sentence):
+            closure = _STOP_CLASSES.search(clause)
+            prefix = clause[:closure.start()] if closure else clause
+            prefix = re.sub(r"^(?:网传|传言|据称|关于|针对|根据|据)", "", prefix)
+            # Separate the announcement from what it says about the closure.
+            notice, *event = re.split(r"(?:(?:发布|下发|发出|公布)了?)?(?:通知|公告)(?:称|表示)?", prefix)
+            target = event[-1] if event else prefix
+            names = _SCHOOL_NAME.findall(target) or _SCHOOL_NAME.findall(notice)
+            if names:
+                subject = names[0] if len(names) == 1 else ""
+            elif "该校" in target:
+                subject = previous_school
+            previous_school = subject if names or "该校" in target else ""
+            previous_notice = bool(event and previous_school and not closure)
+            if not closure:
+                continue
+            weeks = _SCHOOL_WEEK.findall(target)
+            aligned = subject == claim['school'] and len(weeks) == 1 and weeks[0][0] == claim['week'][0]
+            clauses.append((clause, subject if aligned else ""))
+    return clauses
+
+
 def _injury_cutoff_attached(prefix: str) -> bool:
     # A timestamp in the count clause belongs to that count. Across a clause
     # boundary only a standalone cutoff can carry over, never a publication
     # or the closure of another incident.
     clauses = re.split(r"[，,；;]", prefix)
     if _MEASUREMENT_TIME.search(clauses[-1]):
-        return True
+        return not re.search(r"发布|刊发|发稿|播出|更新时间|发布时间|通报时间", clauses[-1])
     if len(clauses) < 2:
         return False
     previous = clauses[-2].strip()
@@ -1347,6 +1391,62 @@ def _aligned_injury_totals(
     return totals, contradictory_correction
 
 
+def _injury_cutoff(time: tuple[tuple[int, ...], ...]) -> datetime | None:
+    if len(time) != 2 or len(time[0]) != 3 or len(time[1]) not in {1, 2}:
+        return None
+    try:
+        return datetime(*time[0], *time[1])
+    except ValueError:
+        return None
+
+
+def _undated_injury_total(
+    claim_text: str, expected: _Measurement, evidence_pool: list[EvidenceItem],
+) -> tuple[str, str, str, list[EvidenceItem]]:
+    # A shared cutoff explains the reports' disagreement but cannot date the claim.
+    missing = ("insufficient", "low", "声明缺少事故伤者统计的截止时间，无法确定应核对哪次统计。", [])
+    count = _MEASUREMENT.search(claim_text)
+    if (expected.denied or expected.bounded or _INJURY_DENIAL.search(claim_text)
+            or _INJURY_UNCERTAIN_COUNT.search(claim_text[:count.start()])
+            or _injury_population(claim_text[count.end():]) not in {"", "inclusive"}):
+        return missing
+    reports = []
+    for item in evidence_pool:
+        if item.source_tier not in HIGH_TRUST_SOURCE_TIERS:
+            continue
+        measurements = _measurements(item.snippet)
+        if len(measurements) != 1:
+            continue
+        actual = measurements[0]
+        cutoff = _injury_cutoff(actual.time)
+        if cutoff is None or actual.corrected:
+            continue
+        aligned, contradictory = _aligned_injury_totals(replace(expected, time=actual.time), item.snippet, "inclusive")
+        if not contradictory and aligned == [(actual, "inclusive", False)]:
+            reports.append((actual, item, cutoff))
+    if len(reports) != 2:
+        return missing
+    (first, a, stamp), (second, b, _) = reports
+    if (first.time != second.time or first.value == second.value or expected.value not in {first.value, second.value}
+            or not a.url or not b.url or a.url == b.url):
+        return missing
+    stamp = stamp.strftime("%Y年%m月%d日%H时" + ("%M分" if len(first.time[1]) == 2 else ""))
+    return ("insufficient", "low", f"两份正文截至{stamp}的受伤总人数分别为{first.value}人和{second.value}人，"
+            "均含轻微伤。声明未给出截止时间，需核实两份通报的原始出处。", [a, b])
+
+
+def _is_followup_activity_name(action: str) -> bool:
+    modifier, separator, name = action.partition("的")
+    if not separator or not name.endswith(("班", "会", "赛", "仪式", "招募活动")):
+        return False
+    predicate = _FOLLOWUP_PREDICATE.search(modifier)
+    if not predicate:
+        return False
+    # 参加了研讨会的开幕仪式 has a complete object. A longer name such as
+    # 教师培训班开班仪式 can instead be modified by the whole preceding clause.
+    return not (predicate["completed"] and name in ("开幕仪式", "闭幕仪式", "开班仪式", "结业仪式", "筹备会"))
+
+
 class VerdictEngine:
     def evaluate(
         self,
@@ -1420,6 +1520,7 @@ class VerdictEngine:
                 claim_text=claim.claim,
                 evidence_pool=evidence_pool,
                 subject_anchors=subject_anchors,
+                retrieval_bundle=None if request.mock_evidence else retrieval_bundle,
             )
             results.append(
                 ClaimResult(
@@ -1559,6 +1660,7 @@ class VerdictEngine:
         claim_text: str,
         evidence_pool: list[EvidenceItem],
         subject_anchors: list[str],
+        retrieval_bundle: RetrievalBundle | None = None,
     ) -> tuple[str, str, str, list[EvidenceItem]]:
         normalized_claim = self._normalize_claim(claim_text)
         trend_result = self._evaluate_broad_trend_claim(
@@ -1590,6 +1692,7 @@ class VerdictEngine:
             return resolution_result
 
         claim_terms = self._extract_terms(normalized_claim)
+        school_closure = _SCHOOL_CLOSURE.match(normalized_claim)
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
         measurement_attributes = frozenset(item.attribute for item in _measurements(normalized_claim))
         generic_event = None
@@ -1646,6 +1749,7 @@ class VerdictEngine:
                 free_price_claim=free_price_claim,
                 subject_anchors=subject_anchors,
                 anchor_context=item.source_name,
+                school_closure=school_closure,
                 measurement_attributes=measurement_attributes,
                 generic_event=generic_event,
                 event=event,
@@ -1708,6 +1812,8 @@ class VerdictEngine:
         quantitative_conflict = self._detect_quantitative_conflict(
             claim_text=normalized_claim,
             evidence_pool=relevant,
+            raw_evidence=evidence_pool,
+            retrieval_bundle=retrieval_bundle,
         )
         if quantitative_conflict is not None:
             return quantitative_conflict
@@ -1950,7 +2056,31 @@ class VerdictEngine:
         return None
 
     @staticmethod
-    def _direct_event_segment(segment: str, subject: str, event: str) -> str:
+    def _unverified_confirmation(remainder: str, obj: str) -> bool:
+        # Scope qualifications before a named confirmation becomes a direct assertion.
+        for clause in remainder.split("，"):
+            reference = re.sub(r"^但(?:是)?\s*", "", clause.strip())
+            reference = re.sub(r"^(这|该|此|上述|以上|相关)(?:条|则|篇)", r"\1", reference)
+            report = _REPORT_REFERENCE.match(reference)
+            if not report:
+                continue
+            qualifier = _REPORT_QUALIFIER.search(reference)
+            if not qualifier and not _REPORT_CHECK.search(reference):
+                continue
+            if qualifier:
+                detail = re.fullmatch(
+                    r"(?:中提(?:及|到)的|所涉(?:及)?的?|称(?=另))(.+)",
+                    reference[report.end():qualifier.start()],
+                )
+                if detail and obj not in detail[1] and not re.match(
+                    r"(?:这|此|该|上述|以上|相关|全部|活动|事项|事件)", detail[1]
+                ):
+                    continue
+            return True
+        return False
+
+    @staticmethod
+    def _direct_event_segment(segment: str, subject: str, event: str, event_pattern: re.Pattern[str] | None) -> str:
         # Only the assertion outside the condition can supply a stance.
         condition = _CONDITION.search(segment)
         if condition and segment.startswith(subject) and condition.start() < len(subject):
@@ -1982,10 +2112,31 @@ class VerdictEngine:
         if _REPORT_QUALIFIER.search(action) or _REPORT_CHECK.search(action):
             return ""
         if action.startswith("后"):
-            # An unmarked relative clause can modify a separate activity.
-            # A completed predicate with an object can contain its own modifiers.
-            modifier, separator, name = action.partition("的")
-            if separator and name.endswith(("班", "会", "赛", "仪式")) and _FOLLOWUP_PREDICATE.search(modifier):
+            if _is_followup_activity_name(action):
+                if not event_pattern or not rest:
+                    return ""
+                clauses = rest.split("，")
+                for index, clause in enumerate(clauses):
+                    if subject not in clause.partition(event)[0] or not event_pattern.search(clause):
+                        continue
+                    # Keep adjacent qualifications for the usual report and polarity checks.
+                    # A different institution or a new event ends this assertion's scope.
+                    scope = [clause]
+                    for adjacent in clauses[index + 1:]:
+                        other = adjacent.strip().removeprefix(subject)
+                        # In 该消息未获清江大学证实, the institution verifies the report.
+                        # Ignore that role only for the actor boundary, keeping the full clause below.
+                        if _REPORT_REFERENCE.match(other) and _REPORT_CHECK.search(other):
+                            other = re.sub(rf"(?<=获){re.escape(subject)}(?=(?:证实|核实|确认)$)", "", other)
+                        if ENTITY_PATTERN.search(other):
+                            break
+                        has_action = any(verb in other for pair in _EVENT_ALIASES for verb in pair)
+                        if has_action and not event_pattern.search(other):
+                            break
+                        scope.append(adjacent)
+                    assertion = VerdictEngine._direct_event_segment("，".join(scope), subject, event, event_pattern)
+                    if assertion:
+                        return assertion
                 return ""
             if "的" in action and "了" not in action and not _REPORT_REFERENCE.search(action):
                 return ""
@@ -2105,6 +2256,7 @@ class VerdictEngine:
         free_price_claim: bool = False,
         subject_anchors: list[str] | None = None,
         anchor_context: str | None = None,
+        school_closure: re.Match[str] | None = None,
         measurement_attributes: frozenset[str] = frozenset(),
         generic_event: re.Pattern[str] | None = None,
         event: str = "",
@@ -2123,8 +2275,12 @@ class VerdictEngine:
         if event:
             # Keep a directly adjacent report reference with the assertion.
             segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
+        if school_closure:
+            segments = _school_closure_clauses(segment_text, anchor_context_norm, school_closure)
+        else:
+            segments = [(text, anchor_context_norm) for text in re.split(r"[。！？!?；;\n]", segment_text)]
         previous_unconfirmed = False
-        for segment in re.split(r"[。！？!?；;\n]", segment_text):
+        for segment, anchor_context_norm in segments:
             follows_unconfirmed = previous_unconfirmed
             previous_unconfirmed = False
             if measurement_attributes:
@@ -2148,10 +2304,15 @@ class VerdictEngine:
                         assertion, _, remainder = segment.replace(",", "，").partition("，")
                         for pair in _EVENT_ALIASES:
                             if event[:2] in pair and re.fullmatch(
-                                rf"(?:校方|院方)(?:随后)?(?:证实|确认){re.escape(event[2:])}"
+                                rf"(?:{re.escape(subject)}|校方|院方)(?:随后)?(?:证实|确认){re.escape(event[2:])}"
                                 rf"(?:确已|已经|已)(?:{'|'.join(pair)})",
                                 assertion.strip(),
                             ):
+                                if assertion.strip().startswith(subject) and self._unverified_confirmation(
+                                    remainder, event[2:]
+                                ):
+                                    segment = ""
+                                    break
                                 segment = subject + event + ("，" + remainder if remainder else "")
                                 break
                     segment, matches = event_pattern.subn(lambda _: event, segment)
@@ -2165,7 +2326,7 @@ class VerdictEngine:
                             for pair in _EVENT_ALIASES if event[:2] in pair for action in pair
                         ):
                             continue
-                assertion = self._direct_event_segment(segment, subject, event)
+                assertion = self._direct_event_segment(segment, subject, event, event_pattern)
                 if not assertion:
                     previous_unconfirmed = subject in segment and event in segment and bool(
                         _REPORT_CHECK.search(segment) or _REPORT_QUALIFIER.search(segment)
@@ -2189,6 +2350,8 @@ class VerdictEngine:
             if anchor_cores and not any(
                 core in segment or core in anchor_context_norm for core in anchor_cores
             ):
+                continue
+            if school_closure and not anchor_context_norm:
                 continue
             evidence_is_negative = self._contains_evidence_refutation(haystack)
             if free_price_claim:
@@ -2261,16 +2424,54 @@ class VerdictEngine:
         return [match.group(0) for match in QUANTITY_TOKEN_PATTERN.finditer(text)]
 
     @staticmethod
-    def _injury_conflict_pair(opposing: list[EvidenceItem], supporting: list[EvidenceItem]) -> list[EvidenceItem]:
-        # Prefer two distinct URLs when both sides have eligible candidates.
+    def _injury_conflict_pair(
+        opposing: list[EvidenceItem], supporting: list[EvidenceItem], bundle: RetrievalBundle | None,
+        raw_evidence: list[EvidenceItem],
+    ) -> list[EvidenceItem]:
+        # Check every record at a selected URL, including those filtered out as irrelevant.
+        records = bundle.canonical_results if bundle is not None else raw_evidence
+
+        def origin(item: EvidenceItem, other: EvidenceItem) -> str | None:
+            if not item.url.strip() or not item.source_name.strip():
+                return None
+            if looks_like_repost(item.title, item.source_name) or re.search(
+                r"转载|转引|转发|转述|援引|转自|转报", item.title + "。" + item.snippet,
+            ):
+                return None
+            rows = [row for row in records if row.url.strip() == item.url.strip()]
+            # Ignore only an exact copy of the opposite report already selected
+            # at its own URL. A third account makes the citation ambiguous.
+            matches = [row for row in rows if row.source_name == item.source_name
+                       and row.title == item.title and row.snippet == item.snippet]
+            if len(matches) != 1:
+                return None
+            if any(row.source_name != other.source_name or row.title != other.title or row.snippet != other.snippet
+                   for row in rows if row is not matches[0]):
+                return None
+            if bundle is None:
+                return build_independence_key(item.url, item.source_name)
+            if matches[0].is_repost_like:
+                return None
+            if bundle.provider_name == "replay" and not matches[0].independence_key:
+                return None
+            return matches[0].effective_independence_key
+
         for positive in supporting:
             for negative in opposing:
-                if positive.url != negative.url:
+                if positive.url.strip() == negative.url.strip() or positive.source_name.strip() == negative.source_name.strip():
+                    continue
+                if (positive.source_name.strip() in negative.title + negative.snippet
+                        or negative.source_name.strip() in positive.title + positive.snippet):
+                    continue
+                first = origin(positive, negative)
+                second = origin(negative, positive)
+                if first and second and first != second:
                     return [negative, positive]
-        return [opposing[0], supporting[0]]
+        return []
 
     def _evaluate_dated_injury_total(
         self, claim_text: str, expected: _Measurement, evidence_pool: list[EvidenceItem],
+        retrieval_bundle: RetrievalBundle | None, raw_evidence: list[EvidenceItem],
     ) -> tuple[str, str, str, list[EvidenceItem]]:
         count = _MEASUREMENT.search(claim_text)
         tail = claim_text[count.end():]
@@ -2328,14 +2529,22 @@ class VerdictEngine:
         if corrections:
             return (rejected, self._confidence_from_high_trust_hits(corrections),
                     "高可信来源明确更正了同一时点、同一统计范围的受伤总人数。", corrections[:2])
-        if comparable and differing:
-            return ("conflicting", "medium", "同一事故、同一时点和统计范围的受伤总人数存在差异。",
-                    self._injury_conflict_pair(differing, comparable))
         high_support = [item for item in supporting if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
         high_denials = [item for item in denials if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
-        if high_support and high_denials:
-            return ("conflicting", "medium", "高可信来源对该受伤总人数有明确分歧。",
-                    self._injury_conflict_pair(high_denials, high_support))
+        high_differing = [item for item in differing if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+        high_comparable = [item for item in comparable if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+        if (high_comparable and high_differing) or (high_support and high_denials):
+            pair = self._injury_conflict_pair(high_differing, high_comparable, retrieval_bundle, raw_evidence)
+            if not pair:
+                pair = self._injury_conflict_pair(high_denials, high_support, retrieval_bundle, raw_evidence)
+            if not pair:
+                return "insufficient", "low", "报道存在分歧，但无法确认两侧来自独立来源。", []
+            if _injury_cutoff(expected.time) is None:
+                return "insufficient", "low", "缺少完整有效的事故统计截止日期或时刻。", []
+            notes = "同一事故、同一时点和统计范围的受伤总人数存在差异。"
+            if retrieval_bundle is None:
+                notes += "仅能区分发布者和站点，原始信息来源仍待核实。"
+            return "conflicting", "medium", notes, pair
         if high_denials:
             return rejected, self._confidence_from_high_trust_hits(high_denials), "高可信来源明确否认该受伤总人数。", high_denials[:2]
         if high_support and ambiguous:
@@ -2349,6 +2558,8 @@ class VerdictEngine:
         *,
         claim_text: str,
         evidence_pool: list[EvidenceItem],
+        retrieval_bundle: RetrievalBundle | None = None,
+        raw_evidence: list[EvidenceItem] | None = None,
     ) -> tuple[str, str, str, list[EvidenceItem]] | None:
         claim_measurements = _measurements(claim_text)
         if not claim_measurements:
@@ -2356,8 +2567,15 @@ class VerdictEngine:
 
         first = claim_measurements[0]
         if (len(claim_measurements) == 1 and first.attribute == "injuries" and first.unit == "person"
-                and first.scope == {"total"} and first.time):
-            return self._evaluate_dated_injury_total(claim_text, first, evidence_pool)
+                and first.scope == {"total"}):
+            if first.context.endswith("事故中"):
+                first = replace(first, context=first.context.removesuffix("中"))
+            if first.time:
+                return self._evaluate_dated_injury_total(
+                    claim_text, first, evidence_pool, retrieval_bundle, raw_evidence or evidence_pool,
+                )
+            if first.context.endswith("事故"):
+                return _undated_injury_total(claim_text, first, evidence_pool)
 
         matching: list[EvidenceItem] = []
         differing: list[EvidenceItem] = []
