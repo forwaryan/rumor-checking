@@ -72,15 +72,17 @@ _MENTION = re.compile(r"网传|传言|传闻|(?:的?消息|的?说法)(?:在网�
 _DENIED_RUNNING = re.compile(r"否认了?(?:仍)?有(?:任何)?(?:产线|生产线)(?:继续|正常|仍在|在)?(?:生产|运行)")
 _DENIAL_MODIFIER = r"(?:明确|正式|再次)?"
 _REPORT_REFERENCE = r"(?:该|这条|此|这一)?(?:消息|说法)"
-_OTHER_DENIAL = re.compile(rf"(?:公司|厂|企业|集团)(?:明确|正式)?否认了?{_REPORT_REFERENCE}")
-_RESTART = re.compile(
-    r"(?:已(?:经)?|现有|又|随后|随即|重新|[一二两三四五六七八九十\d]+条)"
+_OTHER_DENIAL = re.compile(rf"(?:公司|厂|企业|集团){_DENIAL_MODIFIER}否认了?{_REPORT_REFERENCE}$")
+_RESTART_PREFIX = r"(?:已(?:经)?|现有|又|随后|随即|重新|[一二两三四五六七八九十\d]+条)"
+_RESTART_PREDICATE = (
     r"(?:有?[一二两三四五六七八九十\d]+条)?(?:生产线|产线)?(?:已(?:经)?)?(?:部分|全部|全面|复工)?"
-    r"(?:复产|恢复(?:正常)?生产|恢复运行)[了。！!，,；;]*$"
+    r"(?:复产|恢复(?:正常)?生产|恢复运行)"
 )
+_RESTART = re.compile(rf"{_RESTART_PREFIX}{_RESTART_PREDICATE}[了。！!，,；;]*$")
+_RESTART_OBJECT = re.compile(rf"{_RESTART_PREFIX}?{_RESTART_PREDICATE}")
 _RESTART_PENDING = re.compile(r"未|没有|待|拟|计划|考虑|准备|希望|争取|能否|无法|不再|否认")
 _RESTART_IN_PROGRESS = re.compile(r"正在(?:逐步|分批|部分)?(?:复产|恢复生产)")
-_PRIOR_STATE = re.compile(rf"(?:此前|一度|先是|曾经)(?:否认)?(?:已经|已)?{_SCOPE}")
+_PRIOR_STATE = re.compile(rf"(?:此前|一度|先是|曾经)(?:(?:否认)?(?:已经|已)?{_SCOPE}|{_RESTART.pattern})")
 _CURRENT_STATE = re.compile(r"^(?:目前|现在|现已|如今|随后|随即|继而|现有)")
 _FOLLOWUP = re.compile(
     rf"(?:厂方|公司)?(?:澄清)?(?:{_DENIAL_MODIFIER}否认了?(?:{_REPORT_REFERENCE})?|已?辟谣|这是谣言|(?:此|该|这条)?消息不实)"
@@ -205,6 +207,8 @@ def _reference_stance(target: str, plant: str, cutoff: date | None) -> str | Non
         if not named_first:
             predicate = re.sub(subject, "", predicate).lstrip("，,")
     predicate = re.sub(r"的?(?:消息|说法|报道|传闻)$", "", predicate).removesuffix("了")
+    if _RESTART_OBJECT.fullmatch(predicate):
+        return "refuted"
     predicate = re.sub(r"^(?:已经|已)", "", predicate)
     if predicate == "全厂停工":
         return "supported"
@@ -222,13 +226,16 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
     pending_mention = False
     historical_state = False
     previous_direct = None
+    previous_restart = False
     shared = None
     leading_time = ""
     clauses = _CLAUSES.finditer(text)
     for match in clauses:
         clause = match.group()
         follows_direct = previous_direct
+        follows_restart = previous_restart
         previous_direct = None
+        previous_restart = False
         names = _subjects(clause)
         both_factories = shared and plant in shared.groups() and clause.startswith("两厂均")
         shared = _SHARED_SUBJECT.search(clause)
@@ -239,10 +246,9 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
         statement = clause.rstrip("，,。；;！!")
         followup = _FOLLOWUP.fullmatch(statement)
         dispute = _SUPPLIER_DISPUTE.search(clause)
-        if not active and follows_direct and _OTHER_DENIAL.search(clause):
-            return None
-        quoted = _QUOTED_DENIAL.match(text, match.start()) if states else None
-        if active and (followup or dispute or quoted):
+        other_denial = not active and states and _OTHER_DENIAL.search(statement)
+        quoted = _QUOTED_DENIAL.match(text, match.start()) if states and active else None
+        if other_denial or (active and (followup or dispute or quoted)):
             # A quoted denial starts in this clause. A separate reference starts at the next one.
             reference = quoted
             if quoted:
@@ -256,9 +262,15 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
                 target = reference["target"]
                 for _ in range(target.count("，") + target.count(",") + int(not quoted)):
                     next(clauses)
+                # Another factory cannot withdraw the target's report, even when
+                # its denial explicitly names the target. Keep the object out of the body.
+                if other_denial:
+                    continue
                 follows_direct = _reference_stance(_QUOTES.sub("", target), plant, cutoff)
                 if follows_direct is None:
                     continue
+            if other_denial and follows_direct:
+                return None
             if followup and follows_direct == "refuted":
                 # A bare “消息不实” can refer to the original halt rumor. A
                 # withdrawal of the counter-report does not establish a halt.
@@ -293,6 +305,8 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
             return None
         stance = _stance(state_text)
         if stance in ("supported", "refuted") and _PRIOR_STATE.search(clause):
+            if cutoff or _CUTOFF.search(leading_time + clause):
+                return None
             historical_state = True
             continue
         if historical_state:
@@ -312,7 +326,9 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
             continue
         # Only an explicit transition can supersede an undated observation.
         transition = _CURRENT_STATE.match(clause) or text.endswith(("停产后，", "停产后,"), 0, match.start())
-        if stance == "refuted" and states == {"supported"} and not cutoff and transition:
+        resumed = stance == "refuted" and states == {"supported"}
+        stopped_again = stance == "supported" and follows_restart and _CURRENT_STATE.match(clause)
+        if not cutoff and transition and (resumed or stopped_again):
             states.clear()
             timed = timed.removeprefix("随后")
         if stance == "refuted" and _RESTART.search(clause) and cutoff and not _CUTOFF.search(timed):
@@ -341,8 +357,9 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
             continue
         if stance:
             # Only the immediately preceding direct assertion can be retracted.
+            previous_restart = stance == "refuted" and bool(_RESTART.search(clause))
             if (_DIRECT_HALT.search(clause) or _PARTIAL.search(clause)
-                    or _DENIAL.search(_QUOTES.sub("", clause)) or _RESTART.search(clause)):
+                    or _DENIAL.search(_QUOTES.sub("", clause)) or previous_restart):
                 previous_direct = stance
             states.add(stance)
             pending_mention = False

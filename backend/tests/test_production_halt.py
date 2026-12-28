@@ -111,6 +111,16 @@ def test_denial_object_uses_the_same_instant_as_the_observation(target, expected
 
 @pytest.mark.parametrize("text, expected", [
     ("此前全面停产，现在已经复产", "refuted"),
+    ("此前已经复产，目前已全面停产", "supported"),
+    ("部分产线已复产，随后又全面停产", "supported"),
+    ("此前已经复产", "insufficient"),
+    ("上周全面停产，本周复产", "insufficient"),
+    ("截至2026年3月5日12时已复产，随后又全面停产", "insufficient"),
+    ("此前已经复产，目前仍在调查停产原因", "insufficient"),
+    ("此前已经复产，南城区化工厂目前已全面停产", "insufficient"),
+    ("已经复产，全面停产", "insufficient"),
+    ("此前已经复产，目前已全面停产。厂方否认该消息，指的是已复产", "supported"),
+    ("此前已经复产，目前已全面停产。厂方否认该消息，指的是已全面停产", "refuted"),
     ("全面停产后已有两条产线复产", "refuted"),
     ("全面停产后，已有两条产线复产", "refuted"),
     ("先是全面停产，随后恢复生产", "refuted"),
@@ -621,6 +631,51 @@ def test_factory_denial_matches_the_proposition_even_after_another_fact(target, 
         assert (result.verdict, result.confidence) == ("conflicting", "medium")
         support, refute = (item, opposite) if expected == "supported" else (opposite, item)
         assert [e.url for e in result.evidence] == [support.url, refute.url]
+
+
+@pytest.mark.parametrize("target", [
+    "南城区化工厂拖欠货款", "本厂欠款", "南城区化工厂已经全面停产", "北城区化工厂已全面停产",
+    "截至2026年3月5日12时，南城区化工厂，已全面停产",
+])
+def test_other_factory_denial_with_explicit_object_preserves_target_observation(target):
+    item = SUPPORT.model_copy(update={
+        "title": "生产简报",
+        "snippet": f"北城区化工厂截至2026年3月5日12时已全面停产。南城区化工厂明确否认该消息，指的是{target}。",
+    })
+    assert evaluate(item).verdict == "supported"
+    for items in [(item, REFUTE), (REFUTE, item)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("conflicting", "medium")
+        assert [e.url for e in result.evidence] == [item.url, REFUTE.url]
+
+
+@pytest.mark.parametrize("target", [
+    "该厂已经复产", "已经复产", "复产", "本厂恢复生产", "两条生产线已恢复运行",
+    "北城区化工厂，截至2026年3月5日12时，已恢复正常生产的报道",
+])
+def test_explicit_withdrawal_of_restart_removes_only_the_counter_report(target):
+    item = REFUTE.model_copy(update={
+        "title": "生产简报",
+        "snippet": f"北城区化工厂截至2026年3月5日12时已经复产。厂方明确否认该消息，指的是{target}。",
+    })
+    assert evaluate(item).evidence == []
+    for items in [(item, SUPPORT), (SUPPORT, item)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("supported", "medium")
+        assert [e.url for e in result.evidence] == [SUPPORT.url]
+
+
+@pytest.mark.parametrize("target", ["欠款金额", "复产计划", "复产原因", "南城区化工厂已复产", "截至2026年3月5日11时已复产"])
+def test_unrelated_denial_preserves_completed_restart(target):
+    item = REFUTE.model_copy(update={
+        "title": "生产简报",
+        "snippet": f"北城区化工厂截至2026年3月5日12时已经复产。厂方否认该消息，指的是{target}。",
+    })
+    assert evaluate(item).verdict == "refuted"
+    for items in [(item, SUPPORT), (SUPPORT, item)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("conflicting", "medium")
+        assert [e.url for e in result.evidence] == [SUPPORT.url, item.url]
 
 
 @pytest.mark.parametrize("denial", [
