@@ -525,6 +525,22 @@ def test_execution_needs_an_issuer_when_only_one_of_two_headline_companies_has_a
     assert report.sources == [item]
 
 
+@pytest.mark.parametrize('snippet, verdict, confidence, probability, score', [
+    ('晨星生物已经宣布裁员40%。', 'supported', 'high', 90, 79.4),
+    ('晨星生物宣布裁员40%，公司否认已执行。随后晨光生物实际裁员40%。', 'conflicting', 'medium', 50, 50.1),
+])
+def test_bare_percentage_cites_distinct_sources_in_tier_order(snippet, verdict, confidence, probability, score):
+    claim = '晨星生物裁员40%。'
+    official = OFFICIAL.model_copy(update={'snippet': snippet})
+    media = MEDIA.model_copy(update={'snippet': claim})
+    for sources in ([official, media], [media, official]):
+        report = evaluate(claim, sources)
+        result = report.claim_results[0]
+        assert (result.verdict, result.confidence, result.truth_probability) == (verdict, confidence, probability)
+        assert report.overall_credibility_score == score
+        assert report.sources == [official, media]
+
+
 @pytest.mark.parametrize('separator', ['，', '。'])
 @pytest.mark.parametrize('statement', ['实际裁员40%', '随后实际裁员40%', '公司实际裁员40%'])
 def test_bare_percentage_after_multiple_issuers_is_ambiguous(separator, statement):

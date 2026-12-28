@@ -1025,6 +1025,8 @@ class VerdictEngine:
                     refuting.append(item)
                 continue
 
+        bare_layoff = (len(claim_measurements) == 1 and claim_measurements[0].attribute == "layoffs"
+                       and claim_measurements[0].unit == "%" and not claim_measurements[0].layoff_action)
         # For claims asserting a *current* state ("最新/近日/已经宣布"…), recency is
         # a tiebreaker within the same source tier when choosing which evidence to
         # show. Source authority remains primary and verdict logic is unchanged.
@@ -1053,6 +1055,11 @@ class VerdictEngine:
                     aligned[:2],
                 )
 
+        elif bare_layoff:
+            # Bare percentages have no recency cue, but still need a stable source order.
+            supporting.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
+            refuting.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
+
         # Only weigh a quantitative conflict against evidence we've already
         # deemed on-topic for this claim (subject-anchor + term overlap). Scanning
         # the raw pool let an unrelated source's number masquerade as a conflict —
@@ -1077,6 +1084,9 @@ class VerdictEngine:
                 confidence = self._confidence_from_high_trust_hits(refuting_high_trust)
                 return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", (refuting + supporting)[:2]
             confidence = "medium" if (supporting_high_trust or refuting_high_trust) else "low"
+            if bare_layoff:
+                # A single item may describe both an announcement and a denial of execution.
+                supporting = [item for item in supporting if item not in refuting]
             return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", (refuting + supporting)[:2]
         if refuting:
             high_trust_hits = [item for item in refuting if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
