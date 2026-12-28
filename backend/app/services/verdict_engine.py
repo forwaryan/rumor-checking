@@ -1996,14 +1996,26 @@ class VerdictEngine:
             return ""
         if action.startswith("后"):
             if _is_followup_activity_name(action):
-                # Recheck only a complete, explicitly attributed assertion.
-                # A single clause has no remaining comma-separated tail.
-                if event_pattern and rest:
-                    for clause in rest.split("，"):
-                        if subject in clause.partition(event)[0] and event_pattern.search(clause):
-                            assertion = VerdictEngine._direct_event_segment(clause, subject, event, event_pattern)
-                            if assertion:
-                                return assertion
+                if not event_pattern or not rest:
+                    return ""
+                clauses = rest.split("，")
+                for index, clause in enumerate(clauses):
+                    if subject not in clause.partition(event)[0] or not event_pattern.search(clause):
+                        continue
+                    # Keep adjacent qualifications for the usual report and polarity checks.
+                    # A different institution or a new event ends this assertion's scope.
+                    scope = [clause]
+                    for adjacent in clauses[index + 1:]:
+                        other = adjacent.strip().removeprefix(subject)
+                        if ENTITY_PATTERN.search(other):
+                            break
+                        has_action = any(verb in other for pair in _EVENT_ALIASES for verb in pair)
+                        if has_action and not event_pattern.search(other):
+                            break
+                        scope.append(adjacent)
+                    assertion = VerdictEngine._direct_event_segment("，".join(scope), subject, event, event_pattern)
+                    if assertion:
+                        return assertion
                 return ""
             if "的" in action and "了" not in action and not _REPORT_REFERENCE.search(action):
                 return ""
