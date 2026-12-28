@@ -7,11 +7,9 @@
 $ErrorActionPreference = 'Stop'
 
 function Assert-NodeVersion {
-    $nodeVersion = (& node -v).TrimStart('v')
-    $version = [Version]$nodeVersion
-    $minimum = [Version]'18.18.0'
-    if ($version -lt $minimum) {
-        throw "Node.js $nodeVersion is too old. Required: >= 18.18.0"
+    & node (Join-Path $scriptDir 'scripts/check-node-version.js')
+    if ($LASTEXITCODE -ne 0) {
+        throw "Node.js version check failed."
     }
 }
 

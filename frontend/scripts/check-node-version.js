@@ -1,45 +1,23 @@
-var version = process.versions && process.versions.node ? process.versions.node : "";
-var parts = version.split(".").map(function (part) {
-  return parseInt(part, 10) || 0;
-});
+var version = process.versions.node;
+var parts = version.split(".").map(Number);
+var major = parts[0];
+var minor = parts[1];
 
-function compare(left, right) {
-  for (var i = 0; i < Math.max(left.length, right.length); i += 1) {
-    var leftValue = left[i] || 0;
-    var rightValue = right[i] || 0;
-    if (leftValue > rightValue) {
-      return 1;
-    }
-    if (leftValue < rightValue) {
-      return -1;
-    }
-  }
-  return 0;
-}
+// Vite requires newer Node 20/22 releases, and Vitest excludes Node 21 and 23.
+var supported =
+  (major === 20 && minor >= 19) ||
+  (major === 22 && minor >= 12) ||
+  major >= 24;
 
-var minimum = [18, 18, 0];
-var recommended = [20, 9, 0];
-
-if (!version || compare(parts, minimum) < 0) {
+if (!supported) {
   console.error(
     [
-      "Node.js version too old for this frontend.",
-      "Detected: " + (version || "unknown"),
-      "Required: >= 18.18.0",
-      "Recommended: >= 20.9.0",
+      "Unsupported Node.js version for this frontend.",
+      "Detected: " + version,
+      "Required: " + require("../package.json").engines.node,
       "If you are on Windows with a WSL workspace, use frontend/run-local-windows-checks.ps1",
       "or frontend/start-local-windows.ps1 from a Windows shell.",
     ].join("\n")
   );
   process.exit(1);
-}
-
-if (compare(parts, recommended) < 0) {
-  console.warn(
-    [
-      "Node.js version meets the minimum requirement but is below the recommended baseline.",
-      "Detected: " + version,
-      "Recommended: >= 20.9.0",
-    ].join("\n")
-  );
 }
