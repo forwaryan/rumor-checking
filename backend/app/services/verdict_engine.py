@@ -453,6 +453,7 @@ _CONDITION = re.compile(r"若|如果|假如|倘若|一旦|假设|要是|只有.+
 _EVENT_ALIASES = (("举办", "举行"), ("恢复", "重启"), ("开设", "设立"))
 _STOP_CLASSES = re.compile(r"停课[了过]?|停止[了过]?上课")
 _EVENT_OUTCOME = re.compile(
+    r"(?:在(?:本|上|下|这|那)(?:周|月|年|季度|学期)内?)?"
     r"(?:正式|实际|真正|如期|最终|成功|顺利|完全|及时|按期)?(?:得到|得以)?"
     r"(?:发生|实现|成真|落实|举行|举办|开展|实施|执行|落地|兑现|达成)"
     r"(?:过(?:任何一次)?|到位)?"
@@ -462,7 +463,8 @@ _UNCONFIRMED = re.compile(
 )
 _OTHER_ACTION_WITH_OBJECT = re.compile(
     r"(?:正式|实际|真正|如期|最终|成功|顺利|及时)?"
-    r"(?:影响|要求|让|促成|增加|增设|扩建|安排|组织|举行|举办|取消|关闭|开设|恢复|提供|发布|调整).+"
+    r"(?:影响|要求|让|促成|增加|增设|扩建|安排|组织|举行|举办|取消|关闭|开设|恢复|提供|发布|调整"
+    r"|收取|改变|延长|占用).+"
 )
 _COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PATTERN.pattern)
 _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
@@ -1044,9 +1046,14 @@ class VerdictEngine:
                 return re.compile(
                     rf"(?:{left}|{right})[了过]?{modifier}{re.escape(obj)}{service}"
                     r"(?=了?(?:$|[，,：:、\s]|并|而是|也未|未|没有|和|或|当天|的?(?:消息|报道|说法|传闻)"
-                    r"|后(?=又|再|已|随即|公开|公布|发布|发放|分发|举行|举办|组织)"
+                    r"|后(?=又|再|已|随即|公开|公布|发布|发放|分发|举行|举办"
+                    # A participant and a second verb make the activity an
+                    # independent predicate, even if it ends in 培训 or 演练.
+                    r"|组织[^，,]+?(?:参加|参与|开展|进行|接受|出席|举办|举行)[^，,]"
+                    r"|组织(?![^，,]*(?:培训|研讨会|调研会|演练|课程|会议))"
+                    r"|向[^，,]+?(?:发放|分发|公布|发布)[^，,])"
                     r"|现场(?=座无虚席|已|有|出现|反响|气氛热烈|人头攒动|掌声)))"
-                    r"(?!(?:后组织|现场)[^，,]*(?:培训|研讨会|调研会|演练|课程|会议))"
+                    r"(?!现场[^，,]*(?:培训|研讨会|调研会|演练|课程|会议))"
                 )
         return None
 
@@ -1080,7 +1087,7 @@ class VerdictEngine:
             return ""
         # A predicate with its own object can end in the same verb as an
         # event denial. Match the entire predicate before isolating it.
-        denial = re.match(r"(?:也|并)?(?:未|没有)([^，,]+)", tail)
+        denial = re.match(r"(?:也|并)?(?:未能?|没有)([^，,]+)", tail)
         if denial and event not in tail:
             predicate = denial[1].strip()
             if _UNCONFIRMED.fullmatch(predicate):
