@@ -27,7 +27,7 @@ from backend.app.services.llm_verdict import llm_judge_claims
 from backend.app.services.page_fetcher import fetch_page_snippets
 from backend.app.services.production_halt import evaluate_production_halt
 from backend.app.services.question_intent import detect_trend_topic, is_broad_trend_claim
-from backend.app.services.retrieval_models import RetrievalBundle
+from backend.app.services.retrieval_models import RetrievalBundle, build_independence_key, looks_like_repost
 from backend.app.services.review_scope import review_claim_items, validate_review_claim_scope
 from backend.app.services.run_control import check_run_control
 from backend.app.services.supplemental_evidence import merge_supplemental_evidence
@@ -894,7 +894,7 @@ def _injury_cutoff_attached(prefix: str) -> bool:
     # or the closure of another incident.
     clauses = re.split(r"[，,；;]", prefix)
     if _MEASUREMENT_TIME.search(clauses[-1]):
-        return True
+        return not re.search(r"发布|刊发|发稿|播出|更新时间|发布时间|通报时间", clauses[-1])
     if len(clauses) < 2:
         return False
     previous = clauses[-2].strip()
@@ -1346,6 +1346,50 @@ def _aligned_injury_totals(
     return totals, contradictory_correction
 
 
+def _injury_cutoff(time: tuple[tuple[int, ...], ...]) -> datetime | None:
+    if len(time) != 2 or len(time[0]) != 3 or len(time[1]) not in {1, 2}:
+        return None
+    try:
+        return datetime(*time[0], *time[1])
+    except ValueError:
+        return None
+
+
+def _undated_injury_total(
+    claim_text: str, expected: _Measurement, evidence_pool: list[EvidenceItem],
+) -> tuple[str, str, str, list[EvidenceItem]]:
+    # A shared cutoff explains the reports' disagreement but cannot date the claim.
+    missing = ("insufficient", "low", "声明缺少事故伤者统计的截止时间，无法确定应核对哪次统计。", [])
+    count = _MEASUREMENT.search(claim_text)
+    if (expected.denied or expected.bounded or _INJURY_DENIAL.search(claim_text)
+            or _INJURY_UNCERTAIN_COUNT.search(claim_text[:count.start()])
+            or _injury_population(claim_text[count.end():]) not in {"", "inclusive"}):
+        return missing
+    reports = []
+    for item in evidence_pool:
+        if item.source_tier not in HIGH_TRUST_SOURCE_TIERS:
+            continue
+        measurements = _measurements(item.snippet)
+        if len(measurements) != 1:
+            continue
+        actual = measurements[0]
+        cutoff = _injury_cutoff(actual.time)
+        if cutoff is None or actual.corrected:
+            continue
+        aligned, contradictory = _aligned_injury_totals(replace(expected, time=actual.time), item.snippet, "inclusive")
+        if not contradictory and aligned == [(actual, "inclusive", False)]:
+            reports.append((actual, item, cutoff))
+    if len(reports) != 2:
+        return missing
+    (first, a, stamp), (second, b, _) = reports
+    if (first.time != second.time or first.value == second.value or expected.value not in {first.value, second.value}
+            or not a.url or not b.url or a.url == b.url):
+        return missing
+    stamp = stamp.strftime("%Y年%m月%d日%H时" + ("%M分" if len(first.time[1]) == 2 else ""))
+    return ("insufficient", "low", f"两份正文截至{stamp}的受伤总人数分别为{first.value}人和{second.value}人，"
+            "均含轻微伤。声明未给出截止时间，需核实两份通报的原始出处。", [a, b])
+
+
 class VerdictEngine:
     def evaluate(
         self,
@@ -1419,6 +1463,7 @@ class VerdictEngine:
                 claim_text=claim.claim,
                 evidence_pool=evidence_pool,
                 subject_anchors=subject_anchors,
+                retrieval_bundle=None if request.mock_evidence else retrieval_bundle,
             )
             results.append(
                 ClaimResult(
@@ -1558,6 +1603,7 @@ class VerdictEngine:
         claim_text: str,
         evidence_pool: list[EvidenceItem],
         subject_anchors: list[str],
+        retrieval_bundle: RetrievalBundle | None = None,
     ) -> tuple[str, str, str, list[EvidenceItem]]:
         normalized_claim = self._normalize_claim(claim_text)
         trend_result = self._evaluate_broad_trend_claim(
@@ -1707,6 +1753,7 @@ class VerdictEngine:
         quantitative_conflict = self._detect_quantitative_conflict(
             claim_text=normalized_claim,
             evidence_pool=relevant,
+            retrieval_bundle=retrieval_bundle,
         )
         if quantitative_conflict is not None:
             return quantitative_conflict
@@ -2233,16 +2280,50 @@ class VerdictEngine:
         return [match.group(0) for match in QUANTITY_TOKEN_PATTERN.finditer(text)]
 
     @staticmethod
-    def _injury_conflict_pair(opposing: list[EvidenceItem], supporting: list[EvidenceItem]) -> list[EvidenceItem]:
-        # Prefer two distinct URLs when both sides have eligible candidates.
+    def _injury_conflict_pair(
+        opposing: list[EvidenceItem], supporting: list[EvidenceItem], bundle: RetrievalBundle | None,
+    ) -> list[EvidenceItem]:
+        # Check the selected reports, not the diversity of the whole search.
+        # Mock evidence has no upstream identifier. Its publisher/domain is only a proxy.
+        def origin(item: EvidenceItem, other: EvidenceItem) -> str | None:
+            if not item.url.strip() or not item.source_name.strip():
+                return None
+            if looks_like_repost(item.title, item.source_name) or re.search(
+                r"转载|转引|转发|转述|援引|转自|转报", item.title + "。" + item.snippet,
+            ):
+                return None
+            if bundle is None:
+                return build_independence_key(item.url, item.source_name)
+            rows = [row for row in bundle.canonical_results if row.url == item.url]
+            # Ignore only an exact copy of the opposite report already selected
+            # at its own URL. A third account makes the citation ambiguous.
+            matches = [row for row in rows if row.source_name == item.source_name
+                       and row.title == item.title and row.snippet == item.snippet]
+            if len(matches) != 1 or matches[0].is_repost_like:
+                return None
+            if any(row.source_name != other.source_name or row.title != other.title or row.snippet != other.snippet
+                   for row in rows if row is not matches[0]):
+                return None
+            if bundle.provider_name == "replay" and not matches[0].independence_key:
+                return None
+            return matches[0].effective_independence_key
+
         for positive in supporting:
             for negative in opposing:
-                if positive.url != negative.url:
+                if positive.url.strip() == negative.url.strip() or positive.source_name.strip() == negative.source_name.strip():
+                    continue
+                if (positive.source_name.strip() in negative.title + negative.snippet
+                        or negative.source_name.strip() in positive.title + positive.snippet):
+                    continue
+                first = origin(positive, negative)
+                second = origin(negative, positive)
+                if first and second and first != second:
                     return [negative, positive]
-        return [opposing[0], supporting[0]]
+        return []
 
     def _evaluate_dated_injury_total(
         self, claim_text: str, expected: _Measurement, evidence_pool: list[EvidenceItem],
+        retrieval_bundle: RetrievalBundle | None,
     ) -> tuple[str, str, str, list[EvidenceItem]]:
         count = _MEASUREMENT.search(claim_text)
         tail = claim_text[count.end():]
@@ -2300,14 +2381,22 @@ class VerdictEngine:
         if corrections:
             return (rejected, self._confidence_from_high_trust_hits(corrections),
                     "高可信来源明确更正了同一时点、同一统计范围的受伤总人数。", corrections[:2])
-        if comparable and differing:
-            return ("conflicting", "medium", "同一事故、同一时点和统计范围的受伤总人数存在差异。",
-                    self._injury_conflict_pair(differing, comparable))
         high_support = [item for item in supporting if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
         high_denials = [item for item in denials if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
-        if high_support and high_denials:
-            return ("conflicting", "medium", "高可信来源对该受伤总人数有明确分歧。",
-                    self._injury_conflict_pair(high_denials, high_support))
+        high_differing = [item for item in differing if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+        high_comparable = [item for item in comparable if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+        if (high_comparable and high_differing) or (high_support and high_denials):
+            pair = self._injury_conflict_pair(high_differing, high_comparable, retrieval_bundle)
+            if not pair:
+                pair = self._injury_conflict_pair(high_denials, high_support, retrieval_bundle)
+            if not pair:
+                return "insufficient", "low", "报道存在分歧，但无法确认两侧来自独立来源。", []
+            if _injury_cutoff(expected.time) is None:
+                return "insufficient", "low", "缺少完整有效的事故统计截止日期或时刻。", []
+            notes = "同一事故、同一时点和统计范围的受伤总人数存在差异。"
+            if retrieval_bundle is None:
+                notes += "仅能区分发布者和站点，原始信息来源仍待核实。"
+            return "conflicting", "medium", notes, pair
         if high_denials:
             return rejected, self._confidence_from_high_trust_hits(high_denials), "高可信来源明确否认该受伤总人数。", high_denials[:2]
         if high_support and ambiguous:
@@ -2321,6 +2410,7 @@ class VerdictEngine:
         *,
         claim_text: str,
         evidence_pool: list[EvidenceItem],
+        retrieval_bundle: RetrievalBundle | None = None,
     ) -> tuple[str, str, str, list[EvidenceItem]] | None:
         claim_measurements = _measurements(claim_text)
         if not claim_measurements:
@@ -2328,8 +2418,13 @@ class VerdictEngine:
 
         first = claim_measurements[0]
         if (len(claim_measurements) == 1 and first.attribute == "injuries" and first.unit == "person"
-                and first.scope == {"total"} and first.time):
-            return self._evaluate_dated_injury_total(claim_text, first, evidence_pool)
+                and first.scope == {"total"}):
+            if first.context.endswith("事故中"):
+                first = replace(first, context=first.context.removesuffix("中"))
+            if first.time:
+                return self._evaluate_dated_injury_total(claim_text, first, evidence_pool, retrieval_bundle)
+            if first.context.endswith("事故"):
+                return _undated_injury_total(claim_text, first, evidence_pool)
 
         matching: list[EvidenceItem] = []
         differing: list[EvidenceItem] = []
