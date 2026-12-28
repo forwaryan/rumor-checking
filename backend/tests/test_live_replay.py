@@ -309,11 +309,29 @@ def test_injury_conflict_needs_two_independent_high_trust_reports(injury_totals,
         assert not result["evidence"]
 
 
-def test_injury_conflict_rejects_ambiguous_url_and_unverified_replay_origins(injury_totals):
+@pytest.mark.parametrize("incident", ["事故截至", "事故中截至"])
+@pytest.mark.parametrize("denial", [False, True])
+def test_injury_conflict_checks_every_summary_at_selected_urls(injury_totals, incident, denial):
     first, second = injury_totals.retrieval_results
+    claim = injury_totals.raw_input.replace("事故截至", incident)
+    if denial:
+        second = dict(second, snippet=first["snippet"].replace("为5人", "并非5人"))
     collision = dict(first, result_id="collision", snippet=first["snippet"].replace("5人", "4人"))
-    for rows in ([first, collision, second], [first, dict(second, origin_id="")],
-                 [dict(first, origin_id=""), dict(second, origin_id="")]):
+    unrelated = dict(collision, title="白港天气", snippet="白港明天晴。", source_name="气象台", source_tier="C")
+    for third in (collision, unrelated):
+        assert_injury_verdict(injury_totals, [first, second, third], "insufficient", "low", [], claim=claim)
+    copy = dict(second, result_id="copy", url=first["url"])
+    assert_injury_verdict(injury_totals, [first, second, copy], "conflicting", "medium", [first, second], claim=claim)
+    withdrawn = dict(second, snippet=second["snippet"] + "上述总人数已撤回。")
+    assert_injury_verdict(injury_totals, [first, withdrawn], "supported", "high", [first], claim=claim)
+    assert_injury_verdict(injury_totals, [first], "supported", "high", [first], claim=claim)
+    verdict, confidence = ("refuted", "high") if denial else ("insufficient", "low")
+    assert_injury_verdict(injury_totals, [second], verdict, confidence, [second], claim=claim)
+
+
+def test_injury_conflict_rejects_unverified_replay_origins(injury_totals):
+    first, second = injury_totals.retrieval_results
+    for rows in ([first, dict(second, origin_id="")], [dict(first, origin_id=""), dict(second, origin_id="")]):
         for items in (rows, rows[::-1]):
             result = _replay_one(replace(injury_totals, retrieval_results=items))[0]
             assert (result["verdict"], result["confidence"]) == ("insufficient", "low")
