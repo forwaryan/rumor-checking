@@ -310,6 +310,13 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     ('北川市教育局', '北川中学本周发布通知称下周起全面停课一个月消息不实。', 'refuted'),
     ('北川市教育局', '北川中学下周发布通知称北川二中下周起全面停课一个月消息不实。', 'insufficient'),
     ('北川市教育局', '北川中学下周起全面停课一个月，消息不实。', 'refuted'),
+    ('北川市教育局', '网传北川中学下周起全面停课一个月，校方回应称该消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，校方明确否认收费。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，校方明确否认北川二中停课。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，校方表示本周停课消息不实。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，北川二中下周停课，校方已辟谣。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，北川中学本周停课，校方明确否认。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月。北川二中发布通知。该校表示消息不实。', 'supported'),
     ('北川市教育局', '网传北川中学本周起全面停课一个月消息不实，学校本周正常上课。', 'insufficient'),
     ('北川市教育局', '网传北川中学本周起全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
     ('北川市教育局', '网传北川中学全面停课一个月消息不实。', 'insufficient'),
@@ -334,6 +341,30 @@ def test_school_closure_requires_same_school_and_week(publisher, snippet, expect
     assert results[0].confidence == ('low' if expected == 'insufficient' else 'high')
     if expected != 'insufficient':
         assert [e.url for e in results[0].evidence] == [item.url]
+
+
+@pytest.mark.parametrize('publisher', ['北川市教育局', '北川中学'])
+@pytest.mark.parametrize('reply', [
+    '校方称消息不实', '校方表示消息不实', '校方明确否认', '校方已辟谣', '校方回应称该消息不实',
+])
+@pytest.mark.parametrize('order', [(0,), (0, 1), (1, 0)])
+def test_school_closure_keeps_adjacent_denial(publisher, reply, order):
+    claim = '北川中学将从下周起全面停课一个月。'
+    assertion = '北川中学下周起全面停课一个月'
+    items = [
+        EvidenceItem(
+            title='校方通知', snippet=snippet, source_name=publisher, source_tier='S',
+            url=f'https://example.com/{index}', published_at='2026-03-07', relevance_reason='停课通知',
+        )
+        for index, snippet in enumerate([f'{assertion}，{reply}。', f'{assertion}。'])
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[items[i] for i in order]),
+        event=NormalizedEvent(title=claim, raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert (results[0].verdict, results[0].confidence) == ('refuted', 'high')
+    assert [e.url for e in results[0].evidence] == [items[0].url]
 
 
 @pytest.mark.parametrize('reverse', [False, True])

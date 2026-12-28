@@ -849,6 +849,12 @@ _REPORT_QUALIFIER = re.compile(
 # Modifiers and the verifying party may intervene between them.
 _REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
 _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
+# A bare reply can refer to the immediately preceding closure. A denial with
+# its own object, school or week must be evaluated separately.
+_SCHOOL_REPLY = re.compile(
+    rf"(?:校方|该校)(?:(?:回应称|表示|称){_REPORT_REFERENCE.pattern}(?:不实|不属实)"
+    r"|(?:已|明确|正式)?(?:否认|辟谣))(?=[，,]|$)"
+)
 # A relative clause can end in a complete verb-object pair before 的.
 # In 参加了学校的学生代表大会, the possessive instead belongs to the object.
 _FOLLOWUP_PREDICATE = re.compile(
@@ -902,7 +908,7 @@ def _school_closure_clauses(text: str, publisher: str, claim: re.Match[str]) -> 
     previous_notice = False
     for sentence in re.split(r"[。！？!?；;\n]", text):
         subject = previous_school if previous_notice else publisher
-        for clause in re.split(rf"[：:]|[，,](?!{_REPORT_REFERENCE.pattern})", sentence):
+        for clause in re.split(rf"[：:]|[，,](?!{_REPORT_REFERENCE.pattern}|{_SCHOOL_REPLY.pattern})", sentence):
             closure = _STOP_CLASSES.search(clause)
             prefix = clause[:closure.start()] if closure else clause
             prefix = re.sub(r"^(?:网传|传言|据称|关于|针对|根据|据)", "", prefix)
