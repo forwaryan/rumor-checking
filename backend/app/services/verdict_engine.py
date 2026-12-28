@@ -268,9 +268,10 @@ _LAYOFF_EXECUTION = re.compile(
 _LAYOFF_NOT_EXECUTED = re.compile(
     r"(?:但|但仍|却)?(?:否认(?:已经|已)?|尚未|并未|未曾|未|没有)(?:执行|实施)(?:该计划|该安排)?\s*$"
 )
-_LAYOFF_FOLLOWUP = re.compile(
-    r"(?:该|本)?公司(?:回应|表示|称)?(?:已|已经)?|(?:该|此|上述|相关)?(?:说法|消息|传言|报道|传闻)"
+_LAYOFF_REFERENCE = re.compile(
+    r"(?:但|不过|然而|却)?(?:该|这一|此|上述|相关)?(?:说法|消息|传言|报道|传闻|比例|数字)"
 )
+_LAYOFF_FOLLOWUP = re.compile(r"(?:该|本)?公司(?:回应|表示|称)?(?:已|已经)?")
 
 
 def _layoff_followup(clause: str, context: str) -> str:
@@ -280,12 +281,20 @@ def _layoff_followup(clause: str, context: str) -> str:
         return ""
     if context and clause.startswith(context):
         return clause[len(context):]
-    reference = _LAYOFF_FOLLOWUP.match(clause)
+    reference = _LAYOFF_FOLLOWUP.match(clause) or _LAYOFF_REFERENCE.match(clause)
     if reference:
         return clause[reference.end():]
-    if _LAYOFF_UNCONFIRMED.match(clause) or _LAYOFF_NOT_EXECUTED.fullmatch(clause):
+    if _LAYOFF_UNCONFIRMED.match(clause.removeprefix("但")) or _LAYOFF_NOT_EXECUTED.fullmatch(clause):
         return clause
     return ""
+
+
+def _postposed_layoff_actor(suffix: str) -> str | None:
+    """Distinguish an absent actor from an explicit but unresolved reference."""
+    actor = re.fullmatch(r"的?是(.*)", suffix.strip())
+    if not actor:
+        return None
+    return actor[1] if ENTITY_PATTERN.fullmatch(actor[1]) else ""
 
 
 def _layoff_speaker(clause: str) -> str:
@@ -301,11 +310,16 @@ def _execution_denial_still_applies(remainder: str, context: str, *, generic_iss
     new_plan = False
     second_layoff_plan = False
     speaker = ""
+    foreign_actor = False
     for part in re.split(r"[，,；;]|(?<=。)", remainder):
         text = part.removesuffix("。").strip()
         previous_speaker = speaker
         speaker = "" if part.endswith("。") else _layoff_speaker(text)
+        previous_foreign_actor, foreign_actor = foreign_actor, False
         if _LAYOFF_UNCONFIRMED.search(text):
+            # An adjacent qualification of a named foreign count cannot qualify the original denial.
+            if previous_foreign_actor and context not in text and not re.search(r"否认|原计划", text):
+                continue
             return False
         if not text:
             continue
@@ -323,8 +337,13 @@ def _execution_denial_still_applies(remainder: str, context: str, *, generic_iss
             same_issuer = False
         # Only an explicitly different issuer in this clause can exclude its count.
         # A preceding foreign issuer cannot resolve a later omitted subject.
-        if "裁员" in predicate and _MEASUREMENT.search(predicate) and (not other_issuer or generic_issuer):
-            return False
+        if "裁员" in predicate and (count := _MEASUREMENT.search(predicate)):
+            actor = _postposed_layoff_actor(predicate[count.end():])
+            if actor is not None:
+                other_issuer = bool(actor and actor != context)
+                foreign_actor = other_issuer
+            if not other_issuer or generic_issuer:
+                return False
         if other_issuer or text.startswith(("此前", "去年")):
             continue
         if re.fullmatch(r"(?:已|已经)?(?:宣布|公布|发布).+计划", predicate):
@@ -334,7 +353,7 @@ def _execution_denial_still_applies(remainder: str, context: str, *, generic_iss
             predicate = predicate.replace("第一份裁员计划", "原计划")
         # Repeating the issuer does not identify which of its plans is meant.
         # Only an explicit reference to the original plan can restore that link.
-        stage = r"第[一二三四五六七八九十百零两\d]+阶段"
+        stage = r"(?:第[一二三四五六七八九十百零两\d]+|首个?|(?:最[初后]|[上下])(?:一个)?)阶段"
         if new_plan and not re.search(rf"^原计划|原计划(?:中?的{stage})?$", predicate):
             continue
         plan = r"(?:该计划|该安排|本次裁员计划|该裁员计划|原计划)"
@@ -522,7 +541,12 @@ def _measurements(
                         subject = _measurement_context(prefix[:execution.start()])
                         qualified_subject = subject.startswith(("次日", "随后"))
                         subject = re.sub(r"^(?:次日|随后)", "", subject)
-                        if not subject and index:
+                        # A postposed actor takes precedence over the speaker of the report.
+                        actor = _postposed_layoff_actor(clause[match.end():local_end])
+                        if actor is not None:
+                            subject = actor
+                            qualified_subject = not subject
+                        elif not subject and index:
                             subject = _layoff_speaker(clauses[index - 1])
                         if not subject or subject in {"公司", "本公司", "该公司"}:
                             # A new sentence cannot borrow the headline issuer after a subject switch.
@@ -543,6 +567,10 @@ def _measurements(
                     # Reuse the sentence-level rebuttal vocabulary within the measured
                     # assertion. A comment on implementation does not negate publication.
                     qualifier = _layoff_followup(following, context)
+                    if layoff_action == "execution" and not following and sentence_index + 1 < len(sentences):
+                        next_clause = re.split(r"[，,；;]", sentences[sentence_index + 1], maxsplit=1)[0].strip()
+                        if _LAYOFF_REFERENCE.match(next_clause):
+                            qualifier = _layoff_followup(next_clause, context)
                     assertion = local + qualifier
                     if layoff_action == "announcement":
                         assertion = _LAYOFF_NOT_EXECUTED.sub("", assertion)
