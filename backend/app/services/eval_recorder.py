@@ -180,6 +180,8 @@ def bundle_from_snapshot(snapshot: EvalSnapshot):
                 published_at=r.get("published_at", ""),
                 snippet=r.get("snippet", ""),
                 source_tier=r.get("source_tier", "C"),
+                independence_key=(r.get("origin_id") or "").strip() or None,
+                duplicate_of=r.get("duplicate_of"),
                 provider_name="replay",
             )
         )
