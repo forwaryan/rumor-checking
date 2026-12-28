@@ -118,6 +118,18 @@ def _result(
     ('石桥大学举办讲座', '石桥大学举办讲座后组织学生参加了学校的志愿者招募会。', 'supported'),
     ('石桥大学举办讲座', '石桥大学举办讲座后组织学生参加了由学校举办的教师座谈会。', 'supported'),
     ('石桥大学举办讲座', '石桥大学举办讲座后组织学生参加了学校的师生交流会。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后向学生发放了宣传册的志愿者招募会。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后向学生分发了纪念品的老师培训班。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后组织学生参加了座谈会的教师培训班。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后组织学生参加了研讨会的教师培训班。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后组织学生参加了消防培训的教师座谈会。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后向学生发放了资料的志愿者招募活动。', 'insufficient'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后向学生发放了宣传册。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后向学生分发了纪念品。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后组织学生参加了座谈会。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后组织学生参加了消防培训。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后向学生发放了志愿者招募活动的资料。', 'supported'),
+    ('石桥大学举办讲座', '石桥大学举办讲座后向学生发放了新编的宣传册。', 'supported'),
     ('石桥大学举办讲座', '石桥大学举办讲座后向学生发放了资料的老师培训班。', 'insufficient'),
     ('石桥大学举办讲座', '石桥大学举办讲座后向学生发放了资料的辅导员培训班。', 'insufficient'),
     ('石桥大学举办讲座', '石桥大学举办讲座后向学生发放了资料的讲师培训班。', 'insufficient'),
@@ -293,6 +305,209 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     assert {e.url for e in result.evidence} == (set() if expected == 'insufficient' else {item.url})
 
 
+@pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
+    ('北川市教育局', '网传全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
+    ('北川市教育局', '网传全面停课一个月消息不实，北川市所有中学下周正常上课。', 'insufficient'),
+    ('北川中学', '网传北川二中下周起全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
+    ('北川中学', '网传北川二中下周起全面停课一个月消息不实。', 'insufficient'),
+    ('北川中学', '北川二中发布通知，下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川中学', '北川市所有中学下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川市教育局', '北川中学发布通知，下周起全面停课一个月的消息不实。', 'refuted'),
+    ('北川中学', '北川二中发布通知，该校下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川中学', '北川二中发布通知。该校下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川中学', '北川二中发布通知。下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川中学', '北川二中发布通知。另有消息。该校下周起全面停课一个月的消息不实。', 'insufficient'),
+    ('北川中学', '北川二中发布通知。北川中学下周起全面停课一个月的消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学发布通知。该校下周起全面停课一个月的消息不实。', 'refuted'),
+    ('北川市教育局', '据北川中学通知，下周起全面停课一个月的消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，北川二中下周起全面停课一个月的消息不实。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，北川中学本周起全面停课一个月的消息不实。', 'supported'),
+    ('北川市教育局', '北川中学本周起全面停课一个月的消息不实，下周起全面停课一个月。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月的消息不实，北川二中下周起全面停课一个月。', 'refuted'),
+    ('北川市教育局', '北川中学下周发布通知称全面停课一个月消息不实。', 'insufficient'),
+    ('北川市教育局', '北川中学本周发布通知称下周起全面停课一个月消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学下周发布通知称北川二中下周起全面停课一个月消息不实。', 'insufficient'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，消息不实。', 'refuted'),
+    ('北川市教育局', '网传北川中学下周起全面停课一个月，校方回应称该消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，校方明确否认收费。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，校方明确否认北川二中停课。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，校方表示本周停课消息不实。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，北川二中下周停课，校方已辟谣。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月，北川中学本周停课，校方明确否认。', 'supported'),
+    ('北川市教育局', '北川中学下周起全面停课一个月。北川二中发布通知。该校表示消息不实。', 'supported'),
+    ('北川市教育局', '网传北川中学本周起全面停课一个月消息不实，学校本周正常上课。', 'insufficient'),
+    ('北川市教育局', '网传北川中学本周起全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
+    ('北川市教育局', '网传北川中学全面停课一个月消息不实。', 'insufficient'),
+    ('北川市教育局', '网传北川中学全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
+    ('北川市教育局', '网传北川中学下周起全面停课一个月消息不实，学校下周正常上课。', 'refuted'),
+    ('北川中学', '网传下周起全面停课一个月消息不实。', 'refuted'),
+    ('北川市教育局', '北川中学下周起全面停课一个月。', 'supported'),
+])
+def test_school_closure_requires_same_school_and_week(publisher, snippet, expected):
+    claim = '北川中学将从下周起全面停课一个月。'
+    item = EvidenceItem(
+        title='北川市教育局辟谣说明', snippet=snippet, source_name=publisher, source_tier='S',
+        url='https://edu.example.cn/beichuan/2026-03-07', published_at='2026-03-07',
+        relevance_reason='直接否定 claim。',
+    )
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[item]),
+        event=NormalizedEvent(title=claim, raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    assert results[0].confidence == ('low' if expected == 'insufficient' else 'high')
+    if expected != 'insufficient':
+        assert [e.url for e in results[0].evidence] == [item.url]
+
+
+@pytest.mark.parametrize('publisher', ['北川市教育局', '北川中学'])
+@pytest.mark.parametrize('reply', [
+    '校方称消息不实', '校方表示消息不实', '校方明确否认', '校方已辟谣', '校方回应称该消息不实',
+])
+@pytest.mark.parametrize('order', [(0,), (0, 1), (1, 0)])
+def test_school_closure_keeps_adjacent_denial(publisher, reply, order):
+    claim = '北川中学将从下周起全面停课一个月。'
+    assertion = '北川中学下周起全面停课一个月'
+    items = [
+        EvidenceItem(
+            title='校方通知', snippet=snippet, source_name=publisher, source_tier='S',
+            url=f'https://example.com/{index}', published_at='2026-03-07', relevance_reason='停课通知',
+        )
+        for index, snippet in enumerate([f'{assertion}，{reply}。', f'{assertion}。'])
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[items[i] for i in order]),
+        event=NormalizedEvent(title=claim, raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert (results[0].verdict, results[0].confidence) == ('refuted', 'high')
+    assert [e.url for e in results[0].evidence] == [items[0].url]
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize(('snippet', 'expected', 'indices'), [
+    ('白沙学校发布通知。该校下周停课的消息不实。', 'supported', [1]),
+    ('青柳学校下周发布通知称停课消息不实。', 'supported', [1]),
+    ('据青柳学校通知，下周停课的消息不实。', 'conflicting', [0, 1]),
+])
+def test_school_closure_distinguishes_report_from_event(reverse, snippet, expected, indices):
+    claim = '青柳学校下周停课。'
+    items = [
+        EvidenceItem(
+            title='校方通知', snippet=text, source_name='青柳学校', source_tier='S',
+            url=f'https://example.com/{index}', published_at='2026-03-07', relevance_reason='停课通知',
+        )
+        for index, text in enumerate([snippet, '青柳学校下周停课。'])
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=items[::-1] if reverse else items),
+        event=NormalizedEvent(title=claim, raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    assert [e.url for e in results[0].evidence] == [items[i].url for i in indices]
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_school_closure_cites_only_the_matching_report(reverse):
+    claim = '青柳学校将于下周停课。'
+    items = [
+        EvidenceItem(
+            title='校方通知', snippet=snippet, source_name='青柳学校', source_tier='S',
+            url=f'https://example.com/{index}', published_at='2026-03-07', relevance_reason='停课通知',
+        )
+        for index, snippet in enumerate([
+            '青柳学校本周停课的消息不实。',
+            '白沙学校下周停课的消息不实。',
+            '青柳学校下周停课。',
+        ])
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=items[::-1] if reverse else items),
+        event=NormalizedEvent(title=claim, raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert (results[0].verdict, results[0].confidence) == ('supported', 'high')
+    assert [e.url for e in results[0].evidence] == [items[2].url]
+
+
+@pytest.mark.parametrize(('followup', 'stance'), [
+    ('组织学生参加了研讨会的开幕仪式', 'supported'),
+    ('组织学生参加了研讨会的闭幕仪式', 'supported'),
+    ('组织学生参加了消防培训的结业仪式', 'supported'),
+    ('组织学生参加了教师培训的开班仪式', 'supported'),
+    ('组织学生参加了座谈会的筹备会', 'supported'),
+    ('组织学生参加了校工会的职工大会', 'supported'),
+    ('组织学生参加了学生会的年度大会', 'supported'),
+    ('组织学生参加了研讨会的教师培训班开班仪式', 'insufficient'),
+    ('向学生发放了宣传册的志愿者招募活动，石桥大学确认举办讲座', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学并未举办讲座', 'refuted'),
+    ('组织学生参加了座谈会的教师培训班，青柳大学举办了讲座', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，青柳大学并未举办讲座', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座筹备会', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，校方表示并未收取报名费', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座的消息尚未证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，学校否认收费，石桥大学举行了讲座', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，青柳大学举办讲座，石桥大学并未举行讲座', 'refuted'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，青柳大学并未举办讲座', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座后向学生发放了宣传册的招募活动', 'insufficient'),
+    ('向学生发放了宣传册的开班仪式', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，消息不实', 'refuted'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，上述消息尚未证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座，该消息未获校方证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座。消息不实', 'refuted'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座。上述消息尚未证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座，校方否认举办讲座', 'refuted'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座，石桥大学并未举办讲座', 'refuted'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座，校方否认收费', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座，另有一场演出的消息未获证实', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座，青柳大学举办了演出，消息不实', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座，石桥大学举办了演出，消息不实', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座，校方否认收费，上述消息尚未证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，石桥大学随后辟谣', 'refuted'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办讲座，校方举行了演出，消息不实', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，消息未获石桥大学证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，该消息未获石桥大学证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，上述消息尚未获石桥大学证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座。该消息未获石桥大学证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座。上述消息尚未获石桥大学证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，消息未获校方证实', 'insufficient'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，该消息未获青柳大学证实', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，另一场演出的消息未获石桥大学证实', 'supported'),
+    ('组织学生参加了座谈会的教师培训班，石桥大学举办了讲座，青柳大学举办了讲座，消息未获石桥大学证实', 'supported'),
+])
+def test_followup_object_and_independent_assertion(followup, stance):
+    claim = '石桥大学举办讲座'
+    snippets = [claim + '后' + followup + '。', '石桥大学并未举办讲座。']
+    items = [
+        EvidenceItem(
+            title='公开信息', snippet=snippet, source_name='公开报道', source_tier='A',
+            url=f'https://example.com/{index}', published_at='2026-01-02', relevance_reason='公开信息',
+        )
+        for index, snippet in enumerate(snippets)
+    ]
+    for sources in (items[:1], items, items[::-1]):
+        args = dict(
+            request=AnalyzeRequest(raw_input=claim, mock_evidence=sources),
+            event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+            claims=[ClaimItem(claim=claim, claim_type='fact')],
+        )
+        engine = VerdictEngine()
+        for result in (engine.evaluate(**args)[0][0], engine.evaluate_with_source(**args).claim_results[0]):
+            if len(sources) == 1:
+                expected = (stance, [] if stance == 'insufficient' else [items[0].url],
+                            'low' if stance == 'insufficient' else 'medium')
+            elif stance == 'supported':
+                expected = ('conflicting', [items[1].url, items[0].url], 'medium')
+            elif stance == 'refuted':
+                expected = ('refuted', [item.url for item in sources], 'high')
+            else:
+                expected = ('refuted', [items[1].url], 'medium')
+            assert (result.verdict, [e.url for e in result.evidence], result.confidence) == expected
+
+
 @pytest.mark.parametrize(('first', 'second', 'expected', 'indices'), [
     ('石桥大学发布通知，明确否认停课。', '石桥大学停课。', 'conflicting', [0, 1]),
     ('石桥大学发布通知，明确否认停课。', '石桥大学并未停课。', 'refuted', [0, 1]),
@@ -370,6 +585,17 @@ def test_equivalent_actions_with_aspect_preserve_sources(event, equivalent, clai
     ('举办讲座', '举办讲座后组织学生参加了学校的教师座谈会', '并未举办讲座', 'conflicting', [1, 0]),
     ('举办讲座', '举办讲座后组织学生参加了学校的志愿者招募会，学校没有收取费用', '并未举办讲座', 'conflicting', [1, 0]),
     ('举办讲座', '举办讲座后组织学生参加了学校的师生交流会', '并未举办讲座', 'conflicting', [1, 0]),
+    ('举办讲座', '举办讲座后向学生发放了宣传册的志愿者招募会', '并未举办讲座', 'refuted', [1]),
+    ('举办讲座', '举办讲座后向学生发放了纪念品的老师培训班', '并未举办讲座', 'refuted', [1]),
+    ('举办讲座', '举办讲座后组织学生参加了座谈会的教师培训班', '并未举办讲座', 'refuted', [1]),
+    ('举办讲座', '举办讲座后组织学生参加了研讨会的教师培训班', '并未举办讲座', 'refuted', [1]),
+    ('举办讲座', '举办讲座后组织学生参加了消防培训的教师座谈会', '并未举办讲座', 'refuted', [1]),
+    ('举办讲座', '举办讲座后向学生发放了资料的志愿者招募活动', '并未举办讲座', 'refuted', [1]),
+    ('举办讲座', '举办讲座后向学生发放了宣传册', '并未举办讲座', 'conflicting', [1, 0]),
+    ('举办讲座', '举办讲座后向学生发放了纪念品', '并未举办讲座', 'conflicting', [1, 0]),
+    ('举办讲座', '举办讲座后组织学生参加了座谈会', '并未举办讲座', 'conflicting', [1, 0]),
+    ('举办讲座', '举办讲座后组织学生参加了消防培训', '并未举办讲座', 'conflicting', [1, 0]),
+    ('举办讲座', '举办讲座后向学生发放了志愿者招募活动的资料', '并未举办讲座', 'conflicting', [1, 0]),
     ('举办讲座', '举办讲座后向学生发放了资料的老师培训班', '并未举办讲座', 'refuted', [1]),
     ('举办讲座', '举办讲座后向学生发放了资料的辅导员培训班', '并未举办讲座', 'refuted', [1]),
     ('举办讲座', '举办讲座后向学生发放了资料的讲师培训班', '并未举办讲座', 'refuted', [1]),
