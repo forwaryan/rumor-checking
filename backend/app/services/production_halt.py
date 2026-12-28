@@ -43,14 +43,17 @@ _QUALIFICATION = re.compile(
 )
 _OTHER_TOPIC = r"原因|出处|传闻来源|(?:工伤|受伤|伤亡)人数|人员伤亡|(?:损失|欠款)金额"
 _OTHER_QUESTION = re.compile(rf"(?:{_OTHER_TOPIC})(?:尚|仍)?{_UNVERIFIED}|{_UNVERIFIED}(?:{_OTHER_TOPIC})")
-_LINE_COUNT = r"(?:[一二两三四五六七八九十]|[1-9]\d*)条(?:生产线|产线)"
+_LINE_DIGITS = "一二三四五六七八九"
+_LINE_NUMBER = rf"(?:[{_LINE_DIGITS}两]?十[{_LINE_DIGITS}]?|[{_LINE_DIGITS}两]|[1-9]\d{{0,8}})"
+_LINE_COUNT = rf"{_LINE_NUMBER}条(?:生产线|产线)"
+_COUNTED_LINES = re.compile(rf"({_LINE_NUMBER})条(?:生产线|产线)")
 _LINE_RESTRICTION = rf"(?:停产范围仅限{_LINE_COUNT}|(?:仅有|只有|仅|只){_LINE_COUNT}(?:暂停|停产|停止生产))"
 _LINE_LIMIT = re.compile(rf"(?:^|表示|称|确认|澄清|其实|实际(?:上)?){_LINE_RESTRICTION}了?$")
 _LINE_WITHDRAWAL = re.compile(
-    rf"否认了?{_LINE_RESTRICTION}|{_LINE_RESTRICTION}的?(?:消息|说法|报道)(?:不实|有误|尚不确定)"
+    rf"否认了?{_LINE_RESTRICTION}|{_LINE_RESTRICTION}的?(?:消息|说法|报道)(?:不实|并?不属实|被否认|有误|尚不确定)"
 )
 _SCOPE_UNCERTAIN = re.compile(
-    r"(?:^|停产|表示|称|具体)范围(?:尚不明确|尚未明确|仍未明确|仍待明确|不明)|"
+    r"(?:^|停产|表示|称|具体)范围(?:[尚仍]不明确|[尚仍]不确定|[尚仍]未明确|仍待明确|有待核实|不明)|"
     r"(?:是否(?:全厂|全面|完全|全部)?停产|停产范围|几条产线|^(?:厂方(?:表示|称)?)?)(?:尚待|仍待|尚在|还在|正在|仍在)调查|"
     r"(?:正在|仍在)调查停产范围|(?:拒绝|尚不能|仍不能)确认|(?:^|全面停产|表示|称|上述说法)尚不确定|"
     r"(?:^|表示|称)(?:只是传闻|说法不实|上述消息不实|相关报道有误)|"
@@ -206,7 +209,20 @@ def _subjects(text: str) -> set[str]:
     return names - {"工厂", "化工厂", "全厂", "本厂", "公司", "该公司"}
 
 
-def _reference_stance(target: str, plant: str, cutoff: date | None) -> str | None:
+def _line_count(text: str) -> int | None:
+    match = _COUNTED_LINES.search(text)
+    if not match:
+        return None
+    number = match[1].replace("两", "二")
+    if number.isdecimal():
+        return int(number)
+    if "十" not in number:
+        return _LINE_DIGITS.index(number) + 1
+    tens, units = number.split("十")
+    return 10 * (_LINE_DIGITS.index(tens or "一") + 1) + (_LINE_DIGITS.index(units) + 1 if units else 0)
+
+
+def _reference_stance(target: str, plant: str, cutoff: date | None, line_count: int | None) -> str | None:
     # Consume only the named factory and its observation time. A different
     # subject or a qualifier left in the object must fail the full match.
     subject = rf"^(?:{re.escape(plant)}|该厂|本厂)"
@@ -220,6 +236,9 @@ def _reference_stance(target: str, plant: str, cutoff: date | None) -> str | Non
         if not named_first:
             predicate = re.sub(subject, "", predicate).lstrip("，,")
     predicate = re.sub(r"的?(?:消息|说法|报道|传闻)$", "", predicate).removesuffix("了")
+    if line_count is not None and (_LINE_LIMIT.fullmatch(predicate) or _PARTIAL.fullmatch(predicate)):
+        if _line_count(predicate) != line_count:
+            return None
     if _RESTART_OBJECT.fullmatch(predicate) or _LINE_LIMIT.fullmatch(predicate):
         return "refuted"
     predicate = re.sub(r"^(?:已经|已)", "", predicate)
@@ -238,7 +257,7 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
     states = set()
     pending_mention = False
     historical_state = False
-    line_limited = False
+    line_count = None
     previous_direct = None
     previous_restart = False
     shared = None
@@ -281,7 +300,7 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
                 # its denial explicitly names the target. Keep the object out of the body.
                 if other_denial:
                     continue
-                follows_direct = _reference_stance(_QUOTES.sub("", target), plant, cutoff)
+                follows_direct = _reference_stance(_QUOTES.sub("", target), plant, cutoff, line_count)
                 if follows_direct is None:
                     continue
             if other_denial and follows_direct:
@@ -316,10 +335,13 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
         state_text = _OTHER_QUESTION.sub("", clause)
         if _QUALIFICATION.search(state_text) or _RESTART_IN_PROGRESS.search(state_text):
             return None
-        if (states == {"supported"} or line_limited) and _SCOPE_UNCERTAIN.search(state_text):
+        if (states == {"supported"} or line_count is not None) and _SCOPE_UNCERTAIN.search(state_text):
             return None
-        if _LINE_WITHDRAWAL.search(_QUOTES.sub("", statement)):
-            return None
+        withdrawal = _LINE_WITHDRAWAL.search(_QUOTES.sub("", statement))
+        if withdrawal:
+            if line_count is None or _line_count(withdrawal.group()) == line_count:
+                return None
+            continue
         if not names and not states and re.search(r"协会|新闻发布会", clause):
             return None
         stance = _stance(state_text)
@@ -383,7 +405,10 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
         if stance:
             # Only the immediately preceding direct assertion can be retracted.
             previous_restart = stance == "refuted" and bool(_RESTART.search(clause))
-            line_limited = bool(line_limit) or (line_limited and stance == "refuted")
+            if line_limit:
+                line_count = _line_count(line_limit.group())
+            elif stance == "supported":
+                line_count = None
             if (_DIRECT_HALT.search(clause) or _PARTIAL.search(clause) or line_limit
                     or _DENIAL.search(_QUOTES.sub("", clause)) or previous_restart):
                 previous_direct = stance

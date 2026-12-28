@@ -1,6 +1,7 @@
 import pytest
 
 from backend.app.models.schemas import AnalyzeRequest, ClaimItem, EvidenceItem, NormalizedEvent
+from backend.app.services.retrieval_models import RetrievalBundle, SearchResult
 from backend.app.services.verdict_engine import VerdictEngine
 from backend.tests.conftest import load_eval_fixture
 
@@ -9,9 +10,20 @@ CLAIM = V08["claim"]
 SUPPORT, REFUTE = map(EvidenceItem.model_validate, V08["evidence"])
 
 
-def evaluate(*items, claim=CLAIM):
+def evaluate(*items, claim=CLAIM, use_bundle=False):
+    bundle = None
+    if use_bundle:
+        records = tuple(
+            SearchResult(
+                case_id="V08", query=claim, result_id=str(index), title=item.title, snippet=item.snippet,
+                url=item.url, published_at=item.published_at, source_name=item.source_name, source_tier=item.source_tier,
+            )
+            for index, item in enumerate(items)
+        )
+        bundle = RetrievalBundle(query=claim, raw_results=records, canonical_results=records)
     results, _, _ = VerdictEngine().evaluate(
-        request=AnalyzeRequest(raw_input=claim, input_type="text_news", mock_evidence=list(items)),
+        request=AnalyzeRequest(raw_input=claim, input_type="text_news", mock_evidence=[] if use_bundle else list(items)),
+        retrieval_bundle=bundle,
         event=NormalizedEvent(title=claim, summary=claim, raw_input=claim, input_type="text_news"),
         claims=[ClaimItem(claim=claim, claim_type="fact")],
     )
@@ -376,6 +388,46 @@ def test_explicit_line_limit_corrects_full_halt_in_both_orders(opening, correcti
         result = evaluate(*items)
         assert (result.verdict, result.confidence) == ("conflicting", "medium")
         assert [e.url for e in result.evidence] == [SUPPORT.url, item.url]
+
+
+@pytest.mark.parametrize("correction, denial, withdrawn", [
+    ("停产范围仅限一条生产线", "明确否认该消息，指的是北城区化工厂截至2026年3月5日12时停产范围仅限两条生产线", False),
+    ("停产范围仅限两条生产线", "否认该消息，指的是仅一条产线停产", False),
+    ("仅一条产线停产", "否认‘停产范围仅限2条生产线’", False),
+    ("仅两条产线停产", "否认仅一条产线停产", False),
+    ("仅两条产线停产", "表示仅一条产线停产的消息不实", False),
+    ("停产范围仅限两条生产线", "否认该消息，指的是仅2条产线停产", True),
+    ("仅2条产线停产", "否认‘停产范围仅限二条生产线’", True),
+    ("停产范围仅限十二条生产线", "否认该消息，指的是仅12条产线停产", True),
+    ("停产范围仅限十二条生产线", "否认该消息，指的是仅2条产线停产", False),
+    ("仅一条产线停产", "否认该消息，指的是部分产线停产", False),
+    ("仅一条产线停产", "否认该消息，指的是停产范围仅限若干条生产线", False),
+    ("仅一条产线停产", "否认该消息", True),
+    ("仅一条产线停产", "表示停产范围仍不明确", True),
+    ("仅一条产线停产", "表示停产范围尚不确定", True),
+    ("仅一条产线停产", "表示仅一条产线停产的报道并不属实", True),
+])
+@pytest.mark.parametrize("use_bundle", [False, True])
+def test_line_withdrawal_matches_the_count_in_both_orders(correction, denial, withdrawn, use_bundle):
+    item = REFUTE.model_copy(update={
+        "title": "生产简报", "source_name": "城市日报", "url": "https://city.example.com/industry",
+        "snippet": f"北城区化工厂截至2026年3月5日12时已全面停产。厂方表示{correction}。厂方{denial}。",
+    })
+    result = evaluate(item, use_bundle=use_bundle)
+    assert (result.verdict, result.confidence) == (("insufficient", "low") if withdrawn else ("refuted", "medium"))
+    assert [e.url for e in result.evidence] == ([] if withdrawn else [item.url])
+    for independent, verdict in [(SUPPORT, "supported"), (REFUTE, "refuted")]:
+        for items in [(item, independent), (independent, item)]:
+            result = evaluate(*items, use_bundle=use_bundle)
+            if withdrawn:
+                assert (result.verdict, result.confidence) == (verdict, "medium")
+                assert [e.url for e in result.evidence] == [independent.url]
+            elif independent is SUPPORT:
+                assert (result.verdict, result.confidence) == ("conflicting", "medium")
+                assert [e.url for e in result.evidence] == [SUPPORT.url, item.url]
+            else:
+                assert (result.verdict, result.confidence) == ("refuted", "high")
+                assert [e.url for e in result.evidence] == [e.url for e in items]
 
 
 @pytest.mark.parametrize("correction", [
