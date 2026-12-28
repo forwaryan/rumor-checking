@@ -22,7 +22,7 @@ _CLAIM = re.compile(
 )
 _ENTITY = re.compile(r"\w{1,24}?(?:厂|公司|集团|企业|车间|分支)")
 _SHARED_SUBJECT = re.compile(r"(?P<first>\w{1,24}?厂)(?:与|和|及|、)(?P<second>\w{1,24}?厂)(?:均|都|皆)")
-_SUBJECT_BOUNDARY = re.compile(r"称|表示|报道|关于|指出|回应|网传|据悉|据|与|和|及|、")
+_SUBJECT_BOUNDARY = re.compile(r"称|表示|报道|关于|指出|回应|网传|据悉|据|与|和|及|、|随后|是否(?=全厂停产)")
 _CLAUSES = re.compile(r"[^，,。；;！？!?\n]+[，,。；;！？!?\n]?")
 _BARE_TIME = re.compile(r"(?:截至|截止|至|在|于|公司称|报道明确称|记者称|报道称|报道|[，,\s])*")
 _OTHER_SUBJECT = re.compile(r"后者|前者|另一家|其他厂|其余工厂|车间|分厂|分支|供应商|同行|其他生产商|另一生产商")
@@ -43,6 +43,16 @@ _QUALIFICATION = re.compile(
 )
 _OTHER_TOPIC = r"原因|出处|传闻来源|(?:工伤|受伤|伤亡)人数|人员伤亡|(?:损失|欠款)金额"
 _OTHER_QUESTION = re.compile(rf"(?:{_OTHER_TOPIC})(?:尚|仍)?{_UNVERIFIED}|{_UNVERIFIED}(?:{_OTHER_TOPIC})")
+_LINE_RESTRICTION = (
+    r"(?:停产范围仅限(?:一|1)条(?:生产线|产线)|"
+    r"(?:仅有|只有|仅|只)(?:一|1)条(?:生产线|产线)(?:暂停|停产|停止生产))"
+)
+_SCOPE_UNCERTAIN = re.compile(
+    r"(?:^|停产|表示|称|具体)范围(?:尚不明确|尚未明确|仍待明确|不明)|"
+    r"(?:是否(?:全厂|全面|完全|全部)?停产|停产范围|^(?:厂方(?:表示|称)?)?)(?:尚待|仍待|尚在|还在|正在|仍在)调查|"
+    r"(?:拒绝|尚不能|仍不能)确认|(?:^|全面停产|表示|称)尚不确定|^(?:只是传闻|说法不实)|"
+    rf"(?:可能|预计|据称){_LINE_RESTRICTION}"
+)
 _UNCERTAIN = re.compile(
     rf"计划|拟|将|预计|可能|{_CONDITION}|是否|[？?]|"
     r"(?:尚待|仍待|尚在|还在|正在|仍在)调查|范围(?:尚不明确|仍待明确|不明)|转述"
@@ -63,6 +73,7 @@ _DENIAL = re.compile(
     rf"{_NO_LINE}(?:停产|停止生产)|"
     r"(?:没有|并非|不是|并未)(?:全部|所有)(?:生产线|产线)(?:均|都|已)*(?:停产|停止生产)"
 )
+_LINE_LIMIT = re.compile(rf"(?:^|表示|称|确认|澄清|其实|实际(?:上)?){_LINE_RESTRICTION}$")
 _PARTIAL = re.compile(
     r"(?:仅有|仅|只|只有|部分)(?:一条|\d+条)?(?:生产线|产线)(?:已|暂)?(?:停产|停止生产)|"
     r"(?:其余|其他|剩余|还有|仍有|有|部分|一条|\d+条)(?:产线|生产线|[一二三四五六七八九十\d]+条)"
@@ -82,7 +93,7 @@ _RESTART = re.compile(rf"{_RESTART_PREFIX}{_RESTART_PREDICATE}[了。！!，,；
 _RESTART_OBJECT = re.compile(rf"{_RESTART_PREFIX}?{_RESTART_PREDICATE}")
 _RESTART_PENDING = re.compile(r"未|没有|待|拟|计划|考虑|准备|希望|争取|能否|无法|不再|否认")
 _RESTART_IN_PROGRESS = re.compile(r"正在(?:逐步|分批|部分)?(?:复产|恢复生产)")
-_PRIOR_STATE = re.compile(rf"(?:此前|一度|先是|曾经)(?:(?:否认)?(?:已经|已)?{_SCOPE}|{_RESTART.pattern})")
+_PRIOR_STATE = re.compile(rf"(?:此前|一度|先是|曾经)(?:(?:否认)?(?:已经|已)?{_SCOPE}|(?:否认)?{_RESTART.pattern})")
 _CURRENT_STATE = re.compile(r"^(?:目前|现在|现已|如今|随后|随即|继而|现有)")
 _FOLLOWUP = re.compile(
     rf"(?:厂方|公司)?(?:澄清)?(?:{_DENIAL_MODIFIER}否认了?(?:{_REPORT_REFERENCE})?|已?辟谣|这是谣言|(?:此|该|这条)?消息不实)"
@@ -301,10 +312,16 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
         state_text = _OTHER_QUESTION.sub("", clause)
         if _QUALIFICATION.search(state_text) or _RESTART_IN_PROGRESS.search(state_text):
             return None
+        if states == {"supported"} and _SCOPE_UNCERTAIN.search(state_text):
+            return None
         if not names and not states and re.search(r"协会|新闻发布会", clause):
             return None
         stance = _stance(state_text)
-        if stance in ("supported", "refuted") and _PRIOR_STATE.search(clause):
+        # A confirmed limit on the stoppage corrects the earlier full-halt report.
+        if stance != "insufficient" and _LINE_LIMIT.search(statement):
+            states.discard("supported")
+            stance = "refuted"
+        if stance != "insufficient" and _PRIOR_STATE.search(clause):
             if cutoff or _CUTOFF.search(leading_time + clause):
                 return None
             historical_state = True
@@ -325,10 +342,11 @@ def _body_state(text: str, plant: str, inherited: bool) -> tuple[str, date | Non
         if stance == "insufficient" and states and not re.search(r"停产|产线|生产线", clause):
             continue
         # Only an explicit transition can supersede an undated observation.
-        transition = _CURRENT_STATE.match(clause) or text.endswith(("停产后，", "停产后,"), 0, match.start())
+        current = _CURRENT_STATE.match(clause.removeprefix(plant))
         resumed = stance == "refuted" and states == {"supported"}
-        stopped_again = stance == "supported" and follows_restart and _CURRENT_STATE.match(clause)
-        if not cutoff and transition and (resumed or stopped_again):
+        stopped_again = stance == "supported" and follows_restart
+        after_halt = text.endswith(("停产后，", "停产后,"), 0, match.start())
+        if not cutoff and ((current and (resumed or stopped_again)) or (after_halt and resumed)):
             states.clear()
             timed = timed.removeprefix("随后")
         if stance == "refuted" and _RESTART.search(clause) and cutoff and not _CUTOFF.search(timed):
@@ -381,7 +399,9 @@ def _observation(item: EvidenceItem, plant: str) -> tuple[str, date | None] | No
     stance, cutoff = state
     if item.snippet:
         title = _OTHER_QUESTION.sub("", item.title)
-        if _QUALIFICATION.search(title) or (_stance(title) == "refuted" and stance == "supported"):
+        if _QUALIFICATION.search(title):
+            return None
+        if stance == "supported" and (_SCOPE_UNCERTAIN.search(title) or _stance(title) == "refuted"):
             return None
         if _CUTOFF.search(item.title) and _cutoff(item.title) != cutoff:
             return None

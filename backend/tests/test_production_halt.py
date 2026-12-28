@@ -112,6 +112,10 @@ def test_denial_object_uses_the_same_instant_as_the_observation(target, expected
 @pytest.mark.parametrize("text, expected", [
     ("此前全面停产，现在已经复产", "refuted"),
     ("此前已经复产，目前已全面停产", "supported"),
+    ("此前否认已经复产，目前已全面停产", "supported"),
+    ("已复产，随后北城区化工厂再次全面停产", "supported"),
+    ("已复产，随后南城区化工厂再次全面停产", "refuted"),
+    ("已复产，随后预计全面停产", "insufficient"),
     ("部分产线已复产，随后又全面停产", "supported"),
     ("此前已经复产", "insufficient"),
     ("上周全面停产，本周复产", "insufficient"),
@@ -335,6 +339,42 @@ def test_denial_and_confirmation_at_same_time_are_opposite_stances():
         result = evaluate(*items)
         assert (result.verdict, result.confidence) == ("conflicting", "medium")
         assert [e.url for e in result.evidence] == [SUPPORT.url, denial.url]
+
+
+@pytest.mark.parametrize("opening", ["已全面停产", "已复产，目前已全面停产", "此前已复产，目前已全面停产"])
+@pytest.mark.parametrize("qualification", [
+    "停产范围尚不明确", "停产范围仍待明确", "停产范围不明", "仍在调查", "厂方拒绝确认",
+    "厂方表示是否全面停产仍在调查", "是否全厂停产尚待核实", "厂方表示尚未确认全面停产",
+    "外界尚不能确认", "全面停产尚不确定", "只是传闻", "停产消息尚未核实", "说法不实",
+    "厂方表示停产范围仍在调查", "停产范围尚未明确", "厂方表示仍在调查",
+    "厂方表示是否全厂停产仍在调查", "厂方称可能仅一条生产线停产",
+])
+def test_unconfirmed_halt_does_not_count_toward_either_side(opening, qualification):
+    item = SUPPORT.model_copy(update={
+        "title": "生产简报", "snippet": f"北城区化工厂{opening}。{qualification}。",
+        "source_name": "城市日报", "url": "https://city.example.com/industry",
+    })
+    assert evaluate(item).evidence == []
+    for independent, verdict in [(SUPPORT, "supported"), (REFUTE, "refuted")]:
+        for items in [(item, independent), (independent, item)]:
+            result = evaluate(*items)
+            assert (result.verdict, result.confidence) == (verdict, "medium")
+            assert [e.url for e in result.evidence] == [independent.url]
+
+
+@pytest.mark.parametrize("opening", ["", "已复产，目前"])
+@pytest.mark.parametrize("correction", [
+    "厂方表示停产范围仅限一条生产线", "其实只有一条生产线暂停", "厂方表示仅一条产线停产",
+])
+def test_explicit_line_limit_corrects_full_halt_in_both_orders(opening, correction):
+    item = REFUTE.model_copy(update={
+        "title": "生产简报", "snippet": f"北城区化工厂{opening}截至2026年3月5日12时已全面停产。{correction}。",
+    })
+    assert evaluate(item).verdict == "refuted"
+    for items in [(item, SUPPORT), (SUPPORT, item)]:
+        result = evaluate(*items)
+        assert (result.verdict, result.confidence) == ("conflicting", "medium")
+        assert [e.url for e in result.evidence] == [SUPPORT.url, item.url]
 
 
 @pytest.mark.parametrize("tail", [
