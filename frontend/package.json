@@ -2,7 +2,7 @@
   "name": "rumor-checking-frontend",
   "private": true,
   "engines": {
-    "node": ">=18.18.0"
+    "node": "^20.19.0 || ^22.12.0 || >=24.0.0"
   },
   "scripts": {
     "check:node": "node scripts/check-node-version.js",
@@ -22,12 +22,12 @@
     "react-dom": "~19.3.1"
   },
   "devDependencies": {
-    "@types/node": "20.9.5",
+    "@types/node": "24.13.6",
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "jsdom": "26.1.0",
     "typescript": "latest",
-    "vite": "6.4.5",
+    "vite": "8.4.6",
     "vitest": "4.1.12"
   },
   "overrides": {
