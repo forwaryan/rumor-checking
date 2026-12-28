@@ -278,16 +278,21 @@ _LAYOFF_CONTRAST = ("而非", "而不是", "而是")
 def _layoff_followup(clause: str, context: str) -> str:
     """Limit a qualification to the preceding percentage, before any new assertion."""
     clause = clause.strip()
+    reference = _LAYOFF_REFERENCE.match(clause)
+    if reference:
+        detail = clause[reference.end():]
+        # Match the object being verified before treating “裁员” as a new action.
+        # A date or approval step within the report does not qualify the count.
+        if detail.startswith(("中", "的")):
+            target = re.match(r"中?的(?:真实性|真伪|(?:具体)?(?:裁员)?(?:比例|数字))", detail)
+            if target and _LAYOFF_UNCONFIRMED.fullmatch(detail[target.end():]):
+                return detail
+            return ""
     if _MEASUREMENT.search(clause) or _MEASUREMENT_ACTION.search(clause):
         return ""
     if context and clause.startswith(context):
         return clause[len(context):]
-    reference = _LAYOFF_REFERENCE.match(clause)
     if reference:
-        detail = clause[reference.end():]
-        # A qualification of a detail, such as the date, is narrower than the claim.
-        if detail.startswith(("中", "的")) and not re.match(r"中?的(?:真实性|比例|数字)", detail):
-            return ""
         return detail
     company = _LAYOFF_FOLLOWUP.match(clause)
     if company:
