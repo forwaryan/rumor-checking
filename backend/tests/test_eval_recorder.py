@@ -280,11 +280,7 @@ def _scoring_snapshot(claims):
     )
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("shared_origin", [False, True])
-def test_replay_binds_cited_original_when_another_source_copies_its_url(reverse, shared_origin):
-    from backend.scripts.replay_eval import _replay_one
-
+def _snapshot_with_copied_url(reverse, *, shared_origin):
     fixture = Path(__file__).resolve().parents[2] / "evals/live_replay/context_challenge"
     snapshot = load_snapshot(fixture / "context_007_same_scope_quantity.json")
     emergency, medical = snapshot.retrieval_results
@@ -293,8 +289,24 @@ def test_replay_binds_cited_original_when_another_source_copies_its_url(reverse,
     copy = dict(medical, result_id="copy", url=emergency["url"])
     rows = [emergency, medical, copy]
     snapshot.retrieval_results = rows[::-1] if reverse else rows
+    return snapshot, emergency, medical
 
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("shared_origin", [False, True])
+def test_replay_binds_cited_original_when_another_source_copies_its_url(reverse, shared_origin):
+    from backend.scripts.replay_eval import _replay_one
+
+    snapshot, emergency, medical = _snapshot_with_copied_url(reverse, shared_origin=shared_origin)
     actual = _replay_one(snapshot)
+    if shared_origin:
+        assert actual[0]["verdict"] == "insufficient"
+        assert actual[0]["confidence"] == "low"
+        assert actual[0]["evidence"] == []
+        return
+
+    assert actual[0]["verdict"] == "conflicting"
+    assert actual[0]["confidence"] == "medium"
     cited = next(item for item in actual[0]["evidence"] if item["url"] == emergency["url"])
     assert cited["snippet"] == emergency["snippet"]
     details = _evidence_details(snapshot, actual[0])
@@ -303,8 +315,25 @@ def test_replay_binds_cited_original_when_another_source_copies_its_url(reverse,
     }
     report = evaluate_batch([snapshot], [actual])
     assert report.fever_score == 1.0
-    assert report.source_independence_score == (0.5 if shared_origin else 1.0)
-    assert report.per_case[0]["failure_reasons"] == (["low_source_diversity"] if shared_origin else [])
+    assert report.source_independence_score == 1.0
+    assert report.per_case[0]["failure_reasons"] == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_origin_scores_fixed_citations_once_with_copied_url(reverse):
+    snapshot, emergency, medical = _snapshot_with_copied_url(reverse, shared_origin=True)
+    # Supply both citations directly so the scorer can be tested even when replay cites neither.
+    citations = [
+        {key: row[key] for key in ("url", "source_name", "title", "snippet")}
+        for row in (medical, emergency)
+    ]
+    actual = {**snapshot.expected_claims[0], "evidence": citations}
+    details = _evidence_details(snapshot, actual)
+    assert [item["result_id"] for item in details] == ["r2", "r1"]
+    report = evaluate_batch([snapshot], [[actual]])
+    assert report.fever_score == 1.0
+    assert report.source_independence_score == 0.5
+    assert report.per_case[0]["failure_reasons"] == ["low_source_diversity"]
 
 
 @pytest.mark.parametrize("reverse", [False, True])
