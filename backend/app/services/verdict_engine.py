@@ -848,6 +848,7 @@ _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_
 _FOLLOWUP_PREDICATE = re.compile(
     r"(?:(?:发放|分发)了?(?:资料|图书|讲义|手册|教材)|(?:参加|参与|观摩)了?[^，,的]*演练)$"
 )
+_FEE_OBJECT = r"(?:报名|材料|学|培训|讲座|额外)?费(?:用)?"
 _FOLLOWUP_DENIAL = re.compile(
     r"(?:校方|学校|院方|医院)?(?:表示|称|明确表示|确认)?也?(?:并未|未|没有|否认)(?:曾)?(.+)"
 )
@@ -2005,18 +2006,26 @@ class VerdictEngine:
             # In 向学生宣布举办讲座后收取报名费 the event is embedded in
             # the timing of collection. Keep other explicit event denials.
             if separate and clause.count(event) == 1 and re.fullmatch(
-                rf"向[^，,]+?宣布{re.escape(event)}后收取(?:(?:报名|材料|学|培训|讲座|额外)?费(?:用)?)?", separate[1]
+                rf"向[^，,]+?宣布{re.escape(event)}后收取(?:{_FEE_OBJECT})?", separate[1]
             ):
                 continue
-            # An ordinary collection predicate can also precede a second
-            # denial with a fronted object, e.g. 并否认讲座已举行及收费.
-            if separate and "收取" in separate[1] and event[:2] in ("举办", "举行"):
-                obj = re.escape(event[2:].lstrip("了过"))
-                if obj and re.search(
-                    rf"(?:并|且|也)否认(?:曾)?(?:{obj}(?:已|已经|确已|实际)?(?:举行|举办)|(?:举行|举办)[了过]?{obj})",
-                    separate[1].partition("收取")[2],
-                ):
-                    retained.append(clause)
+            # Resolve the second denial before a literal event substring can
+            # match a longer object or a modifier of the collection predicate.
+            if separate and event[:2] in ("举办", "举行") and "收取" in separate[1]:
+                coordinated = re.search(r"(?:并|且|也)否认(?:曾)?(.+)$", separate[1].partition("收取")[2])
+                if coordinated:
+                    obj = re.escape(event[2:].lstrip("了过"))
+                    predicate = re.sub(
+                        rf"(?:的?{_REPORT_HEAD}|(?:以及|及|和|与|或|并|、)(?:收费|收取过?{_FEE_OBJECT}))$",
+                        "", coordinated[1],
+                    )
+                    equivalent = VerdictEngine._equivalent_event(event)
+                    if (
+                        (equivalent and equivalent.fullmatch(predicate))
+                        or re.fullmatch(rf"办[了过]?{obj}|{obj}(?:已|已经|确已|实际)?(?:举行|举办|发生)", predicate)
+                        or _REPORT_REFERENCE.fullmatch(coordinated[1])
+                    ):
+                        retained.append(clause)
                     continue
             if event in clause or _REPORT_REFERENCE.match(clause):
                 retained.append(clause)
