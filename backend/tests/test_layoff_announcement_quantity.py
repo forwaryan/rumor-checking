@@ -444,6 +444,11 @@ def test_announcement_and_denial_keep_both_sources():
     ('随后证实已经执行该计划。晨星生物宣布第二份裁员计划。随后晨星生物否认已执行该计划', False),
     ('随后证实已经执行该计划。晨星生物宣布第二份裁员计划。随后公司否认已执行该计划', False),
     ('随后证实已经执行该计划。晨星生物宣布第二份裁员计划。随后晨星生物否认已执行原计划', True),
+    ('随后证实已经执行该计划。晨星生物宣布第二份裁员计划。随后晨星生物否认已执行第一份裁员计划', True),
+    ('晨光生物实际裁员20%。随后晨光生物表示，实际裁员40%', True),
+    ('晨光生物实际裁员20%。随后晨光生物表示。实际裁员40%', False),
+    ('晨光生物实际裁员20%。随后公司表示，实际裁员40%', False),
+    ('晨光生物实际裁员20%。随后晨星生物表示，公司办公地址不变，实际裁员40%', False),
     ('随后证实该计划的第二阶段已执行', False),
     ('随后证实该计划的第二阶段的审批流程已执行', True),
     ('晨光生物实际裁员20%。随后晨星生物尚未执行该计划', True),
@@ -465,6 +470,10 @@ def test_announcement_and_denial_keep_both_sources():
     ('公司办公地址不变', True),
 ])
 def test_execution_denial_tracks_only_the_original_plan(separator, followup, denied):
+    assert_execution_denial(separator, followup, denied)
+
+
+def assert_execution_denial(separator, followup, denied):
     claim = '晨星生物已经裁员40%。'
     item = OFFICIAL.model_copy(update={'snippet': f'晨星生物宣布裁员40%，但尚未执行{separator}{followup}。'})
     positive = MEDIA.model_copy(update={'snippet': claim})
@@ -483,7 +492,32 @@ def test_execution_denial_tracks_only_the_original_plan(separator, followup, den
 
 
 @pytest.mark.parametrize('separator', ['，', '。'])
+@pytest.mark.parametrize('update, denied', [
+    ('原计划已执行', False),
+    ('已执行原计划', False),
+    ('原计划的第二阶段已执行', False),
+    ('已执行原计划的第二阶段', False),
+    ('第一份裁员计划已执行', False),
+    ('已执行第一份裁员计划', False),
+    ('第一份裁员计划的第二阶段已执行', False),
+    ('原计划的第二阶段的审批流程已执行', True),
+    ('已执行原计划的第二阶段的审批流程', True),
+    ('第二份裁员计划已执行', True),
+    ('该计划已执行', True),
+])
+def test_original_plan_update_after_second_plan(separator, update, denied):
+    followup = ('随后证实已经执行该计划。晨星生物宣布第二份裁员计划。'
+                '随后晨星生物否认已执行原计划。随后证实' + update)
+    assert_execution_denial(separator, followup, denied)
+
+
+@pytest.mark.parametrize('separator', ['，', '。'])
 @pytest.mark.parametrize('statement, verdict, probability', [
+    ('随后晨光生物表示，晨星生物实际裁员40%', 'supported', 90),
+    ('随后晨星生物表示，实际裁员40%', 'supported', 90),
+    ('随后晨星生物表示，实际裁员20%', 'refuted', 10),
+    ('次日晨星生物表示，实际裁员40%', 'supported', 90),
+    ('随后晨星生物表示，否认已执行40%裁员计划', 'refuted', 10),
     ('随后晨星生物实际裁员40%', 'supported', 90),
     ('随后晨星生物实际裁员20%', 'refuted', 10),
     ('次日晨星生物实际裁员40%', 'supported', 90),

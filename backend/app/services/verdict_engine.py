@@ -288,13 +288,23 @@ def _layoff_followup(clause: str, context: str) -> str:
     return ""
 
 
+def _layoff_speaker(clause: str) -> str:
+    """Only an explicitly named speaker can bind an omitted subject in the next clause."""
+    frame = re.fullmatch(r"(?:随后|次日)?(.+?)(?:表示|通报|说明|回应|称)", clause.strip())
+    return frame[1] if frame and ENTITY_PATTERN.fullmatch(frame[1]) else ""
+
+
 def _execution_denial_still_applies(remainder: str, context: str, *, generic_issuer: bool) -> bool:
     """A later update can invalidate the denial without establishing the percentage."""
     denied = True
     same_issuer = True
     new_plan = False
-    for part in re.split(r"[，,；;]", remainder):
-        text = part.strip()
+    second_layoff_plan = False
+    speaker = ""
+    for part in re.split(r"[，,；;]|(?<=。)", remainder):
+        text = part.removesuffix("。").strip()
+        previous_speaker = speaker
+        speaker = "" if part.endswith("。") else _layoff_speaker(text)
         if _LAYOFF_UNCONFIRMED.search(text):
             return False
         if not text:
@@ -307,6 +317,8 @@ def _execution_denial_still_applies(remainder: str, context: str, *, generic_iss
         if context and context in text[:frame.end()]:
             same_issuer = True
         other_issuer = ENTITY_PATTERN.search(predicate) or re.search(r"(?:公司|企业)(?:表示|称|否认|证实|确认)", predicate)
+        if previous_speaker and previous_speaker != context and context not in text[:frame.end()]:
+            other_issuer = True
         if other_issuer:
             same_issuer = False
         # Only an explicitly different issuer in this clause can exclude its count.
@@ -317,12 +329,15 @@ def _execution_denial_still_applies(remainder: str, context: str, *, generic_iss
             continue
         if re.fullmatch(r"(?:已|已经)?(?:宣布|公布|发布).+计划", predicate):
             new_plan = True
+            second_layoff_plan = predicate.endswith("第二份裁员计划")
+        if second_layoff_plan:
+            predicate = predicate.replace("第一份裁员计划", "原计划")
         # Repeating the issuer does not identify which of its plans is meant.
         # Only an explicit reference to the original plan can restore that link.
-        if new_plan and not predicate.endswith("原计划"):
+        stage = r"第[一二三四五六七八九十百零两\d]+阶段"
+        if new_plan and not re.search(rf"^原计划|原计划(?:中?的{stage})?$", predicate):
             continue
         plan = r"(?:该计划|该安排|本次裁员计划|该裁员计划|原计划)"
-        stage = r"第[一二三四五六七八九十百零两\d]+阶段"
         if _LAYOFF_EXECUTION.search(predicate):
             # A terminal verb may describe an approval step, not the layoff.
             if re.fullmatch(rf"{plan}(?:的{stage})?的审批流程(?:已|已经)?(?:执行|实施)", predicate):
@@ -507,6 +522,8 @@ def _measurements(
                         subject = _measurement_context(prefix[:execution.start()])
                         qualified_subject = subject.startswith(("次日", "随后"))
                         subject = re.sub(r"^(?:次日|随后)", "", subject)
+                        if not subject and index:
+                            subject = _layoff_speaker(clauses[index - 1])
                         if not subject or subject in {"公司", "本公司", "该公司"}:
                             # A new sentence cannot borrow the headline issuer after a subject switch.
                             if len(layoff_issuers) > 1 or qualified_subject:
@@ -544,7 +561,7 @@ def _measurements(
                     following_denial = _LAYOFF_NOT_EXECUTED.fullmatch(qualifier)
                     if following_denial or _LAYOFF_NOT_EXECUTED.search(local):
                         start_followup = index + (2 if following_denial else 1)
-                        remainder = "，".join(clauses[start_followup:] + sentences[sentence_index + 1:])
+                        remainder = "。".join(["，".join(clauses[start_followup:]), *sentences[sentence_index + 1:]])
                         not_executed = _execution_denial_still_applies(
                             remainder, context, generic_issuer=bool(following_denial and _LAYOFF_FOLLOWUP.match(following)),
                         )
