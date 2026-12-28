@@ -819,6 +819,12 @@ TIER_PRIORITY = {"S": 0, "A": 1, "B": 2, "C": 3}
 _CONDITION = re.compile(r"若|如果|假如|倘若|一旦|假设|要是|只有.+才")
 _EVENT_ALIASES = (("举办", "举行"), ("恢复", "重启"), ("开设", "设立"))
 _STOP_CLASSES = re.compile(r"停课[了过]?|停止[了过]?上课")
+_SCHOOL_NAME = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]{2,24}?(?:中学|小学|学校|大学|[一二三四五六七八九十0-9]+中)")
+_SCHOOL_WEEK = re.compile(r"[上下本](?:周|星期)")
+_SCHOOL_CLOSURE = re.compile(
+    rf"(?P<school>{_SCHOOL_NAME.pattern})(?:将|会|计划|预计)?(?:从|自|于)?"
+    rf"(?P<week>{_SCHOOL_WEEK.pattern})(?:起|开始)?(?:将|会)?(?:全面|全校)?{_STOP_CLASSES.pattern}"
+)
 _EVENT_OUTCOME = re.compile(
     r"(?:在(?:本|上|下|这|那)(?:周|月|年|季度|学期)内?)?"
     r"(?:正式|实际|真正|如期|最终|成功|顺利|完全|及时|按期)?(?:得到|得以)?"
@@ -886,6 +892,25 @@ _INJURY_FOLLOWUP = re.compile(
     r"(?:但|此次|本次|以上|该|上述|上文)?(?:受伤总人数|总人数|数字)?(?:统计(?:范围)?)?"
     r"(?:不含|不包括|不包含|排除|仅统计|只统计|仅含|只含|仅包括|只包括|只计算|仅限)"
 )
+
+
+def _matches_school_week(segment: str, publisher: str, school: str, week: str) -> bool:
+    # Keep a named school across adjacent clauses. Only use the publisher for
+    # a school speaking for itself when the report names no other school.
+    subject = publisher
+    for clause in re.split(r"[，,：:]", segment):
+        closure = _STOP_CLASSES.search(clause)
+        prefix = clause[:closure.start()] if closure else clause
+        names = _SCHOOL_NAME.findall(re.sub(r"^(?:网传|传言|据称|关于|针对)", "", prefix))
+        if names:
+            subject = names[0] if len(names) == 1 else ""
+        if not closure or subject != school:
+            continue
+        # A week attached to another action cannot date the closure.
+        weeks = _SCHOOL_WEEK.findall(prefix)
+        if len(weeks) == 1 and weeks[0][0] == week[0]:
+            return True
+    return False
 
 
 def _injury_cutoff_attached(prefix: str) -> bool:
@@ -1589,6 +1614,7 @@ class VerdictEngine:
             return resolution_result
 
         claim_terms = self._extract_terms(normalized_claim)
+        school_closure = _SCHOOL_CLOSURE.match(normalized_claim)
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
         measurement_attributes = frozenset(item.attribute for item in _measurements(normalized_claim))
         generic_event = None
@@ -1645,6 +1671,7 @@ class VerdictEngine:
                 free_price_claim=free_price_claim,
                 subject_anchors=subject_anchors,
                 anchor_context=item.source_name,
+                school_closure=school_closure,
                 measurement_attributes=measurement_attributes,
                 generic_event=generic_event,
                 event=event,
@@ -2077,6 +2104,7 @@ class VerdictEngine:
         free_price_claim: bool = False,
         subject_anchors: list[str] | None = None,
         anchor_context: str | None = None,
+        school_closure: re.Match[str] | None = None,
         measurement_attributes: frozenset[str] = frozenset(),
         generic_event: re.Pattern[str] | None = None,
         event: str = "",
@@ -2160,6 +2188,10 @@ class VerdictEngine:
                 continue
             if anchor_cores and not any(
                 core in segment or core in anchor_context_norm for core in anchor_cores
+            ):
+                continue
+            if school_closure and not _matches_school_week(
+                segment, anchor_context_norm, school_closure['school'], school_closure['week'],
             ):
                 continue
             evidence_is_negative = self._contains_evidence_refutation(haystack)
