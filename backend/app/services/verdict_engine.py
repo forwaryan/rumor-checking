@@ -464,7 +464,17 @@ _UNCONFIRMED = re.compile(
 _OTHER_ACTION_WITH_OBJECT = re.compile(
     r"(?:正式|实际|真正|如期|最终|成功|顺利|及时)?"
     r"(?:影响|要求|让|促成|增加|增设|扩建|安排|组织|举行|举办|取消|关闭|开设|恢复|提供|发布|调整"
-    r"|收取|改变|延长|占用).+"
+    r"|收取|改变|延长|占用|限制).+"
+)
+_REPORT_QUALIFIER = re.compile(
+    r"(?:消息|报道|说法|传闻|传言|一事)?(?:尚未|未|未经|尚待|有待|待)"
+    r"(?:得到|获得|获|经|被)?(?:官方|校方|学校|院方|医院)?(?:正式|明确)?(?:证实|确认|核实)"
+    r"|(?:消息|报道|说法|传闻|传言)是假的"
+)
+_FOLLOWUP_NAME = re.compile(r"的[^，,]*(?:培训|研讨会|调研会|演练|课程|会议)")
+_FOLLOWUP_DENIAL = re.compile(
+    r"(?:校方|学校|院方|医院)?(?:表示|称|明确表示)?(?:并未|未|没有|否认)"
+    r"(?:收费|收取.+|提高.+费|发布.+)"
 )
 _COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PATTERN.pattern)
 _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
@@ -1049,7 +1059,7 @@ class VerdictEngine:
                     r"|后(?=又|再|已|随即|公开|公布|发布|发放|分发|举行|举办"
                     # A participant and a second verb make the activity an
                     # independent predicate, even if it ends in 培训 or 演练.
-                    r"|组织[^，,]+?(?:参加|参与|开展|进行|接受|出席|举办|举行)[^，,]"
+                    r"|组织[^，,]+?(?:参加|参与|观摩|开展|进行|接受|出席|举办|举行)[^，,]"
                     r"|组织(?![^，,]*(?:培训|研讨会|调研会|演练|课程|会议))"
                     r"|向[^，,]+?(?:发放|分发|公布|发布)[^，,])"
                     r"|现场(?=座无虚席|已|有|出现|反响|气氛热烈|人头攒动|掌声)))"
@@ -1085,6 +1095,16 @@ class VerdictEngine:
         # is explicitly shared. Never infer a new actor from an adverb.
         if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
             return ""
+        # Inspect the complete assertion before stripping a separate denial.
+        # A report about a later action can qualify the entire event.
+        if tail.startswith(("后", "并未", "未", "没有", "也未")) and _REPORT_QUALIFIER.search(tail):
+            return ""
+        if tail.startswith("后"):
+            action, _, followup = tail.replace(",", "，").partition("，")
+            if _FOLLOWUP_NAME.search(action) or re.search(r"(?:并未|未能|没有)落实$", action):
+                return ""
+            if _FOLLOWUP_DENIAL.fullmatch(followup.strip()):
+                segment = before + direct
         # A predicate with its own object can end in the same verb as an
         # event denial. Match the entire predicate before isolating it.
         denial = re.match(r"(?:也|并)?(?:未能?|没有)([^，,]+)", tail)
@@ -1096,7 +1116,7 @@ class VerdictEngine:
                 # The shared polarity detector recognizes 并未, not bare 未.
                 segment = before + direct + "并未" + tail[denial.start(1):]
             elif _OTHER_ACTION_WITH_OBJECT.fullmatch(predicate):
-                segment = before + direct
+                segment = before + direct + tail[denial.end():]
             else:
                 # An unknown denial cannot establish a positive fact.
                 return ""
