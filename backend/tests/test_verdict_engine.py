@@ -105,6 +105,12 @@ def _result(
     ('银港医院恢复门诊', '银港医院并未重启门诊。', 'refuted'),
     ('银港医院恢复门诊', '银港医院重启住院业务。', 'insufficient'),
     ('石桥大学举办讲座', '石桥大学举办讲座后发放资料。该消息未获证实。校方随后证实座谈会已经举行。', 'insufficient'),
+    ('清江大学举办讲座', '清江大学举办讲座后向学生发放了讲义。上述消息尚未得到证实。', 'insufficient'),
+    ('清江大学举办讲座', '清江大学举办讲座。上述消息尚未得到证实。白沙大学随后证实讲座已举行。', 'insufficient'),
+    ('清江大学举办讲座', '清江大学举办讲座。上述消息尚未得到证实。清江大学随后未证实讲座已举行。', 'insufficient'),
+    ('清江大学举办讲座', '清江大学举办讲座。上述消息尚未得到证实。清江大学随后证实座谈会已举行。', 'insufficient'),
+    ('清江大学举办讲座', '清江大学举办讲座。上述消息尚未得到证实。清江大学随后证实讲座筹备会已举行。', 'insufficient'),
+    ('清江大学举办讲座', '清江大学举办讲座。上述消息尚未得到证实。另有消息。清江大学随后证实讲座已举行。', 'insufficient'),
     ('石桥大学举办讲座', '石桥大学举办讲座后发放资料。该消息未获证实。白沙大学证实讲座已经举行。', 'insufficient'),
     ('石桥大学举办讲座', '石桥大学举办讲座后发放资料。该消息未获证实。校方未证实讲座已经举行。', 'insufficient'),
     ('石桥大学举办讲座', '石桥大学举办讲座后发放资料，学校否认收费，校方否认了该消息。', 'refuted'),
@@ -285,6 +291,36 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     result = results[0]
     assert result.verdict == expected
     assert {e.url for e in result.evidence} == (set() if expected == 'insufficient' else {item.url})
+
+
+@pytest.mark.parametrize('confirmation', [
+    '清江大学随后证实讲座已举行。',
+    '清江大学随后证实讲座已经举行。',
+    '校方随后证实讲座已举行。',
+    '院方随后确认讲座已经举行。',
+])
+@pytest.mark.parametrize('with_denial', [False, True])
+def test_adjacent_confirmation_after_unverified_report(confirmation, with_denial):
+    claim = '清江大学举办讲座'
+    report = claim + '后向学生发放了讲义。上述消息尚未得到证实。'
+    snippets = [report + confirmation]
+    if with_denial:
+        snippets.append('清江大学并未举办讲座。')
+    items = [
+        EvidenceItem(
+            title='公开信息', snippet=snippet, source_name='公开报道', source_tier='A',
+            url=f'https://example.com/{index}', published_at='2026-01-02', relevance_reason='公开信息',
+        )
+        for index, snippet in enumerate(snippets)
+    ]
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=items),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == ('conflicting' if with_denial else 'supported')
+    assert results[0].confidence == 'medium'
+    assert [e.url for e in results[0].evidence] == [item.url for item in reversed(items)]
 
 
 @pytest.mark.parametrize(('first', 'second', 'expected', 'indices'), [

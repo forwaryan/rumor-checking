@@ -2120,7 +2120,7 @@ class VerdictEngine:
                         assertion, _, remainder = segment.replace(",", "，").partition("，")
                         for pair in _EVENT_ALIASES:
                             if event[:2] in pair and re.fullmatch(
-                                rf"(?:校方|院方)(?:随后)?(?:证实|确认){re.escape(event[2:])}"
+                                rf"(?:{re.escape(subject)}|校方|院方)(?:随后)?(?:证实|确认){re.escape(event[2:])}"
                                 rf"(?:确已|已经|已)(?:{'|'.join(pair)})",
                                 assertion.strip(),
                             ):
