@@ -619,6 +619,35 @@ def test_plan_object_boundaries_and_independent_confirmation(tier, subject, even
                 _check_institution_claim(claim, negative_report + confirmation, tier, positive)
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other, verbs, obj', [
+    ('清河医院', '南山医院', ('恢复', '重启'), '门诊'),
+    ('清河大学', '南山大学', ('举办', '举行'), '讲座'),
+    ('清河诊所', '南山诊所', ('开设', '设立'), '门诊'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+def test_aliases_preserve_plan_and_report_scope(tier, subject, other, verbs, obj, negative):
+    positive, denial = ('refuted', 'supported') if negative else ('supported', 'refuted')
+    for left, right in (verbs, verbs[::-1]):
+        for plan in ('计划', '正在筹备', ''):
+            claim = subject + ('没有' if negative else '') + plan + left + obj
+            predicate = plan + right + obj
+            statement = subject + predicate
+            _check_institution_claim(claim, statement, tier, positive)
+            _check_institution_claim(claim, statement + '以方便群众使用', tier, positive)
+            other_denial = f'，随后{subject}否认{plan}关闭{obj}的消息'
+            _check_institution_claim(claim, statement + other_denial, tier, positive)
+            for unrelated in (other + predicate, statement + '服务平台', subject + plan + '关闭' + obj):
+                _check_institution_claim(claim, unrelated, tier, 'insufficient', cited=False)
+            for ending in ('不实', f'，随后{subject}否认该消息'):
+                report = statement + '的消息' + ending
+                _check_institution_claim(claim, report, tier, denial)
+                _check_institution_claim(claim, subject + '没有' + predicate + '的消息' + ending, tier, positive)
+                _check_institution_claim(claim, report + f'，随后{subject}确认{predicate}的事实', tier, 'conflicting')
+                if plan:
+                    _check_institution_claim(claim, report + f'，随后{subject}确认{predicate}的安排属实', tier, 'conflicting')
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)

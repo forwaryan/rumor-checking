@@ -1509,24 +1509,30 @@ _EVENT_PURPOSE = r"(?:以便|以方便|为方便|以利于|以满足)(?=.+)"
 _PLAN_ARRANGEMENT = r"的安排(?:属实|确实存在)?(?=$|[，,：:、\s]|并|且)"
 
 
-def _is_planned_action(event: str) -> bool:
+def _plan_prefix(event: str) -> str:
     # A planning word in an object name does not make the action a plan.
     if _OBJECT_ACTION.match(event) or any(event.startswith(pair) for pair in _EVENT_ALIASES):
-        return False
+        return ""
     for marker in _PLANNED.finditer(event):
         action = event[marker.end():]
-        if _OBJECT_ACTION.match(action) or (len(action) > 2 and any(action.startswith(pair) for pair in _EVENT_ALIASES)):
-            return True
-    return False
+        if _OBJECT_ACTION.match(action) or any(
+            action.startswith(verb) and len(action) > len(verb) for pair in _EVENT_ALIASES for verb in pair
+        ):
+            return event[:marker.end()]
+    return ""
 
 
-def _has_event_object(text: str, event: str) -> bool:
+def _object_boundary(planned: bool) -> str:
     # Purpose clauses and explicit confirmations can follow a complete object
     # without punctuation. A longer name such as 夜诊服务平台 must still fail.
     boundary = rf"$|[，,：:、\s]|并|和|或|{_REPLY_JOIN}|{_EVENT_NOUN_SUFFIX}|{_EVENT_PURPOSE}"
-    if _is_planned_action(event):
+    if planned:
         boundary += rf"|{_PLAN_ARRANGEMENT}"
-    return bool(re.search(rf"{re.escape(event)}(?:业务|服务)?(?={boundary})", text))
+    return rf"(?:业务|服务)?(?={boundary})"
+
+
+def _has_event_object(text: str, event: str) -> bool:
+    return bool(re.search(re.escape(event) + _object_boundary(bool(_plan_prefix(event))), text))
 
 
 def _is_followup_activity_name(action: str) -> bool:
@@ -2195,13 +2201,20 @@ class VerdictEngine:
     def _equivalent_event(event: str) -> re.Pattern[str] | None:
         if _STOP_CLASSES.fullmatch(event):
             return _STOP_CLASSES
+        # Keep the entire plan or preparation prefix. Only the action may
+        # vary, and the object starts after the actual verb in the claim.
+        prefix = _plan_prefix(event)
         for left, right in _EVENT_ALIASES:
             for action in (left, right):
-                if not event.startswith(action):
+                if not event.startswith(action, len(prefix)):
                     continue
-                obj = re.sub(r"^[了过]", "", event[len(action):])
+                obj = re.sub(r"^[了过]", "", event[len(prefix) + len(action):])
                 if not obj:
                     return None
+                if prefix:
+                    return re.compile(
+                        rf"{re.escape(prefix)}(?:{left}|{right}){re.escape(obj)}" + _object_boundary(True)
+                    )
                 # Match the complete object before a sentence particle, a
                 # coordinated predicate or a report about the event.
                 modifier = "(?:正常|免费)?"
@@ -2695,7 +2708,9 @@ class VerdictEngine:
                 or subject.endswith("医院") and any(role in text for role in ("校方", "该校", "该学校")))
 
     @staticmethod
-    def _bind_event_report_denials(clauses: list[str], subject: str, event: str, *, planned: bool) -> None:
+    def _bind_event_report_denials(
+        clauses: list[str], subject: str, event: str, predicate: re.Pattern[str], *, planned: bool,
+    ) -> None:
         # Resolve the whole proposition before testing for independent stances.
         # In 并未开通夜诊的消息不实 the denial applies to the negative report.
         when = r"(?:随后|此后|之后|接着)?"
@@ -2751,10 +2766,11 @@ class VerdictEngine:
             # The report and its speaker are antecedents even for a different
             # action. Only the claimed action and object can supply a stance.
             reported = proposition['event'].replace("了", "")
+            match = predicate.match(reported)
             relevant = (
                 proposition['actor'] == subject
-                and reported.startswith(event)
-                and _has_event_object(reported, event)
+                and match is not None
+                and _has_event_object(reported, match[0])
             )
             if relevant and name and not is_role and name != subject:
                 continue
@@ -2797,9 +2813,9 @@ class VerdictEngine:
         parts = []
         start = 0
         action = _OBJECT_ACTION.match(event)
-        planned = _is_planned_action(event)
+        planned = bool(_plan_prefix(event))
         if (action or planned or any(event.startswith(pair) for pair in _EVENT_ALIASES)) and _REPORT_REFERENCE.search(text):
-            VerdictEngine._bind_event_report_denials(clauses, subject, event, planned=planned)
+            VerdictEngine._bind_event_report_denials(clauses, subject, event, predicate, planned=planned)
         confirmation = re.compile(
             rf"(?:随后|此后|之后|接着)?{re.escape(subject)}(?:随后|此后|之后|接着)?"
             r"(?:再次|重新|明确)?(?:确认|证实)(?:已|已经)?"
@@ -2809,9 +2825,14 @@ class VerdictEngine:
             match = predicate.search(clause)
             # A denial of another object cannot qualify the preceding event,
             # even when it repeats the verb or names the notice publisher.
-            if action and (denied := re.search(r"(?:否认|辟谣)(.+)", clause)):
+            if (action or event_pattern) and (denied := re.search(r"(?:否认|辟谣)(.+)", clause)):
                 obj = denied[1].replace("了", "")
-                if action[1] in obj and not _has_event_object(obj, event):
+                if action and action[1] in obj and not _has_event_object(obj, event):
+                    clauses[index] = ""
+                    continue
+                # Sharing an object does not make a different action a denial
+                # of the preceding event (e.g. 设立门诊 versus 关闭门诊).
+                if event_pattern and not match and _OTHER_ACTION_WITH_OBJECT.fullmatch(obj):
                     clauses[index] = ""
                     continue
             if not match:
@@ -3211,7 +3232,7 @@ class VerdictEngine:
                         segment = selected if subject in selected else subject + selected
                 # A plan needs the full predicate even after the report and
                 # its denial have been reduced to an independent assertion.
-                strict_object = (_OBJECT_ACTION.match(event) or _is_planned_action(event)) and not generic_event
+                strict_object = (_OBJECT_ACTION.match(event) or bool(_plan_prefix(event))) and not generic_event
                 if strict_object:
                     segment = segment.replace("了", "")
                 assertion = self._direct_event_segment(segment, subject, event, event_pattern)
