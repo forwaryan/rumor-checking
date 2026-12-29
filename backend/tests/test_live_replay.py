@@ -493,6 +493,17 @@ def test_resolved_reports_preserve_institution_antecedents(
             else:
                 _check_institution_claim(claim, snippet, tier, reversed_report)
 
+    for join in ('，随后', '并且', '并', '且', '同时', '并且同时'):
+        for earlier_speaker in (subject, other):
+            prior = f'{subject}{alternative}的消息{join}{earlier_speaker}否认该消息'
+            snippet = f'{prior}，随后{report}{role}否认该消息'
+            if earlier_speaker == other:
+                _check_institution_claim(claim, snippet, tier, 'insufficient', cited=False)
+                _check_institution_claim(claim, confirmed + snippet, tier, initial)
+            else:
+                _check_institution_claim(claim, snippet, tier, reversed_report)
+                _check_institution_claim(claim, confirmed + snippet, tier, initial if negated_report else 'conflicting')
+
     for prior in (
         f'{foreign}{alternative}的消息不实',
         f'{subject}{alternative}的消息不实',

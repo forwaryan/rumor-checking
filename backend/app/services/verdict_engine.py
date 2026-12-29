@@ -2683,41 +2683,48 @@ class VerdictEngine:
         endings, role = next(((names, label) for names, label in roles if subject.endswith(names)), ((), ""))
         speaker = re.escape(subject)
         if role:
-            speaker += rf"|{role}"
-        reply = rf"{when}(?:{speaker})?(?:明确|正式)?(?:否认|辟谣)了?{reference}"
+            speaker = rf"(?:{speaker}|{role}|{actor})"
+        reply = rf"{when}(?P<speaker>{speaker})?(?:明确|正式)?(?:否认|辟谣)了?{reference}"
         report = re.compile(
             rf"{when}(?P<actor>{actor})(?P<negative>{_EVENT_NEGATION})?"
             rf"(?P<event>{verb}.+?)的?{_REPORT_HEAD}(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
         )
         followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
-        # A resolved report may disappear from the stance text, but its actor
-        # remains an antecedent for later replies in the same sentence.
-        original = tuple(clauses)
+        # Parse the original clauses before removing resolved reports. A named
+        # reply has its own boundary even when joined to a report by 并且.
+        antecedents = set()
         for index, clause in enumerate(clauses):
-            proposition = report.fullmatch(clause.strip())
+            clause = clause.strip()
+            proposition = report.fullmatch(clause)
             if not proposition:
+                response = followup.fullmatch(clause)
+                if response:
+                    name = response['speaker']
+                    if name and not (role and re.fullmatch(role, name)):
+                        antecedents.add(name)
+                else:
+                    antecedents.update(m[1] for m in re.finditer(rf"{when}({actor})", clause))
                 continue
-            denial = proposition['denial']
-            if not denial:
+            antecedents.add(proposition['actor'])
+            response = proposition
+            if not proposition['denial']:
                 if index + 1 == len(clauses):
                     continue
-                denial = clauses[index + 1].strip()
-                if not followup.fullmatch(denial):
+                response = followup.fullmatch(clauses[index + 1].strip())
+                if not response:
                     continue
+            name = response['speaker']
+            is_role = name and role and re.fullmatch(role, name)
+            if name and not is_role:
+                antecedents.add(name)
+            relevant = proposition['actor'] == subject and _has_event_object(
+                proposition['event'].replace("了", ""), event
+            )
+            if relevant and name and not is_role and name != subject:
+                continue
+            if response is not proposition:
                 clauses[index + 1] = ""
-            if role and re.search(role, denial):
-                # Remove role replies before matching names. The institution
-                # pattern can otherwise match only the 诊所 part of 诊所方.
-                prior = "，".join(original[:index])
-                prior = re.sub(
-                    rf"(^|，|{_REPLY_JOIN}){when}(?:{role})(?=(?:明确|正式)?(?:否认|辟谣))", r"\1", prior
-                )
-                mentions = re.finditer(rf"{when}({actor})", prior)
-                if any(m[1].endswith(endings) and m[1] != proposition['actor'] for m in mentions):
-                    # Neither the disputed report nor an ambiguous reply supplies a stance.
-                    clauses[index] = ""
-                    continue
-            if proposition['actor'] != subject or not _has_event_object(proposition['event'].replace("了", ""), event):
+            if not relevant or (is_role and any(n.endswith(endings) and n != subject for n in antecedents)):
                 clauses[index] = ""
                 continue
             clauses[index] = subject + ("" if proposition['negative'] else "并未") + event
