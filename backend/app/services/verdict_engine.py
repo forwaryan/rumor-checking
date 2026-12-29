@@ -554,6 +554,13 @@ def _measurements(
                 if not _MEASUREMENT.search(following) and not _MEASUREMENT_ACTION.search(following):
                     correction |= bool(re.fullmatch(r"\s*(?:并非|不是|更正)[^，,。]{0,16}(?:传闻|数字|说法|数量)[^，,。]*", following))
                 denied = bool(re.search(r"传言不实|报道有误|消息不实|并非|不属实|不是|没有|并未", local))
+                if attribute == "recruitment" and len(matches) == 1:
+                    # A report denial attaches to the adjacent count, even when
+                    # a different employer is mentioned later in the same item.
+                    report = following
+                    if not report and sentence_index + 1 < len(sentences):
+                        report = re.split(r"[，,；;]", sentences[sentence_index + 1], maxsplit=1)[0]
+                    denied |= bool(_REPORT_DENIAL.fullmatch(report.strip()))
                 scale = {None: 1, "百": 100, "千": 1000, "万": 10000, "亿": 100000000}[match.group("scale")]
                 unit = match.group("unit")
                 unit = "person" if unit in {"人", "名", "位"} else unit
@@ -849,6 +856,9 @@ _REPORT_QUALIFIER = re.compile(
 # Modifiers and the verifying party may intervene between them.
 _REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
 _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
+_REPORT_DENIAL = re.compile(
+    rf"{_REPORT_REFERENCE.pattern}(?:并?不(?:属)?实|(?:系|为|是|纯属|属于)(?:恶意)?谣言|(?:系|为|是)假消息|是假的|有误)"
+)
 # A bare reply can refer to the immediately preceding closure. A denial with
 # its own object, school or week must be evaluated separately.
 _SCHOOL_REPLY = re.compile(
@@ -874,6 +884,9 @@ _EVENT_DENIAL = re.compile(rf"{_EVENT_NEGATION}$")
 _EVENT_UNCERTAIN = re.compile(r"(?:未来|未(?:获|得到)?(?:证实|核实|确认)|未经证实)$")
 _ORDERED_DENIAL = re.compile(rf"(前者|后者)(?:的)?(?:{_REPORT_HEAD})?(?:不实|不属实|系谣言)")
 _OPERATION_STATUS = re.compile(r"(?:正常运行|运行正常)")
+_OPERATION_FAILURE = re.compile(
+    rf"(?:{_EVENT_NEGATION}|未能|无法|不能|不再|不|没能|没法){_OPERATION_STATUS.pattern}|运行不正常"
+)
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
 
@@ -1697,6 +1710,8 @@ class VerdictEngine:
         if resolution_result is not None:
             return resolution_result
 
+        # Keep the operation predicate available to the overlap and polarity checks.
+        normalized_claim = normalized_claim.replace("运行不正常", "未正常运行")
         claim_terms = self._extract_terms(normalized_claim)
         school_closure = _SCHOOL_CLOSURE.match(normalized_claim)
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
@@ -1723,7 +1738,9 @@ class VerdictEngine:
         if not claim_terms:
             return "insufficient", "low", "当前 claim 过于模糊，无法与公开来源稳定对齐。", []
 
-        claim_is_negative = self._contains_claim_negation(normalized_claim)
+        claim_is_negative = self._contains_claim_negation(normalized_claim) or bool(
+            _OPERATION_FAILURE.search(normalized_claim)
+        )
         if event:
             claim_is_negative |= bool(_EVENT_DENIAL.search(normalized_claim[:-len(event)]))
         full_scope_claim = any(marker in claim_text or marker in normalized_claim for marker in FULL_SCOPE_CLAIM_MARKERS)
@@ -2333,9 +2350,11 @@ class VerdictEngine:
         if event:
             # Denying a negative question reverses its predicate, not the report's polarity.
             segment_text = re.sub(
-                rf"{_EVENT_NEGATION}{re.escape(event)}[？?]。?\s*{_REPORT_REFERENCE.pattern}(?:不实|不属实)",
+                rf"{_EVENT_NEGATION}{re.escape(event)}[？?]。?\s*{_REPORT_DENIAL.pattern}",
                 lambda _: event, segment_text,
             )
+            # Use the same polarity for equivalent report denials after a positive question.
+            segment_text = re.sub(rf"([？?]。?\s*){_REPORT_DENIAL.pattern}", r"\1消息不实", segment_text)
             # A question can introduce a report denial, but cannot assert the event.
             segment_text = re.sub(rf"[？?]。?\s*(?={_REPORT_REFERENCE.pattern})", "，", segment_text)
             segment_text = re.sub(r"[^。！？!?；;\n]*[？?]", "", segment_text)
@@ -2451,8 +2470,8 @@ class VerdictEngine:
             polarity_text = haystack
             if _OPERATION_STATUS.search(haystack) and any(_OPERATION_STATUS.fullmatch(term) for term in claim_terms):
                 polarity_text = _OPERATION_STATUS.sub("", haystack)
-                if re.search(rf"(?:{_EVENT_NEGATION}|未能|无法|不能|不再){_OPERATION_STATUS.pattern}", haystack):
-                    polarity_text += "并未"
+            if _OPERATION_FAILURE.search(haystack):
+                polarity_text += "并未"
             evidence_is_negative = self._contains_evidence_refutation(polarity_text)
             if free_price_claim:
                 if not _FREE_PRICE_EVIDENCE.search(haystack):
