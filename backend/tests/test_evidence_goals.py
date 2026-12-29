@@ -268,6 +268,32 @@ def test_fetched_supplement_body_in_snippet_is_not_discarded_as_title():
     assert not checked.evidence_gaps
 
 
+@pytest.mark.parametrize("snippet,tier,verdict,confidence,cited", [
+    ("北京至上海没有任何航班", "S", "refuted", "high", True),
+    ("北京至上海没有航班", "S", "refuted", "high", True),
+    ("北京至上海没有航班延误", "S", "insufficient", "low", False),
+    ("北京至上海没有任何航班，北京至广州直飞", "S", "refuted", "high", True),
+    ("北京至上海无直飞航班，必须在广州转机", "S", "refuted", "high", True),
+    ("北京至上海没有任何航班", "B", "insufficient", "low", True),
+    ("北京至上海每天都有直飞航班", "S", "supported", "high", True),
+    ("北京至上海航班请咨询客服，北京至广州直飞", "S", "insufficient", "low", False),
+    ("北京至上海航班请咨询客服，北京至广州没有航班", "S", "insufficient", "low", False),
+    ("上海至北京没有任何航班", "S", "insufficient", "low", False),
+    ("上海至北京有直飞航班", "S", "insufficient", "low", False),
+])
+def test_direct_flight_verdict_requires_matching_direction_and_predicate(snippet, tier, verdict, confidence, cited):
+    claim = "北京至上海有直飞航班"
+    source = replace(_result(snippet, "航班公告"), source_name="机场", source_tier=tier)
+    result = VerdictEngine().evaluate_with_source(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[source.to_evidence(relevance_reason="航班公告")]),
+        event=NormalizedEvent(summary=claim, raw_input=claim, input_type="text_news"),
+        claims=[ClaimItem(claim=claim, claim_type="fact")],
+    ).claim_results[0]
+    assert (result.verdict, result.confidence) == (verdict, confidence)
+    assert [item.url for item in result.evidence] == ([source.url] if cited else [])
+    assert [gap.dimension for gap in result.evidence_gaps] == ([] if cited else ["route"])
+
+
 @pytest.mark.parametrize("destination,expected_gap", [("澄海市", False), ("星川市", True)])
 def test_route_grammar_is_excluded_from_city_endpoints(destination, expected_gap):
     claim = "远桥市机场已经开通到澄海市的直飞航班"

@@ -20,6 +20,7 @@ _FARE_CONTENT = re.compile(
 _ANCILLARY_PRICE = re.compile(r"停车|讲解|咨询|饮水|寄存|购物|游乐|餐饮|wifi", re.IGNORECASE)
 _ROUTE_CLAIM = re.compile(r"直飞|直达航班|不经停航班")
 _ROUTE_CONTENT = re.compile(r"直飞|直达航班|不经停|无经停|转机|经停")
+_NO_FLIGHTS = re.compile(r"(?:的|目前|现已|仍然|仍)?(?:没有|无|暂无|不存在)(?:任何)?(?:直飞|直达|不经停)?航班了?")
 _CLAIM_KEY = re.compile(r"[\s，。！？?!；;:：]")
 _EXPLICIT_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?:年(?:\d{1,2}月(?:\d{1,2}[日号])?)?|[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
 _ACTIONS = tuple(re.compile(pattern) for pattern in (
@@ -140,16 +141,31 @@ def _content_covers(claim: str, dimension: str, result: SearchResult, body: str)
             return False
         text = re.sub(r"免费(?:停车|讲解|咨询|饮水|寄存|wifi|Wi-Fi)", "", text, flags=re.IGNORECASE)
         return bool(_PRICE_CONTENT.search(text))
+    return route_evidence(claim, text) is not None
+
+
+def route_evidence(claim: str, text: str) -> str | None:
+    """Identify a directed route statement or an explicit denial in one clause."""
+    if not _ROUTE_CLAIM.search(claim):
+        return None
     route_claim = re.sub(r"(?:已经|现已|已|正式)?(?:开通|开设|新增)|已经|目前|(?:国际)?机场", "", claim)
     route = re.search(r"([\u4e00-\u9fffA-Za-z]{2,12})(?:至|到|飞往|[-—])([\u4e00-\u9fffA-Za-z]{2,12}?)(?=的|有|已|开|直飞|航|每|$)", route_claim)
     route = route or re.search(r"([\u4e00-\u9fffA-Za-z]{2,12}?)(?:有|可以)?直飞([\u4e00-\u9fffA-Za-z]{2,12}?)(?=的|航班|每|$)", route_claim)
     if not route:
-        return bool(_ROUTE_CONTENT.search(text))
-    endpoints = tuple(endpoint.removeprefix("从") for endpoint in route.groups())
-    return any(
-        _ROUTE_CONTENT.search(sentence) and all(endpoint in sentence for endpoint in endpoints)
-        for sentence in re.split(r"[。！？!?；;\n]", text)
-    )
+        return "covered" if _ROUTE_CONTENT.search(text) else None
+    origin, destination = (re.escape(endpoint.removeprefix("从")) for endpoint in route.groups())
+    pair = rf"{origin}(?:国际)?(?:机场)?(?:已(?:经)?|正式)?(?:开通|开设|新增)?(?:至|到|飞往|[-—]|(?:有|可以)?直飞){destination}"
+    covered = False
+    for clause in re.split(r"[，,。！？!?；;\n]", text):
+        match = re.search(pair, clause)
+        if not match:
+            continue
+        predicate = clause[match.end():]
+        if _NO_FLIGHTS.fullmatch(predicate.strip()):
+            return "denied"
+        if _ROUTE_CONTENT.search(match.group() + predicate):
+            covered = True
+    return "covered" if covered else None
 
 
 def evidence_gaps_for_claim(claim: str, results: list[SearchResult], bodies: dict[str, str] | None = None) -> list[EvidenceGap]:

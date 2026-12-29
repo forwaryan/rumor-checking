@@ -22,7 +22,7 @@ from backend.app.services.entity_anchor import (
     extract_subject_anchors,
     text_contains_subject_mismatch,
 )
-from backend.app.services.evidence_goals import apply_evidence_goals
+from backend.app.services.evidence_goals import apply_evidence_goals, route_evidence
 from backend.app.services.llm_verdict import llm_judge_claims
 from backend.app.services.page_fetcher import fetch_page_snippets
 from backend.app.services.production_halt import evaluate_production_halt
@@ -1755,6 +1755,10 @@ class VerdictEngine:
                 event=event,
                 event_pattern=event_pattern,
             )
+            if route_evidence(claim_text, item.snippet) == "denied":
+                # An explicit absence of flights rules out direct flights on this route.
+                matched_segment = True
+                segment_supports, segment_refutes = claim_is_negative, not claim_is_negative
             if matched_segment:
                 relevant.append(item)
                 if len(claim_measurements) == 1:
