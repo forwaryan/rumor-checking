@@ -38,6 +38,81 @@ def test_scoped_correction_can_include_original_and_unrelated_quantities(text):
     assert result is not None and result[0] == 'refuted'
 
 
+@pytest.mark.parametrize(('claim', 'text'), [
+    ('青松公司招聘400人', '青松公司招聘100人，工资并非6000元。'),
+    ('青松公司招聘400人', '青松公司招聘100人，并非招聘400人。'),
+])
+def test_single_source_contradicts_exact_quantity(claim, text):
+    item = evidence(text)
+    engine = VerdictEngine()
+    for tier, expected in [('S', 'refuted'), ('B', 'insufficient')]:
+        source = item.model_copy(update={'source_tier': tier})
+        verdict, _, _, selected = engine._evaluate_fact_claim(
+            claim_text=claim, evidence_pool=[source], subject_anchors=['青松公司'])
+        assert verdict == expected
+        assert selected == [source]
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('城际列车执行3元起步价，全程最高8元，价格保持不变。', 'refuted'),
+    ('城际列车执行3元起步价，全程最高15元。', 'conflicting'),
+    ('城际列车执行3元起步价。', 'conflicting'),
+    ('城际列车执行3元起步价，另一线路全程最高8元。', 'conflicting'),
+    ('城际列车执行3元起步价，市内公交全程最高8元。', 'conflicting'),
+    ('城际列车执行3元起步价，市内公交票价2元，全程最高8元。', 'conflicting'),
+    ('城际列车执行3元起步价，市内公交票价2元，城际列车全程最高8元。', 'refuted'),
+    ('城际列车执行3元起步价，城际列车接驳公交票价2元，全程最高8元。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元尚未证实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元的说法不实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元，价格保持不变。', 'refuted'),
+    ('城际列车执行3元起步价，全程最高8元，尚未证实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元，但尚未证实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元，仍待核实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元。但该上限仍待核实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元，但接驳公交的票价仍待核实。', 'refuted'),
+    ('城际列车执行3元起步价，全程最高8元，该上限不实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元，消息不实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元。该上限尚未证实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元。上述说法不实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元。该价格已获证实。', 'refuted'),
+    ('城际列车执行3元起步价，全程最高8元。接驳公交的票价尚未证实。', 'refuted'),
+    ('城际列车执行3元起步价，城际列车全程最高8元。', 'refuted'),
+])
+def test_fare_ceiling_must_apply_to_the_same_service(text, expected):
+    item = evidence(text).model_copy(update={'title': '城际列车票价维持3元起步'})
+    result = VerdictEngine()._detect_quantitative_conflict(
+        claim_text='城际列车票价上涨到10元', evidence_pool=[item])
+    assert result is not None and result[0] == expected
+    assert result[3] == [item]
+
+
+@pytest.mark.parametrize('text', [
+    '青松公司招聘100人，另招聘300人，合计400人。',
+    '青松公司招聘100人，另招聘300人。',
+    '青松公司招聘100人，另聘300人。',
+    '青松公司招聘100人，另录用300名。',
+    '青松公司招聘100人，另有300人入职。',
+    '青松公司招聘100人，合计400人。',
+])
+def test_partial_recruitment_count_cannot_refute_total(text):
+    item = evidence(text).model_copy(update={'source_tier': 'A'})
+    verdict, confidence, _, selected = VerdictEngine()._evaluate_fact_claim(
+        claim_text='青松公司招聘400人', evidence_pool=[item], subject_anchors=['青松公司'])
+    assert (verdict, confidence, selected) == ('conflicting', 'medium', [item])
+
+
+@pytest.mark.parametrize(('tier', 'confidence'), [('A', 'medium'), ('B', 'low')])
+def test_quantity_conflict_counts_repeated_url_once(tier, confidence):
+    first = evidence('青松公司招聘100人。').model_copy(update={'source_tier': tier})
+    second = first.model_copy(update={'snippet': '青松公司招聘400人。'})
+    distinct = second.model_copy(update={'url': 'https://example.com/other'})
+    for pool, expected in [([first, second], [first.url]), ([first, second, distinct], [first.url, distinct.url])]:
+        verdict, level, _, selected = VerdictEngine()._evaluate_fact_claim(
+            claim_text='青松公司招聘400人', evidence_pool=pool, subject_anchors=['青松公司'])
+        assert (verdict, level) == ('conflicting', confidence)
+        assert [item.url for item in selected] == expected
+
+
 def test_conflicting_sources_keep_both_sides_in_selected_evidence():
     supported = evidence('星河公司招聘6000人。', url='https://example.com/a')
     repeated = evidence('星河公司招聘6000人。', url='https://example.com/b')
