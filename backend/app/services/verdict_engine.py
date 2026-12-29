@@ -877,6 +877,7 @@ _PLANNED = re.compile(r"(?:未来|将|拟|打算|计划|预计|准备|筹备|起
 _DRAFT_NOTICE = re.compile(r"^(?:的)?(?:通知|通告|公告|方案|文件|决定)(?:正在|仍在|尚在|还在|拟|已)?(?:起草|拟定|筹备|草拟|征求意见)")
 _OBJECT_ACTION = re.compile(r"^(暂停办理|停止办理|开通|暂停|增设|开放|关闭|取消|邀请|收购|投资).+$")
 _COMPLETION_CLAIM = re.compile(r"(?P<actor>.+?)(?:已经|已|业已|正式)?完成(?P<action>收购|并购|合并|转让|交割|交易|签约|接管)(?P<object>.+)")
+_COMPLETION_REPORT = rf"(?:这一{_REPORT_HEAD}|{_REPORT_REFERENCE.pattern})"
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
 
@@ -2130,20 +2131,28 @@ class VerdictEngine:
         tail = re.sub(r"(^|[，,])经核实\s*[，,：:]?\s*", r"\1", tail)
         for clause in re.split(r"[，,]", tail):
             clause = re.sub(rf"^{speaker}", "", clause)
-            clause = re.sub(rf"^这一(?={_REPORT_HEAD})", "这", clause)
-            report = _REPORT_REFERENCE.match(clause)
+            report = re.match(_COMPLETION_REPORT, clause)
             if _REPORT_QUALIFIER.match(clause) or (
                 report and (_REPORT_QUALIFIER.search(clause) or _REPORT_CHECK.search(clause))
             ):
                 return ""
-            if re.fullmatch(rf"{_REPORT_REFERENCE.pattern}(?:不实|不属实|有误|系谣言)", clause):
+            # Active and passive replies share the same reference and polarity.
+            # An explicit agent after 被 must be the actor of this transaction.
+            reply = re.fullmatch(
+                rf"(?:对(?:此|{_COMPLETION_REPORT}))?(?:已|已经|明确|公开|予以)*(?P<active>否认|辟谣|确认|证实)"
+                rf"(?:了?{_COMPLETION_REPORT})?"
+                rf"|{_COMPLETION_REPORT}(?:已|已经)?(?:被|遭到?)(?:{speaker})?(?:明确|公开|予以)*"
+                rf"(?P<passive>否认|辟谣|确认|证实)", clause
+            )
+            if reply:
+                verb = reply["active"] or reply["passive"]
+                if verb in ("否认", "辟谣"):
+                    return "并未" + claim[0]
+                result = claim[0]
+                continue
+            if re.fullmatch(rf"{_COMPLETION_REPORT}(?:不实|不属实|有误|系谣言)", clause):
                 return "并未" + claim[0]
-            if re.fullmatch(rf"(?:对此|对此事)?(?:予以|明确|公开|已)?(?:否认|辟谣)(?:了?{_REPORT_REFERENCE.pattern})?", clause):
-                return "并未" + claim[0]
-            if re.fullmatch(
-                rf"(?:对此)?(?:予以|明确|已)?(?:确认|证实)(?:了?{_REPORT_REFERENCE.pattern})?"
-                rf"|{_REPORT_REFERENCE.pattern}(?:属实|(?:已|已经)?(?:获|得到)?(?:确认|证实))", clause
-            ):
+            if re.fullmatch(rf"{_COMPLETION_REPORT}(?:属实|(?:已|已经)?(?:获|得到)?(?:确认|证实))", clause):
                 result = claim[0]
                 continue
             if re.fullmatch(rf"{reference}(?:目前|至今|仍|还)*{negative}", clause) or re.fullmatch(
@@ -2404,11 +2413,14 @@ class VerdictEngine:
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
         if event or completion:
             # Keep a directly adjacent report reference with the assertion.
-            segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
+            report = _COMPLETION_REPORT if completion else _REPORT_REFERENCE.pattern
+            segment_text = re.sub(rf"[。！!；;](?={report})", "，", segment_text)
         if completion:
             speaker = self._completion_speaker(completion["actor"])
             segment_text = re.sub(
-                rf"[。！!；;](?={speaker}(?:对此|(?:明确|公开|已)?(?:否认|辟谣|确认|证实)))", "，", segment_text
+                rf"[。！!；;](?={speaker}(?:对(?:此|{_COMPLETION_REPORT})|回应称|表示|称|"
+                rf"(?:明确|公开|已|已经)?(?:否认|辟谣|确认|证实)))",
+                "，", segment_text
             )
         if school_closure:
             segments = _school_closure_clauses(segment_text, anchor_context_norm, school_closure)

@@ -423,6 +423,42 @@ def test_completion_reply_keeps_speaker_and_scope(prefix, separator, speaker, re
     test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected)
 
 
+@pytest.mark.parametrize('prefix', ['', '网传'])
+@pytest.mark.parametrize('reference', ['这一消息', '该消息', '上述说法', '此消息'])
+@pytest.mark.parametrize(('reply', 'expected'), [
+    ('该公司否认{ref}', 'refuted'),
+    ('远山公司明确否认了{ref}', 'refuted'),
+    ('该公司回应称，已否认{ref}', 'refuted'),
+    ('公司表示：{ref}已被否认', 'refuted'),
+    ('{ref}已被否认', 'refuted'),
+    ('{ref}被远山公司明确否认', 'refuted'),
+    ('{ref}已被该公司否认', 'refuted'),
+    ('公司对{ref}予以否认', 'refuted'),
+    ('远山公司对{ref}予以确认', 'supported'),
+    ('{ref}已遭该公司否认', 'refuted'),
+    ('{ref}已被证实', 'supported'),
+    ('该公司确认{ref}', 'supported'),
+    ('公司回应称，{ref}属实', 'supported'),
+    ('{ref}尚未得到证实', 'insufficient'),
+    ('海川公司否认{ref}', 'unchanged'),
+    ('海川公司称：{ref}已被否认', 'unchanged'),
+    ('{ref}已被海川公司否认', 'unchanged'),
+    ('{ref}已被海川公司证实', 'unchanged'),
+    ('海川公司对{ref}予以否认', 'unchanged'),
+    ('{ref}未被否认', 'unchanged'),
+    ('该公司没有否认{ref}', 'unchanged'),
+    ('远山公司否认另一笔收购的消息', 'unchanged'),
+    ('远山公司否认高管离职，{ref}已被否认', 'unchanged'),
+    ('另一笔收购的消息已被否认', 'unchanged'),
+])
+def test_completion_reference_voice_and_scope(prefix, reference, reply, expected):
+    claim = '远山公司已经完成收购长河银行'
+    snippet = f'{prefix}远山公司已完成收购长河银行，{reply.format(ref=reference)}。'
+    if expected == 'unchanged':
+        expected = 'insufficient' if prefix else 'supported'
+    test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected)
+
+
 @pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
     ('北川市教育局', '网传全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
     ('北川市教育局', '网传全面停课一个月消息不实，北川市所有中学下周正常上课。', 'insufficient'),
