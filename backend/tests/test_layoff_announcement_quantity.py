@@ -31,6 +31,10 @@ def evaluate(claim, evidence):
         rendered.verdict, rendered.confidence, rendered.evidence,
     )
     assert report.sources == original.evidence
+    if original.verdict == 'insufficient':
+        assert report.mode == 'safe_mode'
+        assert report.overall_credibility_score is None
+        assert report.overall_credibility_label is None
     return report
 
 
@@ -75,7 +79,7 @@ def test_qualified_plan_denial_is_not_direct_refutation(source, affirmative, con
     assert (result.verdict, result.confidence, result.truth_probability, result.probability_basis) == (
         'insufficient', 'low', 50, 'prior',
     )
-    assert (report.overall_credibility_score, report.sources) == (30.0, [item])
+    assert (report.overall_credibility_score, report.sources) == (None, [item])
     positive = affirmative.model_copy(update={'snippet': CLAIM})
     for sources in ([item, positive], [positive, item]):
         report = evaluate(CLAIM, sources)
@@ -167,10 +171,10 @@ def test_body_qualifies_same_percentage_repeated_in_headline(snippet, verdict):
     ('，公司否认该说法', 'refuted', 'high', 10, 'evidence', 40.4),
     ('，公司称该消息不实', 'refuted', 'high', 10, 'evidence', 40.4),
     ('，更正为20%裁员比例', 'refuted', 'high', 10, 'evidence', 40.4),
-    ('的消息未获核实', 'insufficient', 'low', 50, 'prior', 30.0),
-    ('的消息仍在核实', 'insufficient', 'low', 50, 'prior', 30.0),
-    ('，消息未获核实', 'insufficient', 'low', 50, 'prior', 30.0),
-    ('，消息仍在核实', 'insufficient', 'low', 50, 'prior', 30.0),
+    ('的消息未获核实', 'insufficient', 'low', 50, 'prior', None),
+    ('的消息仍在核实', 'insufficient', 'low', 50, 'prior', None),
+    ('，消息未获核实', 'insufficient', 'low', 50, 'prior', None),
+    ('，消息仍在核实', 'insufficient', 'low', 50, 'prior', None),
 ])
 def test_announcement_preserves_sentence_polarity(company, percentage, suffix, verdict, confidence,
                                                   probability, basis, score):
@@ -194,7 +198,7 @@ def test_announcement_preserves_sentence_polarity(company, percentage, suffix, v
     ('{name}宣布裁员{pct}%的传闻已被辟谣', 'refuted', 'high', 10, 'low_credibility'),
     ('{name}否认已宣布裁员{pct}%', 'refuted', 'high', 10, 'low_credibility'),
     ('{name}宣布裁员{pct}%，更正为20%', 'refuted', 'high', 10, 'low_credibility'),
-    ('{name}宣布裁员{pct}%的消息仍未核实', 'insufficient', 'low', 50, 'insufficient_evidence'),
+    ('{name}宣布裁员{pct}%的消息仍未核实', 'insufficient', 'low', 50, None),
     ('{name}宣布裁员{pct}%，该说法系谣言', 'refuted', 'high', 10, 'low_credibility'),
     ('{name}宣布裁员{pct}%系伪造', 'refuted', 'high', 10, 'low_credibility'),
     ('{name}宣布裁员20%，更正为{pct}%', 'supported', 'high', 90, 'high_credibility'),
@@ -213,7 +217,7 @@ def test_announcement_qualifiers_survive_quantity_alignment(company, percentage,
         probability, 'prior' if verdict == 'insufficient' else 'evidence',
     )
     assert report.overall_credibility_label == label
-    assert report.overall_credibility_score == {'supported': 77.9, 'refuted': 40.4, 'insufficient': 30.0}[verdict]
+    assert report.overall_credibility_score == {'supported': 77.9, 'refuted': 40.4, 'insufficient': None}[verdict]
     assert report.sources == [item]
 
 
@@ -309,7 +313,7 @@ def test_uncertain_execution_cannot_correct_a_percentage(percentage, qualificati
     assert (result.verdict, result.confidence, result.truth_probability, result.probability_basis) == (
         'insufficient', 'low', 50, 'prior',
     )
-    assert (report.overall_credibility_score, report.sources) == (30.0, [official])
+    assert (report.overall_credibility_score, report.sources) == (None, [official])
     for sources in ([official, media], [media, official]):
         report = evaluate(claim, sources)
         result = report.claim_results[0]
@@ -338,7 +342,7 @@ def test_followup_only_qualifies_the_related_action(suffix, announcement, execut
         result = report.claim_results[0]
         assert (result.verdict, result.truth_probability, report.overall_credibility_score) == {
             'supported': ('supported', 90, 77.9), 'refuted': ('refuted', 10, 40.4),
-            'insufficient': ('insufficient', 50, 30.0),
+            'insufficient': ('insufficient', 50, None),
         }[verdict]
         assert report.sources == [item]
 
@@ -353,7 +357,7 @@ def test_nonterminal_execution_denial_does_not_settle_the_percentage(followup):
     assert (result.verdict, result.confidence, result.truth_probability, result.probability_basis) == (
         'insufficient', 'low', 50, 'prior',
     )
-    assert (report.overall_credibility_score, report.sources) == (30.0, [official])
+    assert (report.overall_credibility_score, report.sources) == (None, [official])
     for sources in ([official, media], [media, official]):
         report = evaluate(claim, sources)
         result = report.claim_results[0]
@@ -526,7 +530,7 @@ def assert_execution_denial(separator, followup, denied):
     assert evaluate(CLAIM, [item]).claim_results[0].verdict == 'supported'
     report = evaluate(claim, [item])
     result = report.claim_results[0]
-    expected = ('refuted', 'high', 10, 40.4) if denied else ('insufficient', 'low', 50, 30.0)
+    expected = ('refuted', 'high', 10, 40.4) if denied else ('insufficient', 'low', 50, None)
     assert (result.verdict, result.confidence, result.truth_probability, report.overall_credibility_score) == expected
     assert report.sources == [item]
     for sources in ([item, positive], [positive, item]):

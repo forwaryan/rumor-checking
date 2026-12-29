@@ -409,10 +409,10 @@ def test_source_tier_diagnostics_match_curated_claims_and_exclude_other_failures
         if case["case_id"] in marked:
             assert "wrong_label" in case["scoring_failure_reasons"]
     assert report.total_claims == 56
-    assert report.label_accuracy == report.fever_score == 31 / 56
+    assert report.label_accuracy == report.fever_score == 32 / 56
     assert report.evidence_accuracy == 1.0
     assert report.confidence_scored_claims == 24
-    assert report.confidence_accuracy == 23 / 24
+    assert report.confidence_accuracy == 24 / 24
 
 
 def test_behavior_fixtures_are_explicitly_marked_synthetic(snapshots):
@@ -1336,6 +1336,15 @@ def test_context_challenges_cover_all_labels_and_nonempty_uncertainty():
     assert all(snapshot.retrieval_results for snapshot in unknown)
     assert all(snapshot.metadata["provenance"] == "synthetic" for snapshot in snapshots)
     assert all(snapshot.metadata["annotation_rationale"] for snapshot in snapshots)
+
+
+def test_terminal_opening_cannot_establish_a_direct_flight():
+    snapshot = next(s for s in iter_snapshots(CONTEXT_CHALLENGE_DIR)
+                    if s.case_id == "context_006_nonempty_unknown_route")
+    result, = _replay_one(snapshot)
+    assert (result["verdict"], result["confidence"], result["evidence"]) == ("insufficient", "low", [])
+    assert "缺少对应起讫地点" in result["notes"]
+    assert "判定为成立" not in result["notes"]
 
 
 def test_context_challenge_development_baseline():

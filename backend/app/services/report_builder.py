@@ -282,7 +282,7 @@ class ReportBuilder:
         primary = primary_fact_claim(original_input, claim_results)
 
         if primary and primary.verdict == "insufficient" and not trend_question and (event.input_type == "question_only" or len(original_input.strip()) <= 60):
-            summary = f"关于“{primary.claim.rstrip('。')}”，当前缺少直接证据，仍不能确定；其他已核实的背景事实不能代替这条主张。"
+            summary = f"关于“{primary.claim.rstrip('。')}”，当前缺少直接证据，尚未核实；其他已核实的背景事实不能代替这条主张。"
             if debunk_claims:
                 summary += " 相关传闻已有辟谣或否认报道，仍需核对回应针对的具体说法。"
         elif trend_question and supported_core_claims:
@@ -652,8 +652,8 @@ class ReportBuilder:
         )
         if mode == "safe_mode" or not evidence:
             return ScoreComputation(
-                overall_score=30.0,
-                label="insufficient_evidence",
+                overall_score=None if mode == "safe_mode" else 30.0,
+                label=None if mode == "safe_mode" else "insufficient_evidence",
                 breakdown=None,
                 claim_contributions=None,
                 timeline_confidence=timeline_confidence,
