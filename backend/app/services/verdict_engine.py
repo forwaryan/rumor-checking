@@ -2637,22 +2637,27 @@ class VerdictEngine:
         if any(m.denied for m in same):
             return True
         if expected.attribute == "recruitment":
-            # An independently stated headcount can stand on its own. A
-            # compound clause containing several figures stays ambiguous.
-            if len({m.value for m in different}) != 1:
+            # A count can be a component of a total, even if the additional
+            # hires or the total lack an explicit company name.
+            counts = [m for m in _measurements(item.snippet) if m.unit == expected.unit and not m.denied
+                      and (m.attribute == expected.attribute or "total" in m.scope)]
+            if len(counts) != 1 or counts[0] != different[0]:
                 return False
-            for clause in re.split(r"[，,。；;]", item.snippet):
-                if _measurements(clause) == different[:1]:
-                    return True
+            return any(_measurements(clause) == counts for clause in re.split(r"[，,。；;]", item.snippet))
         if expected.attribute == "price" and re.search(r"票价(?:仍|继续)?(?:维持|保持)", item.title):
-            # A starting fare alone cannot disprove a higher fare. Require
-            # an unqualified ceiling in the same statement about the service.
+            # A bare ceiling inherits the immediately preceding service only.
+            # Another fare between the two clauses ends that attribution.
             for sentence in re.split(r"[。！？!?；;]", item.snippet):
-                if expected.context not in sentence or not re.search(r"[，,]全程(?:最高|最多|不超过)", sentence):
-                    continue
-                return any(m.context == "全程" and m.bounded and not m.denied
-                           and m.unit == expected.unit and m.value < expected.value
-                           for m in _measurements(sentence))
+                previous = ""
+                for clause in re.split(r"[，,]", sentence):
+                    ceiling = clause.removeprefix(expected.context)
+                    if (clause.startswith(expected.context) or previous.startswith(expected.context)) and re.match(
+                        r"全程(?:最高|最多|不超过)", ceiling,
+                    ):
+                        if any(m.bounded and not m.denied and m.unit == expected.unit and m.value < expected.value
+                               for m in _measurements(ceiling)):
+                            return True
+                    previous = clause
         return False
 
     def _detect_quantitative_conflict(
@@ -2719,12 +2724,16 @@ class VerdictEngine:
                 evidence_pool[:2],
             )
         if not differing:
-            high_trust_matches = [item for item in corrected_matches if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+            high_trust_matches = self._unique_evidence(
+                [item for item in corrected_matches if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+            )
             if high_trust_matches and not self._contains_claim_negation(claim_text):
                 return ("supported", self._confidence_from_high_trust_hits(high_trust_matches),
                         "高可信来源明确更正为与该说法一致的数量，旧值不作为反向证据。", high_trust_matches[:2])
             return None
-        high_trust_corrections = [item for item in corrections if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+        high_trust_corrections = self._unique_evidence(
+            [item for item in corrections if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+        )
         # A directly scoped correction may quote the original number as well.
         # Preserve that useful case instead of suppressing all multi-number text.
         if high_trust_corrections:
@@ -2744,15 +2753,12 @@ class VerdictEngine:
             return "insufficient", "low", "数量存在差异，但来源可信度不足以判定。", sources[:2]
         # For unresolved disagreement show both values when both are available;
         # sorting all hits by tier first can hide one side behind duplicate hits.
-        selected = sorted(differing, key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))[:1]
-        opposite = next((item for item in matching if item not in selected), None)
-        if opposite is not None:
-            selected.append(opposite)
-        else:
-            selected.extend(item for item in differing if item not in selected and len(selected) < 2)
+        differing.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
+        selected = self._unique_evidence([differing[0], *matching, *differing[1:]])[:2]
+        confidence = "medium" if any(item.source_tier in HIGH_TRUST_SOURCE_TIERS for item in selected) else "low"
         return (
             "conflicting",
-            "medium",
+            confidence,
             "关联来源对同一事项、可比较单位的具体数量存在差异，当前应保持冲突态。",
             selected,
         )

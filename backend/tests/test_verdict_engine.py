@@ -331,6 +331,9 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     ('青松大学停课', ['青松大学停课，白石大学发布公告，明确否认停课。'], 'supported', [0]),
     ('青松大学停课', ['青松大学刚刚宣布停课，青松大学发布其他消息，校方明确否认。'], 'supported', [0]),
     ('青松大学停课', ['青松大学发布公告，院方明确否认停课。'], 'insufficient', []),
+    ('青松大学停课', ['青松大学停课，院方明确否认停课。'], 'supported', [0]),
+    ('青松医院恢复夜诊', ['青松医院恢复夜诊，校方明确否认恢复夜诊。'], 'supported', [0]),
+    ('青松医院恢复夜诊', ['青松医院恢复夜诊，院方明确否认恢复夜诊。'], 'conflicting', [0]),
 ])
 def test_independent_event_stances(claim, sources, expected, indices):
     items = [EvidenceItem(
