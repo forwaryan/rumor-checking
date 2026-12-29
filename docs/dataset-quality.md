@@ -46,6 +46,27 @@
 
 CFEVER 转换器验证固定 dev 摘要，使用固定 seed 和主题轮转抽样；未核验本地 Wikipedia 内容时，生成物仍标为待审核。不能仅凭文件名声称来自固定上游。经核验的精选数据明确记录了“验证所需页句”的范围，不虚称已重算整个约 1 GB 语料库的摘要。
 
+## B 级来源保守策略与评测口径
+
+规则引擎只允许 S/A 级证据支撑决定性结论（`HIGH_TRUST_SOURCE_TIERS={"S","A"}`）。B 级材料可以提供相关线索，但仅凭这些材料无法达到系统对来源权威性的要求。即使文本直接支持或反驳声明，规则也会保留低置信度结果，避免把相关性当成事实确认。评测保留原有 gold 标签和 `source_tier`，不得通过改标、提升来源等级或放宽门槛提高分数。
+
+当前 56 例规则回放中，28 例通过，证据准确率为 100%。以下 23 例的保守输出符合来源策略，仍按原标签计分。
+
+- `cfever_curated` 的 16 例 `supported` 或 `refuted` 使用 B 级维基百科证据，均输出 `insufficient/low`。另 8 例上游 NEI 通过。
+- `covid19_health_rumor_curated` 的 7 例 `refuted` 使用 B 级证据。6 例输出 `insufficient/low`，81124 输出 `conflicting/low`。另 1 例 80840 通过。
+
+这些案例可能同时存在否定或反驳语义识别缺口。诊断只说明输出符合来源等级限制，不能单独确定误差原因。`seed`、`hard` 和 `context_challenge` 的诊断计数均为 0。
+
+### 回放报告字段
+
+- `per_case[].failure_reasons` 保留原有计分失败和来源、日期诊断，供旧版报告读取。
+- `per_case[].scoring_failure_reasons` 记录标签、证据、置信度、独立来源及声明缺失或多出的验收失败。CLI 按此字段显示 `PASS` 或 `FAIL`。
+- `per_case[].diagnostics` 展示 `no_high_trust_evidence`、`undated_evidence`、`stale_evidence` 和新增的 `source_tier_limited_insufficient`。例如 `seed_015_dateless_evidence` 显示 `[PASS]`，仍列出 `undated_evidence,stale_evidence`。
+
+当预期标签为 `supported`、`refuted` 或 `conflicting`，实际标签与预期不同且为 `insufficient/low` 或 `conflicting/low` 时，检查实际引用。至少有一条引用且每条都能唯一匹配到明确标为 B 或 C 的记录，才会标记 `source_tier_limited_insufficient`。缺失等级、无法绑定、无引用或混有 S/A 时均跳过。
+
+新增标记只出现在 `diagnostics` 中，每例去重。报告顶层 `source_tier_limited_insufficient_count` 按声明计数。原有 `wrong_label` 等计分失败照常保留，标签、证据、联合分数和置信度的计算方式保持原样。
+
 ## 命令
 
 ```bash
