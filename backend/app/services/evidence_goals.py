@@ -46,15 +46,19 @@ _ROUTE_DISPUTE = re.compile(
     r"(?:系|为|是|并|目前)?(?:不实|不属实|并非事实|谣言|虚假)|"
     r"(?:尚|还|仍|暂)?(?:未经|未|待|有待|需)(?:进一步)?(?:核实|证实|确认|查证)|"
     r"(?:仍然|仍|尚|还|正|目前)?在(?:进一步)?(?:核实|查证|确认)中?|"
-    r"(?:仍|尚|还|正)?(?:核实|查证|确认)中|"
-    # A retraction can take the reference as its subject or object. A named
-    # event after the verb belongs to that event, not the preceding clause.
-    r"(?:[^，。；:：]{0,12}(?:机场|公司|航司|部门|官方))?(?:已经|已|正式|明确)?"
-    rf"(?:[被由][^，。；:：]{{0,12}})?(?:辟谣|否认){_ROUTE_REFERENCE}$)"
+    r"(?:仍|尚|还|正)?(?:核实|查证|确认)中)"
 )
+_ROUTE_RETRACTION = re.compile(
+    r"(?:但是?|不过|然而|却|只是)?\s*"
+    r"(?:[^，。；:：]{1,16}(?:表示|回应|澄清|指出|称)[:：]?\s*)?"
+    r"(?P<subject>.*?)(?:已经|已|正式|明确)?(?:[被由][^，。；:：]{0,12})?"
+    r"(?:辟谣|否认)(?P<object>.*)"
+)
+_ROUTE_AGENCY = re.compile(r"(?:[\w]{0,12}(?:机场|公司|航司|部门|官方|管理局|民航局|中心))")
 _ROUTE_QUOTE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’')
 _ROUTE_HEADER_LIMIT = re.compile(r"网传|传闻|疑似|辟谣|否认|假设|如果|仅|部分|执飞|转接|航班取消")
 _ROUTE_HEADER_SCOPE = re.compile(r"(?:航班|航线)$|(?:航司|航空|的|所有|全部).*?(?:航班|航线)")
+_ROUTE_PUBLICATION = re.compile(r"^(?:(?!航班|航线).){1,24}?(?:发布|公布|发出|刊发)了?的?")
 _CLAIM_KEY = re.compile(r"[\s，。！？?!；;:：]")
 _EXPLICIT_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?:年(?:\d{1,2}月(?:\d{1,2}[日号])?)?|[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
 _ACTIONS = tuple(re.compile(pattern) for pattern in (
@@ -182,7 +186,47 @@ def is_direct_flight_claim(claim: str) -> bool:
     return bool(_ROUTE_CLAIM.search(claim))
 
 
-def _route_events(text: str) -> list[str]:
+def _route_operation(prefix: str, predicate: str) -> str | None:
+    if _NO_FLIGHTS.fullmatch(predicate):
+        return "absent"
+    if _DIRECT_FLIGHT.fullmatch(predicate):
+        return "direct"
+    if not re.fullmatch(r"(?:目前|当前|现在)?从?", prefix) and not _CANCELLATION_CAUSE.fullmatch(prefix):
+        return None
+    cancellation = _CANCELLATION_CAUSE.sub("", predicate, count=1)
+    return "cancelled" if _ALL_FLIGHTS_CANCELLED.fullmatch(cancellation) else None
+
+
+def _disputes_previous_route(previous: str, clarification: str, pair: str) -> bool:
+    if _ROUTE_DISPUTE.match(clarification):
+        return True
+    retraction = _ROUTE_RETRACTION.fullmatch(clarification)
+    if not retraction:
+        return False
+    subject, target = retraction.group("subject", "object")
+    # Only an agency or a bare reference can leave the target implicit.
+    if re.fullmatch(_ROUTE_REFERENCE, subject) or _ROUTE_AGENCY.fullmatch(subject):
+        if re.fullmatch(_ROUTE_REFERENCE, target):
+            return True
+    elif not target:
+        target = subject
+    else:
+        return False
+    # An explicit target must agree on direction, time and the actual operation.
+    if _ROUTE_TIME.findall(previous) != _ROUTE_TIME.findall(target):
+        return False
+    target = re.sub(r"(?:的)?(?:消息|说法|传闻|报道)$", "", target)
+    operations = []
+    for event in (previous, target):
+        event = _ROUTE_TIME.sub("", event)
+        match = re.search(pair, event)
+        if not match:
+            return False
+        operations.append(_route_operation(event[:match.start()].strip(), event[match.end():].strip()))
+    return operations[0] is not None and operations[0] == operations[1]
+
+
+def _route_events(text: str, pair: str) -> list[str]:
     # Keep a bare denial or verification status attached to the immediately preceding event.
     # A new subject (including another route) starts its own event.
     text = _ROUTE_QUOTE.sub(lambda match: match.group()[1:-1], text)
@@ -190,8 +234,6 @@ def _route_events(text: str) -> list[str]:
     events = []
     for index, clause in enumerate(clauses):
         clause = clause.strip()
-        if index + 1 < len(clauses) and _ROUTE_DISPUTE.match(clauses[index + 1].strip()):
-            continue
         # Inspect each heading before dropping attribution. A flight or route subject
         # in a nested heading limits the event to that subject's operations.
         *headings, body = re.split(r"[:：]", clause)
@@ -199,12 +241,15 @@ def _route_events(text: str) -> list[str]:
         # describes its own operations, even when it does not repeat the name.
         if any(heading.strip().endswith(("航司", "航空公司", "航空")) for heading in headings[:-1]):
             continue
-        if any(_ROUTE_HEADER_SCOPE.search(heading.strip()) or _ROUTE_HEADER_LIMIT.search(heading)
-               or _ROUTE_DISPUTE.search(heading) for heading in headings):
+        if any(_ROUTE_HEADER_SCOPE.search(_ROUTE_PUBLICATION.sub("", heading.strip()))
+               or _ROUTE_HEADER_LIMIT.search(heading) or _ROUTE_DISPUTE.search(heading) for heading in headings):
             continue
         # A dated heading still limits when the announcement applies.
         times = [time for heading in headings for time in _ROUTE_TIME.findall(heading)]
-        events.append("".join(times) + body.strip())
+        event = "".join(times) + body.strip()
+        if index + 1 < len(clauses) and _disputes_previous_route(event, clauses[index + 1].strip(), pair):
+            continue
+        events.append(event)
     return events
 
 
@@ -227,7 +272,7 @@ def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
     origin, destination = (re.escape(endpoint.removeprefix("从")) for endpoint in route.groups())
     pair = rf"{origin}(?:国际)?(?:机场)?(?:已(?:经)?|正式)?(?:开通|开设|新增)?(?:至|到|飞往|[-—]|(?:有|可以)?直飞){destination}"
     covered = affirmed = denied = False
-    for clause in _route_events(text):
+    for clause in _route_events(text, pair):
         if claim_times != _ROUTE_TIME.findall(clause):
             continue
         clause = _ROUTE_TIME.sub("", clause)
@@ -235,27 +280,21 @@ def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
         if not match:
             continue
         predicate = clause[match.end():].strip()
-        if _ROUTE_DISPUTE.search(predicate):
+        if _ROUTE_DISPUTE.search(predicate) or re.search(r"辟谣|否认", clause):
             continue
-        if "取消" in predicate or _CANCELLATION_CAUSE.search(predicate):
-            # An operator or another route before the origin can narrow the scope of "all".
-            prefix = clause[:match.start()].strip()
-            if not re.fullmatch(r"(?:目前|当前|现在)?从?", prefix) and not _CANCELLATION_CAUSE.fullmatch(prefix):
-                continue
-            # Only a recognized cause may be omitted within this route's predicate.
-            cancellation = _CANCELLATION_CAUSE.sub("", predicate, count=1)
-            if _ALL_FLIGHTS_CANCELLED.fullmatch(cancellation):
-                denied = True
-        elif _NO_FLIGHTS.fullmatch(predicate):
+        operation = _route_operation(clause[:match.start()].strip(), predicate)
+        if operation in {"cancelled", "absent"}:
             denied = True
+        elif operation == "direct":
+            affirmed = True
+        elif "取消" in predicate or _CANCELLATION_CAUSE.search(predicate):
+            continue
         elif re.search(r"(?:没有|无|未)(?:开通|开设)", predicate):
             # A qualified or unconfirmed denial cannot count as a positive route mention.
             continue
         elif re.fullmatch(rf"的?(?:全部|所有){_FLIGHT}", predicate):
             # An isolated subject cannot borrow a cancellation from the next sentence.
             continue
-        elif _DIRECT_FLIGHT.fullmatch(predicate):
-            affirmed = True
         elif _ROUTE_CONTENT.search(match.group() + predicate):
             covered = True
     if not (covered or affirmed or denied):
