@@ -856,7 +856,7 @@ _UNCONFIRMED = re.compile(
 )
 _OTHER_ACTION_WITH_OBJECT = re.compile(
     r"(?:正式|实际|真正|如期|最终|成功|顺利|及时)?"
-    r"(?:影响|要求|让|促成|增加|增设|扩建|安排|组织|举行|举办|取消|关闭|开设|恢复|提供|发布|调整"
+    r"(?P<action>影响|要求|让|促成|增加|增设|扩建|安排|组织|举行|举办|取消|关闭|开设|恢复|提供|发布|调整"
     r"|(?:向[^，,]+?)?收取|改变|延长|占用|限制).+"
 )
 _REPORT_HEAD = r"(?:消息|报道|说法|传闻|传言|一事|此事)"
@@ -1525,18 +1525,36 @@ def _named_context_action(text: str) -> bool:
     return bool(_OTHER_ACTION_WITH_OBJECT.fullmatch(text) or _SPEECH_ACTION.match(text))
 
 
+_LOCATION_SUBJECT = re.compile(
+    r"(?:有|由|一名|一位|多名|几名|部分|当地|现场|该|的)*"
+    r"(?:[\u4e00-\u9fff]{0,8}?(?:人员|员工|职员|负责人|代表|主管|主任|记者|医生|护士|"
+    r"教师|学生|保安|警察|民警|家属|居民|群众|专家|部门|机构|公司|团队|中心|方|人|员|者|台|处|组|队))"
+)
+_LOCATION_MODIFIERS = re.compile(rf"{_EVENT_TIME}(?:正在|正式|正|刚刚|刚|将|再次|明确|随后|已经|已)*")
+
+
 def _location_description(clause: str) -> bool:
     location = _NAMED_LOCATION.match(clause)
     if not location:
         return False
     remainder = clause[location.end():]
-    # A location can introduce a second subject before the predicate.
-    # Inspect the whole remainder, including actions by people at that place.
-    return not (
-        _SPEECH_ACTION.search(remainder) or _OTHER_ACTION_WITH_OBJECT.search(remainder)
-        or _OBJECT_ACTION.search(remainder) or any(verb in remainder for pair in _EVENT_ALIASES for verb in pair)
-        or _REPORT_REFERENCE.search(remainder) or _OPERATION_PREDICATE.search(remainder)
-    )
+    # A locative phrase can introduce a speaker. Match the predicate after
+    # that subject, so nouns inside an existential description stay intact.
+    actor = _LOCATION_SUBJECT.match(remainder)
+    if actor:
+        remainder = remainder[actor.end():]
+    predicate = _LOCATION_MODIFIERS.sub("", remainder, count=1)
+    if _REPORT_REFERENCE.search(remainder) or _OPERATION_PREDICATE.search(remainder):
+        return False
+    # A single-character reporting verb needs a clause as its complement.
+    # A two-character compound alone does not introduce a new report.
+    speech = _SPEECH_ACTION.match(predicate)
+    if speech:
+        return len(speech[0]) == 1 and len(predicate[speech.end():]) < 2
+    action = _OBJECT_ACTION.match(predicate) or _OTHER_ACTION_WITH_OBJECT.match(predicate)
+    if action:
+        return predicate[action.end(1):].startswith(("式", "型", "性", "的"))
+    return not (_has_event_action(predicate) or _plan_prefix(predicate))
 
 
 def _event_predicate(text: str) -> str:
@@ -2891,7 +2909,13 @@ class VerdictEngine:
                                 # announcement or speaker starts a new context.
                                 if _location_description(mention):
                                     continue
-                                if _NAMED_LOCATION.match(mention) or _named_context_action(content):
+                                if _NAMED_LOCATION.match(mention):
+                                    # The reply belongs to this separate action. Keep its
+                                    # polarity out of the earlier event's evidence span.
+                                    if not predicate.search(mention):
+                                        clauses[prior] = ""
+                                    clauses[index] = ""
+                                elif _named_context_action(content):
                                     clauses[index] = ""
                                 break
                             match = predicate.fullmatch(previous['event'])

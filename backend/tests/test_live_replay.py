@@ -994,6 +994,32 @@ def test_location_with_speaker_action(tier, negative):
                 _check_institution_claim(claim, story, tier, expected)
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('negative', [False, True])
+def test_location_predicate_boundaries(tier, negative):
+    subject = '清河医院'
+    for prefix in ('计划', '已计划', '已经开始筹备', '已', '已经', ''):
+        event = prefix + '开通夜诊'
+        denial = ('没有' + prefix if prefix in ('计划', '已计划', '已经开始筹备') else '并未') + '开通夜诊'
+        claim = subject + (denial if negative else event)
+        confirm = subject + '再次确认' + event
+        positive, denied = ('refuted', 'supported') if negative else ('supported', 'refuted')
+        for gap in ('', '门口有一座开放式停车场', '大厅摆着开放式书架', '门口工作人员称重',
+                    '附近有新设立的站点', '门口有发布会海报', '院内有一张确认单', '门口有个重启按钮'):
+            middle = subject + gap + '，' if gap else ''
+            for reply in ('随后否认该消息', '随后清河医院否认该消息', '随后院方否认该消息', '该消息不实'):
+                _check_institution_claim(claim, confirm + '，' + middle + reply, tier, denied)
+            pair = confirm + '，' + subject + '确认' + event + '服务平台，' + middle
+            _check_institution_claim(claim, pair + '前者消息不实', tier, denied)
+            _check_institution_claim(claim, pair + '后者消息不实', tier, positive)
+        for action in ('工作人员称停诊', '有工作人员发布通告', '记者正式宣布停诊', '工作人员开放停车场',
+                       '人员关闭入口', '工作人员正在通报停诊', '工作人员发布开放式停车场的通知',
+                       '服务台发布通知', '读者宣布停诊', '工作人员正式发布通告',
+                       '工作人员取消午诊', '工作人员辟谣停诊', '工作人员宣布不再开放停车场'):
+            _check_institution_claim(claim, confirm + '，' + subject + '门口' + action + '，随后否认该消息',
+                                     tier, positive)
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
