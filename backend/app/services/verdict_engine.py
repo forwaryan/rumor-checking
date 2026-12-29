@@ -859,7 +859,9 @@ _OTHER_ACTION_WITH_OBJECT = re.compile(
     r"|(?:向[^，,]+?)?收取|改变|延长|占用|限制).+"
 )
 _REPORT_HEAD = r"(?:消息|报道|说法|传闻|传言|一事|此事)"
-_FACT_SUFFIX = r"(?:的|这一)事实(?=$|[，,：:、\s])"
+# An atomic connector prevents a failed predicate check from retrying only part of 并且.
+_REPLY_JOIN = r"(?>(?:并且|并(?!购|非|不)|且)(?:同时)?|同时)"
+_FACT_SUFFIX = rf"(?:的|这一)事实(?=$|[，,：:、\s]|{_REPLY_JOIN})"
 _EVENT_NOUN_SUFFIX = rf"(?:的?{_REPORT_HEAD}|{_FACT_SUFFIX})"
 _REPORT_QUALIFIER = re.compile(
     rf"(?:{_REPORT_HEAD})?(?:尚未|未|未经|尚待|有待|待)"
@@ -927,8 +929,6 @@ _COMPLETION_NEGATIVE = r"(?:尚未|并未|未能|未|没有|否认(?:已|已经)
 _COMPLETION_POSITIVE = r"(?:确认|证实|宣布|目前|现|已|已经|业已|正式|顺利|成功)*完成"
 _COMPLETION_STATE = rf"(?:{_COMPLETION_POSITIVE}|{_COMPLETION_REPLY}{_COMPLETION_NEGATIVE})"
 _COMPLETION_VERB = r"(?:否认|辟谣|确认|证实)"
-# An atomic connector prevents a failed predicate check from retrying only part of 并且.
-_COMPLETION_JOIN = r"(?>(?:并且|并(?!购|非|不)|且)(?:同时)?|同时)"
 _COMPLETION_INTRO = rf"(?:进一步)?{_COMPLETION_REPLY}(?:回应称|表示|称|指出|强调|澄清|重申|(?:补充)?说明|解释)"
 _COMPLETION_PASSIVE = rf"{_COMPLETION_TIME}(?:被|遭到?)"
 _COMPLETION_UNVERIFIED = rf"{_COMPLETION_WHEN}(?:尚未|并未|未|并没有|没有|未经|尚待|有待|待)"
@@ -1504,7 +1504,7 @@ def _undated_injury_total(
 
 def _has_event_object(text: str, event: str) -> bool:
     return bool(re.search(
-        rf"{re.escape(event)}(?:业务|服务)?(?=$|[，,：:、\s]|并|和|或|{_EVENT_NOUN_SUFFIX})", text
+        rf"{re.escape(event)}(?:业务|服务)?(?=$|[，,：:、\s]|并|和|或|{_REPLY_JOIN}|{_EVENT_NOUN_SUFFIX})", text
     ))
 
 
@@ -2273,8 +2273,8 @@ class VerdictEngine:
         )
         segment = re.sub(
             rf"({ending})(?:[，,](?:{speaker})?)?"
-            rf"(?!{_COMPLETION_JOIN}?{status}(?=$|[，,]|{_COMPLETION_JOIN}))"
-            rf"{_COMPLETION_JOIN}(?:{_COMPLETION_INTRO})?\s*[，,：:]?\s*",
+            rf"(?!{_REPLY_JOIN}?{status}(?=$|[，,]|{_REPLY_JOIN}))"
+            rf"{_REPLY_JOIN}(?:{_COMPLETION_INTRO})?\s*[，,：:]?\s*",
             r"\1，", segment,
         )
         # A question supplies an antecedent, but only its answer supplies a stance.
@@ -2350,7 +2350,7 @@ class VerdictEngine:
             # An unverified report removes support but can be resolved by the
             # next in-scope clarification. A foreign agent ends this scope.
             if re.fullmatch(
-                rf"{report_target}{_COMPLETION_JOIN}?{status}(?:{_COMPLETION_JOIN}{status})*"
+                rf"{report_target}{_REPLY_JOIN}?{status}(?:{_REPLY_JOIN}{status})*"
                 rf"|{_COMPLETION_UNVERIFIED}{_COMPLETION_MODIFIER}{_COMPLETION_CHECK}了?{report_target}",
                 clause,
             ) or (match and re.fullmatch(status, clause)):
@@ -2713,6 +2713,12 @@ class VerdictEngine:
                     clauses[index] = ""
                     continue
             if not match:
+                # A separate negative statement about another object cannot
+                # reverse a preceding confirmation of this event.
+                if action and _EVENT_REFERENCE.search(clauses[index - 1]) and re.search(
+                    rf"{_EVENT_NEGATION}{action[1]}", clause
+                ):
+                    clauses[index] = ""
                 continue
             previous = "，".join(clauses[start:index])
             if not predicate.search(previous):
@@ -2723,9 +2729,18 @@ class VerdictEngine:
                 parts.append(previous)
                 start = index
                 continue
-            if _EVENT_REFERENCE.search(previous):
-                continue
             prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
+            if _EVENT_REFERENCE.search(previous):
+                # A reference binds a reply to its antecedent. A new named
+                # assertion still has its own polarity, including after 随后.
+                named_assertion = re.fullmatch(rf"{re.escape(subject)}(?:{_EVENT_NEGATION}|已|已经)?", prefix)
+                denial_after_confirmation = confirmation.match(clauses[index - 1]) and re.fullmatch(
+                    rf"{re.escape(subject)}(?:否认|辟谣)了?(?:{re.escape(subject)})?", prefix
+                )
+                if named_assertion or denial_after_confirmation:
+                    parts.append(previous)
+                    start = index
+                continue
             actor, target = reply_parts(prefix)
             # A longer institution name may start with the original subject.
             foreign_actor = foreign_institution(actor)

@@ -372,6 +372,34 @@ def test_fact_denial_with_omitted_speaker(tier, suffix, negative):
     _check_institution_claim(claim, snippet, tier, 'supported' if negative else 'refuted')
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, event, other', [
+    ('清河医院', '开通夜诊', '开通午诊'),
+    ('南山诊所', '开通夜诊', '开通午诊'),
+    ('清河大学', '开放琴房', '开放教室'),
+    ('清河医院', '暂停挂号', '暂停缴费'),
+    ('清河大学', '关闭食堂', '关闭图书馆'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('suffix', ['的事实', '这一事实', '的消息', '的说法', '的传闻', '的报道', '一事', ''])
+def test_event_reference_and_independent_statements(tier, subject, event, other, negative, suffix):
+    claim = subject + ('并未' if negative else '') + event
+    positive = f'{subject}{event}，随后{subject}确认{event}{suffix}'
+    denial = f'{subject}{event}，随后{subject}否认{event}{suffix}'
+    for separator in ('，随后', '，', '。', '，此后'):
+        for first, reply in ((positive, '并未'), (positive, '否认'), (denial, '再次确认')):
+            snippet = f'{first}{separator}{subject}{reply}{event}'
+            _check_institution_claim(claim, snippet, tier, 'conflicting')
+        snippet = f'{positive}{separator}{subject}并未{other}'
+        _check_institution_claim(claim, snippet, tier, 'refuted' if negative else 'supported')
+
+    for connector in ('并表示', '并且表示', '并称', '并说明', '且表示', '，并表示', '，表示', '同时表示'):
+        for target in (event, other):
+            snippet = f'{subject}{event}，随后{subject}否认{target}{suffix}{connector}仍在筹备'
+            expected = 'refuted' if negative != (target == event) else 'supported'
+            _check_institution_claim(claim, snippet, tier, expected)
+
+
 def _check_institution_claim(claim, snippet, tier, expected):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
