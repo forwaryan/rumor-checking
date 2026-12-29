@@ -359,6 +359,35 @@ def test_scoped_denial_across_title_and_body_respects_source_tier(title, snippet
     assert verdict == expected
 
 
+@pytest.mark.parametrize(('claim', 'snippet', 'tier', 'expected'), [
+    ('云溪大学开放食堂', '云溪大学发布通知，开放食堂，原有宿舍正常运行。', 'A', 'supported'),
+    ('云溪大学开放食堂', '云溪大学开放食堂，原有宿舍运行正常。', 'A', 'supported'),
+    ('云溪大学开放食堂', '云溪大学开放食堂，原有宿舍正常运行，校方否认开放食堂。', 'A', 'refuted'),
+    ('云溪大学开放食堂', '云溪大学发布通知，开放食堂，原有宿舍正常运行。', 'B', 'insufficient'),
+    ('青山公司设备停运', '青山公司设备停运，设备正常运行。', 'A', 'refuted'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，银港医院否认开设门诊。', 'A', 'conflicting'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，银港医院并未开设门诊。', 'A', 'conflicting'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，银港医院否认开设门诊。', 'B', 'insufficient'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，南河医院否认开设门诊。', 'A', 'supported'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，否认开设门诊。', 'A', 'supported'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，银港医院否认开设门诊部。', 'A', 'supported'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，银港医院否认扩建病房。', 'A', 'supported'),
+    ('银港医院开设门诊', '银港医院开设门诊，银港医院否认开设门诊。', 'A', 'refuted'),
+])
+def test_followup_scope_after_another_object_or_actor(claim, snippet, tier, expected):
+    item = EvidenceItem(
+        title='公开信息', snippet=snippet, source_name='公开报道', source_tier=tier,
+        url='https://example.com/notice', published_at='2026-01-02', relevance_reason='公开信息',
+    )
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[item]),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    assert [e.url for e in results[0].evidence] == [item.url]
+
+
 @pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
     ('北川市教育局', '网传全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
     ('北川市教育局', '网传全面停课一个月消息不实，北川市所有中学下周正常上课。', 'insufficient'),

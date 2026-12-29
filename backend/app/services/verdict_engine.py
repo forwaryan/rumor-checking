@@ -1749,8 +1749,11 @@ class VerdictEngine:
             ):
                 if not (item.source_tier in HIGH_TRUST_SOURCE_TIERS and self._contains_evidence_refutation(haystack)):
                     continue
+            segment_text = f"{item.title}。{item.snippet}" if item.snippet else item.title or item_text
+            if event and subject_anchors and item.source_tier in HIGH_TRUST_SOURCE_TIERS:
+                segment_text = self._split_returned_denial(segment_text, subject_anchors[0].lower(), event)
             matched_segment, segment_supports, segment_refutes = self._segment_evidence_alignment(
-                segment_text=f"{item.title}。{item.snippet}" if item.snippet else item.title or item_text,
+                segment_text=segment_text,
                 claim_terms=claim_terms,
                 claim_is_negative=claim_is_negative,
                 full_scope_claim=full_scope_claim,
@@ -1849,8 +1852,8 @@ class VerdictEngine:
                 confidence = self._confidence_from_high_trust_hits(refuting_high_trust)
                 return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", (refuting + supporting)[:2]
             confidence = "medium" if (supporting_high_trust or refuting_high_trust) else "low"
-            if bare_layoff:
-                # A single item may describe both an announcement and a denial of execution.
+            if bare_layoff or event:
+                # One source can contain both assertions. Cite that item once.
                 supporting = [item for item in supporting if item not in refuting]
             return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", (refuting + supporting)[:2]
         if refuting:
@@ -2099,6 +2102,21 @@ class VerdictEngine:
         return False
 
     @staticmethod
+    def _split_returned_denial(text: str, subject: str, event: str) -> str:
+        # An explicit return to the original actor after another institution
+        # starts a separate assertion. Keep both sides for ordinary alignment.
+        clauses = re.split(r"([，,。！？!?；;\n])", text)
+        for index in range(4, len(clauses), 2):
+            first, other, denial = clauses[index - 4:index + 1:2]
+            if not first.strip().endswith(subject + event) or subject in other or not ENTITY_PATTERN.search(other):
+                continue
+            if clauses[index - 3] not in "，," or clauses[index - 1] not in "，,":
+                continue
+            if re.fullmatch(rf"{re.escape(subject)}(?:明确)?(?:否认|{_EVENT_NEGATION}){re.escape(event)}", denial.strip()):
+                clauses[index - 1] = "；"
+        return "".join(clauses)
+
+    @staticmethod
     def _direct_event_segment(segment: str, subject: str, event: str, event_pattern: re.Pattern[str] | None) -> str:
         # Only the assertion outside the condition can supply a stance.
         condition = _CONDITION.search(segment)
@@ -2202,6 +2220,12 @@ class VerdictEngine:
                         ):
                             retained.append(clause)
                             break
+                    continue
+            # An operating status for a different object does not negate the event.
+            status = _OPERATION_STATUS.search(clause)
+            if status and status.end() == len(clause):
+                obj = clause[:status.start()].removeprefix(subject).removeprefix("原有")
+                if obj and obj not in event and not any(marker in obj for marker in CLAIM_NEGATION_MARKERS):
                     continue
             # A new actor or a longer object cannot reverse this assertion.
             actor = clause.partition(event)[0].removeprefix(subject)
