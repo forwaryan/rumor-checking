@@ -591,6 +591,34 @@ def test_denied_plan_preserves_proposition_polarity(tier, subject, event, role, 
                 _check_institution_claim(claim, confirmed + snippet, tier, expected if marker else 'conflicting')
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, event, role', [
+    ('清河医院', '开通夜诊', '院方'),
+    ('清河医院', '恢复门诊', '院方'),
+    ('清河大学', '开放琴房', '校方'),
+    ('清河诊所', '恢复门诊', '诊所方'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+def test_plan_object_boundaries_and_independent_confirmation(tier, subject, event, role, negative):
+    for plan in ('计划', '正在筹备'):
+        predicate = plan + event
+        claim = subject + ('没有' if negative else '') + predicate
+        statement = subject + predicate
+        positive = 'refuted' if negative else 'supported'
+        for purpose in ('以方便患者就医', '以便群众使用', '，以方便患者就医'):
+            _check_institution_claim(claim, statement + purpose, tier, positive)
+        for tail in ('服务平台', '以外的服务', '服务平台以方便患者就医'):
+            _check_institution_claim(claim, statement + tail, tier, 'insufficient', cited=False)
+        for ending in ('不实', f'并且{subject}否认该消息', f'，随后{role}否认该消息'):
+            report = f'{statement}的消息{ending}'
+            negative_report = f'{subject}没有{predicate}的消息{ending}'
+            _check_institution_claim(claim, negative_report, tier, positive)
+            for suffix in ('的事实', '的安排属实'):
+                confirmation = f'，随后{subject}确认{predicate}{suffix}'
+                _check_institution_claim(claim, report + confirmation, tier, 'conflicting')
+                _check_institution_claim(claim, negative_report + confirmation, tier, positive)
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)

@@ -1505,17 +1505,28 @@ def _undated_injury_total(
             "均含轻微伤。声明未给出截止时间，需核实两份通报的原始出处。", [a, b])
 
 
+_EVENT_PURPOSE = r"(?:以便|以方便|为方便|以利于|以满足)(?=.+)"
+_PLAN_ARRANGEMENT = r"的安排(?:属实|确实存在)?(?=$|[，,：:、\s]|并|且)"
+
+
 def _is_planned_action(event: str) -> bool:
     # A planning word in an object name does not make the action a plan.
-    return not _OBJECT_ACTION.match(event) and any(
-        _OBJECT_ACTION.match(event[marker.end():]) for marker in _PLANNED.finditer(event)
-    )
+    if _OBJECT_ACTION.match(event) or any(event.startswith(pair) for pair in _EVENT_ALIASES):
+        return False
+    for marker in _PLANNED.finditer(event):
+        action = event[marker.end():]
+        if _OBJECT_ACTION.match(action) or (len(action) > 2 and any(action.startswith(pair) for pair in _EVENT_ALIASES)):
+            return True
+    return False
 
 
 def _has_event_object(text: str, event: str) -> bool:
-    return bool(re.search(
-        rf"{re.escape(event)}(?:业务|服务)?(?=$|[，,：:、\s]|并|和|或|{_REPLY_JOIN}|{_EVENT_NOUN_SUFFIX})", text
-    ))
+    # Purpose clauses and explicit confirmations can follow a complete object
+    # without punctuation. A longer name such as 夜诊服务平台 must still fail.
+    boundary = rf"$|[，,：:、\s]|并|和|或|{_REPLY_JOIN}|{_EVENT_NOUN_SUFFIX}|{_EVENT_PURPOSE}"
+    if _is_planned_action(event):
+        boundary += rf"|{_PLAN_ARRANGEMENT}"
+    return bool(re.search(rf"{re.escape(event)}(?:业务|服务)?(?={boundary})", text))
 
 
 def _is_followup_activity_name(action: str) -> bool:
@@ -2200,6 +2211,7 @@ class VerdictEngine:
                 return re.compile(
                     rf"(?:{left}|{right})[了过]?{modifier}{re.escape(obj)}{service}"
                     r"(?=了?(?:$|[，,：:、\s]|并|而是|也未|未|没有|和|或|当天|的?(?:消息|报道|说法|传闻)"
+                    rf"|{_EVENT_PURPOSE}|{_FACT_SUFFIX}"
                     r"|后(?=又|再|已|随即|公开|公布|发布|发放|分发|举行|举办"
                     # A participant and a second verb make the activity an
                     # independent predicate, even if it ends in 培训 or 演练.
@@ -2786,7 +2798,7 @@ class VerdictEngine:
         start = 0
         action = _OBJECT_ACTION.match(event)
         planned = _is_planned_action(event)
-        if (action or planned) and _REPORT_REFERENCE.search(text):
+        if (action or planned or any(event.startswith(pair) for pair in _EVENT_ALIASES)) and _REPORT_REFERENCE.search(text):
             VerdictEngine._bind_event_report_denials(clauses, subject, event, planned=planned)
         confirmation = re.compile(
             rf"(?:随后|此后|之后|接着)?{re.escape(subject)}(?:随后|此后|之后|接着)?"
