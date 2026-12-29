@@ -867,7 +867,16 @@ _FOLLOWUP_DENIAL = re.compile(
 )
 _FEE_OBJECT = r"(?:报名|材料|学|培训|讲座|额外)?费(?:用)?"
 _COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PATTERN.pattern)
-_SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
+_SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都")
+_COORDINATION = re.compile(r"以及|和|与|及|、")
+_OTHER_ACTOR = re.compile(
+    r"(?:职校|中学|小学|诊所|门诊部|卫生院|校友|学生|教师|员工|个人|志愿者|家长|社团|协会|"
+    r"分院|分校|子公司|分公司|附属医院|附属学校|下属机构|第三方)"
+)
+_PLANNED = re.compile(r"(?:未来|将|拟|打算|计划|预计|准备|筹备|起草|考虑|有望|即将|拟定|预定|尚待)")
+_DRAFT_NOTICE = re.compile(r"^(?:的)?(?:通知|通告|公告|方案|文件|决定)(?:正在|仍在|尚在|还在|拟|已)?(?:起草|拟定|筹备|草拟|征求意见)")
+_OBJECT_ACTION = re.compile(r"^(暂停办理|停止办理|开通|暂停|增设|开放|关闭|取消|邀请|收购|投资).+$")
+_COMPLETION_CLAIM = re.compile(r"(?P<actor>.+?)(?:已经|已|业已|正式)?完成(?P<action>收购|并购|合并|转让|交割|交易|签约|接管)(?P<object>.+)")
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
 
@@ -1698,7 +1707,8 @@ class VerdictEngine:
         generic_event = None
         event = ""
         event_pattern = None
-        if len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
+        completion = _COMPLETION_CLAIM.fullmatch(normalized_claim)
+        if not completion and len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
             anchor = subject_anchors[0].lower()
             if normalized_claim.startswith(anchor) and ENTITY_PATTERN.fullmatch(anchor):
                 rest = normalized_claim[len(anchor):].strip()
@@ -1754,6 +1764,7 @@ class VerdictEngine:
                 generic_event=generic_event,
                 event=event,
                 event_pattern=event_pattern,
+                completion=completion,
             )
             if matched_segment:
                 relevant.append(item)
@@ -2080,6 +2091,34 @@ class VerdictEngine:
         return False
 
     @staticmethod
+    def _completion_segment(segment: str, claim: re.Match[str]) -> str:
+        # A plan identifies the transaction. Only a completion statement about
+        # that transaction establishes its outcome, including for generic actors.
+        actor, action, obj = claim.groups()
+        match = re.search(
+            rf"{re.escape(actor)}(?P<state>[^，,]*?){re.escape(action)}(?:了)?{re.escape(obj)}(?=$|[，,])",
+            segment,
+        )
+        if not match:
+            return ""
+        state = match["state"]
+        if ENTITY_PATTERN.search(state) or _OTHER_ACTOR.search(state):
+            return ""
+        if state.endswith(("未完成", "没有完成")):
+            return "并未" + claim[0]
+        if state.endswith("完成") and not _PLANNED.search(state):
+            return claim[0]
+        reference = rf"(?:该笔|该项|该|这笔|此次)?(?:交易|{re.escape(action)})?"
+        for clause in re.split(r"[，,]", segment[match.end():].lstrip("，,")):
+            if re.fullmatch(rf"{reference}(?:目前|至今|仍|还)*(?:尚未|并未|未|没有)完成", clause):
+                return "并未" + claim[0]
+            if re.fullmatch(rf"{reference}(?:目前|现)?(?:已|已经|正式|顺利)+完成", clause):
+                return claim[0]
+            if not re.fullmatch(rf"{reference}(?:仍|尚|还)?(?:需|待|须|有待)[^，,]*审批", clause):
+                break
+        return ""
+
+    @staticmethod
     def _direct_event_segment(segment: str, subject: str, event: str, event_pattern: re.Pattern[str] | None) -> str:
         # Only the assertion outside the condition can supply a stance.
         condition = _CONDITION.search(segment)
@@ -2099,14 +2138,51 @@ class VerdictEngine:
                     return ""
                 segment = before + tail
 
+        # With 分别, each participant gets only its corresponding predicate.
+        # Do this before term overlap, which would otherwise combine both objects.
+        if "分别" in segment:
+            names, _, predicates = segment.partition("分别")
+            actors = _COORDINATION.split(re.split(r"[，,：:]", names)[-1])
+            if len(actors) > 1 and subject in actors:
+                actions = _COORDINATION.split(re.split(r"[，,]", predicates)[0])
+                if len(actors) != len(actions):
+                    return ""
+                selected = actions[actors.index(subject)]
+                verb = _OBJECT_ACTION.match(event)
+                shared_verb = verb[1] if verb else event[:2]
+                for pair in _EVENT_ALIASES:
+                    if shared_verb in pair and actions[0].startswith(pair):
+                        shared_verb = actions[0][:2]
+                        break
+                if actions[0].startswith(shared_verb) and not selected.startswith(shared_verb):
+                    selected = shared_verb + selected
+                if event_pattern:
+                    selected = event_pattern.sub(lambda _: event, selected)
+                return subject + selected if event in selected else ""
+
         before, direct, tail = segment.partition(event)
         if not direct or subject not in before:
             return segment
-        prefix, _, between = before.rpartition(subject)
-        # An intervening institution blocks attribution unless the predicate
-        # is explicitly shared. Never infer a new actor from an adverb.
-        if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
+        # Check each mention independently so a plan or a different actor
+        # cannot mask a later assertion by the named institution.
+        while direct:
+            prefix, _, between = before.rpartition(subject)
+            local = re.split(r"[，,：:]", between)[-1]
+            # A new actor resets the implicit subject across clauses. Sharing
+            # requires coordination in the same subject phrase.
+            other_actor = ENTITY_PATTERN.search(between) or _OTHER_ACTOR.search(between)
+            shared = _SHARED_SUBJECT.match(between) and local == between
+            if not (
+                (other_actor and not shared) or "分别" in between
+                or _PLANNED.search(local) or _DRAFT_NOTICE.match(tail)
+            ):
+                break
+            skipped, direct, tail = tail.partition(event)
+            before += event + skipped
+        if not direct:
             return ""
+        if local.endswith(("尚未", "仍未", "还未", "未曾")):
+            before = subject + "并未"
         # Resolve the scope of the assertion before discarding another action.
         action, _, rest = tail.replace(",", "，").partition("，")
         if _REPORT_QUALIFIER.search(action) or _REPORT_CHECK.search(action):
@@ -2179,6 +2255,10 @@ class VerdictEngine:
                         ):
                             retained.append(clause)
                             break
+                    continue
+            if event in clause:
+                actor = clause.partition(event)[0]
+                if subject not in actor and (ENTITY_PATTERN.search(actor) or _OTHER_ACTOR.search(actor)):
                     continue
             if event in clause or _REPORT_REFERENCE.match(clause):
                 retained.append(clause)
@@ -2261,6 +2341,7 @@ class VerdictEngine:
         generic_event: re.Pattern[str] | None = None,
         event: str = "",
         event_pattern: re.Pattern[str] | None = None,
+        completion: re.Match[str] | None = None,
     ) -> tuple[bool, bool, bool]:
         matched_segment = False
         segment_supports = False
@@ -2293,6 +2374,10 @@ class VerdictEngine:
                         continue
                     clauses.append(clause)
                 segment = "，".join(clauses)
+            if completion:
+                segment = self._completion_segment(segment, completion)
+                if not segment:
+                    continue
             if event and subject_anchors:
                 subject = subject_anchors[0].lower()
                 if subject not in segment and subject not in anchor_context_norm and ENTITY_PATTERN.search(segment):
@@ -2326,7 +2411,16 @@ class VerdictEngine:
                             for pair in _EVENT_ALIASES if event[:2] in pair for action in pair
                         ):
                             continue
+                strict_object = _OBJECT_ACTION.match(event) and not generic_event
+                if strict_object:
+                    segment = segment.replace("了", "")
                 assertion = self._direct_event_segment(segment, subject, event, event_pattern)
+                # A shared verb or a prefix of a different object cannot
+                # establish the requested action, even with a denial.
+                if strict_object and not re.search(
+                    rf"{re.escape(event)}(?=$|[，,：:、\s]|业务|服务|并|和|或|的?{_REPORT_HEAD})", assertion
+                ):
+                    continue
                 if not assertion:
                     previous_unconfirmed = subject in segment and event in segment and bool(
                         _REPORT_CHECK.search(segment) or _REPORT_QUALIFIER.search(segment)
