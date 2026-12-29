@@ -883,9 +883,11 @@ _COMPLETION_MODIFIER = r"(?:正式|明确|公开|郑重|坚决|直接|当即|严
 _COMPLETION_REPLY = rf"{_COMPLETION_TIME}{_COMPLETION_MODIFIER}"
 _COMPLETION_VERB = r"(?:否认|辟谣|确认|证实)"
 # An atomic connector prevents a failed predicate check from retrying only part of 并且.
-_COMPLETION_JOIN = r"(?>(?:并且|并(?!购|非)|且)(?:同时)?|同时)"
+_COMPLETION_JOIN = r"(?>(?:并且|并(?!购|非|不)|且)(?:同时)?|同时)"
 _COMPLETION_INTRO = rf"(?:进一步)?{_COMPLETION_REPLY}(?:回应称|表示|称|指出|强调|澄清|重申|(?:补充)?说明|解释)"
 _COMPLETION_PASSIVE = rf"{_COMPLETION_TIME}(?:被|遭到?)"
+_COMPLETION_UNVERIFIED = r"(?:尚未|并未|未|并没有|没有|未经|尚待|有待|待)"
+_COMPLETION_CHECK = r"(?:证实|确认|核实)"
 _COMPLETION_FALSE = r"(?:并?不实|并?不属实|有误|系谣言)"
 _COMPLETION_TRUE = r"(?:属实|(?:已|已经)?(?:获|得到)?(?:确认|证实))"
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
@@ -2127,11 +2129,16 @@ class VerdictEngine:
         # Consume the whole connector at a predicate boundary. The following
         # verb need not be a reporting verb to preserve the preceding reply.
         ending = rf"(?:{re.escape(obj)}|完成|{_REPORT_HEAD}|{_COMPLETION_VERB}|{_COMPLETION_FALSE}|{_COMPLETION_TRUE})"
-        # In a report status, 并 modifies the negation instead of joining clauses.
-        segment = re.sub(rf"({_REPORT_HEAD})并没有(?=[^，,]*(?:证实|核实|确认)(?=$|[，,]))", r"\1未", segment)
+        # Keep negated verification intact until the report and its agent can
+        # be checked together. Only a genuine conjunction starts a new clause.
+        status = (
+            rf"{_COMPLETION_UNVERIFIED}(?:得到|获得|获|经|被|由)?"
+            rf"(?:(?:{speaker}|其|官方|校方|学校|院方|医院)的?)?{_COMPLETION_MODIFIER}{_COMPLETION_CHECK}"
+        )
         segment = re.sub(
-            rf"({ending})(?:[，,](?:{speaker})?)?{_COMPLETION_JOIN}"
-            rf"(?!{_REPORT_QUALIFIER.pattern}|{_COMPLETION_FALSE})(?:{_COMPLETION_INTRO})?\s*[，,：:]?\s*",
+            rf"({ending})(?:[，,](?:{speaker})?)?"
+            rf"(?!{_COMPLETION_JOIN}?{status}(?=$|[，,]|{_COMPLETION_JOIN}))"
+            rf"{_COMPLETION_JOIN}(?:{_COMPLETION_INTRO})?\s*[，,：:]?\s*",
             r"\1，", segment,
         )
         match = re.search(
@@ -2189,11 +2196,15 @@ class VerdictEngine:
                 clause = clause[local.end():]
             elif ambiguous:
                 break
-            report = re.match(report_target, clause)
-            if _REPORT_QUALIFIER.match(clause) or (
-                report and (_REPORT_QUALIFIER.search(clause) or _REPORT_CHECK.search(clause))
-            ):
-                return ""
+            # An unverified report removes support but can be resolved by the
+            # next in-scope clarification. A foreign agent ends this scope.
+            if re.fullmatch(
+                rf"{report_target}{_COMPLETION_JOIN}?{status}(?:{_COMPLETION_JOIN}{status})*"
+                rf"|{_COMPLETION_UNVERIFIED}{_COMPLETION_MODIFIER}{_COMPLETION_CHECK}了?{report_target}",
+                clause,
+            ) or (match and re.fullmatch(status, clause)):
+                result = ""
+                continue
             # Active and passive replies share the same reference and polarity.
             # An explicit agent after 被 must be the actor of this transaction.
             reply = re.fullmatch(
@@ -2481,8 +2492,8 @@ class VerdictEngine:
             segment_text = re.sub(
                 rf"(?<={re.escape(completion['object'])})[。！!；;](?={_COMPLETION_REPORT}|"
                 rf"{target}(?={_COMPLETION_PASSIVE}|{_COMPLETION_FALSE}|{_COMPLETION_TRUE}|"
-                rf"{_REPORT_QUALIFIER.pattern})|{speaker}(?:对(?:此|{_COMPLETION_REPORT}|{target})|"
-                rf"{_COMPLETION_INTRO}|{_COMPLETION_REPLY}{_COMPLETION_VERB}))",
+                rf"{_COMPLETION_UNVERIFIED})|{speaker}(?:对(?:此|{_COMPLETION_REPORT}|{target})|"
+                rf"{_COMPLETION_INTRO}|{_COMPLETION_REPLY}{_COMPLETION_VERB}|{_COMPLETION_UNVERIFIED}))",
                 "，", segment_text
             )
         if school_closure:
