@@ -38,6 +38,15 @@ _ALL_FLIGHTS_CANCELLED = re.compile(
     r")了?"
 )
 _ROUTE_TIME = re.compile(r"今天|今日|昨天|昨日|明天|明日|本周|本月|(?:\d{4}年)?\d{1,2}月\d{1,2}日")
+_ROUTE_DISPUTE = re.compile(
+    r"(?:(?:[^，。；:：]{1,16})(?:表示|回应|澄清|指出|称)[:：]?)?"
+    r"(?:该|此|上述|这条|这则|相关|网传)?(?:消息|说法|传闻|信息|报道|传言|内容|情况|此事)?"
+    r"(?:系|为|是|并|目前)?(?:不实|不属实|并非事实|谣言|虚假|"
+    r"(?:尚|还|仍|暂)?(?:未经|未|待|有待)(?:核实|证实|确认|查证))"
+    r"|[^，。；:：]{0,16}(?:已|正式|明确)(?:辟谣|否认)$"
+)
+_ROUTE_QUOTE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’')
+_ROUTE_HEADER_LIMIT = re.compile(r"网传|传闻|疑似|辟谣|否认|假设|如果|仅|部分|执飞|转接|航班取消")
 _CLAIM_KEY = re.compile(r"[\s，。！？?!；;:：]")
 _EXPLICIT_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?:年(?:\d{1,2}月(?:\d{1,2}[日号])?)?|[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
 _ACTIONS = tuple(re.compile(pattern) for pattern in (
@@ -165,6 +174,27 @@ def is_direct_flight_claim(claim: str) -> bool:
     return bool(_ROUTE_CLAIM.search(claim))
 
 
+def _route_events(text: str) -> list[str]:
+    # Keep a bare denial or verification status attached to the immediately preceding event.
+    # A new subject (including another route) starts its own event.
+    text = _ROUTE_QUOTE.sub(lambda match: match.group()[1:-1], text)
+    clauses = re.split(r"[，,。！？!?；;\n]+", text)
+    events = []
+    for index, clause in enumerate(clauses):
+        clause = clause.strip()
+        if index + 1 < len(clauses) and _ROUTE_DISPUTE.match(clauses[index + 1].strip()):
+            continue
+        # A colon separates attribution from the event. Keep all qualifiers inside the event.
+        header, separator, body = clause.replace("：", ":").rpartition(":")
+        if separator:
+            if _ROUTE_HEADER_LIMIT.search(header) or _ROUTE_DISPUTE.search(header):
+                continue
+            # A dated heading still limits when the announcement applies.
+            clause = "".join(_ROUTE_TIME.findall(header)) + body.strip()
+        events.append(clause)
+    return events
+
+
 def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
     """Return support and refutation signals for the claimed direction, or None for a gap."""
     if not is_direct_flight_claim(claim):
@@ -184,7 +214,7 @@ def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
     origin, destination = (re.escape(endpoint.removeprefix("从")) for endpoint in route.groups())
     pair = rf"{origin}(?:国际)?(?:机场)?(?:已(?:经)?|正式)?(?:开通|开设|新增)?(?:至|到|飞往|[-—]|(?:有|可以)?直飞){destination}"
     covered = affirmed = denied = False
-    for clause in re.split(r"[，,。！？!?；;\n]", text):
+    for clause in _route_events(text):
         if claim_times != _ROUTE_TIME.findall(clause):
             continue
         clause = _ROUTE_TIME.sub("", clause)
@@ -192,6 +222,8 @@ def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
         if not match:
             continue
         predicate = clause[match.end():].strip()
+        if _ROUTE_DISPUTE.search(predicate):
+            continue
         if "取消" in predicate or _CANCELLATION_CAUSE.search(predicate):
             # An operator or another route before the origin can narrow the scope of "all".
             prefix = clause[:match.start()].strip()
