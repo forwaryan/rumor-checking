@@ -18,6 +18,7 @@ from backend.app.services.claim_correction import annotate_claim_corrections
 from backend.app.services.claim_extractor import ACTION_MARKERS, CONNECTOR_SPLIT_PATTERN, OFFICIAL_RESPONSE_MARKERS
 from backend.app.services.entity_anchor import (
     ENTITY_PATTERN,
+    ENTITY_SUFFIXES,
     candidate_matches_subject_anchors,
     extract_subject_anchors,
     text_contains_subject_mismatch,
@@ -896,9 +897,8 @@ _COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PAT
 _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
 # Only recognize 未 directly before the matched predicate, never inside a noun.
 _EVENT_NEGATION = r"(?:(?:并|尚|仍|暂)?未(?!来|成年)(?:曾)?|没有)"
-_EVENT_MODIFIERS = (
-    rf"(?:目前|现在|当前|现)?(?:已经|已|确已|业已)?(?P<negative>{_EVENT_NEGATION})?(?:正式)?"
-)
+_EVENT_TIME = r"(?:目前|现在|当前|现)?(?:已经|已|确已|业已)?"
+_EVENT_MODIFIERS = rf"{_EVENT_TIME}(?P<negative>{_EVENT_NEGATION})?(?:正式)?"
 _EVENT_QUOTATION = re.compile(rf"(?:转载|引用|转述|转引|转发|援引){_EVENT_MODIFIERS}$")
 _EVENT_DENIAL = re.compile(rf"{_EVENT_NEGATION}$")
 _EVENT_UNCERTAIN = re.compile(r"(?:未来|未(?:获|得到)?(?:证实|核实|确认)|未经证实)$")
@@ -1857,6 +1857,15 @@ class VerdictEngine:
             subject_anchors[0] + marker for marker in CLAIM_NEGATION_MARKERS
         ):
             subject_anchors = subject_anchors[:1]
+        # An object ending in an institution-like noun can be returned as a
+        # second anchor. A full action following the subject is its predicate.
+        if len(subject_anchors) == 2 and normalized_claim == "".join(subject_anchors):
+            candidate = _event_predicate(subject_anchors[1])
+            predicate = candidate.removeprefix(_plan_prefix(candidate))
+            action = _OBJECT_ACTION.match(predicate)
+            generic = action and predicate.removeprefix(action[1]) in ENTITY_SUFFIXES
+            if _has_event_action(predicate) and not generic:
+                subject_anchors = subject_anchors[:1]
         completion = _COMPLETION_CLAIM.fullmatch(normalized_claim)
         if not subject_anchors and (institution := _LOCAL_INSTITUTION.match(normalized_claim)):
             subject_anchors = [institution[0]]
@@ -2781,9 +2790,11 @@ class VerdictEngine:
             rf"{when}(?P<actor>{actor}){content}"
             rf"(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
         )
+        # A complete action can itself end in an institution-like noun.
+        target = rf"{_EVENT_TIME}(?:{_EVENT_NEGATION})?(?:正式)?{predicate.pattern}"
         explicit = re.compile(
             rf"{when}(?P<speaker>{speaker})?(?:明确|正式)?(?:否认|辟谣)了?"
-            rf"(?P<actor>{re.escape(subject)}|{actor})?{content}"
+            rf"(?:(?!{target})(?P<actor>{re.escape(subject)}|{actor}))?{content}"
         )
         followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
         # Parse the original clauses before removing resolved reports. A named
@@ -2883,7 +2894,10 @@ class VerdictEngine:
     ) -> list[str]:
         # A repeated explicit predicate can carry its own polarity. Keep
         # report references, conditions and bare denials with their antecedent.
-        predicate = event_pattern or re.compile(re.escape(event))
+        action = _OBJECT_ACTION.match(event)
+        planned = bool(_plan_prefix(event))
+        boundary = _object_boundary(planned) if action or planned else ""
+        predicate = event_pattern or re.compile(re.escape(event) + boundary)
         clauses = re.split(r"[，,]", text)
         # Ordered references need both original clauses for the later resolver.
         if len(clauses) == 3 and _ORDERED_DENIAL.fullmatch(clauses[-1].strip()):
@@ -2908,12 +2922,18 @@ class VerdictEngine:
 
         parts = []
         start = 0
-        action = _OBJECT_ACTION.match(event)
-        planned = bool(_plan_prefix(event))
         confirmation = re.compile(
             rf"(?:随后|此后|之后|接着)?{re.escape(subject)}(?:随后|此后|之后|接着)?"
             r"(?:再次|重新|明确)?(?:确认|证实)"
         )
+        plan = _plan_prefix(event)
+        verb = event[len(plan):]
+        family = next((pair for pair in _EVENT_ALIASES if verb.startswith(pair)), ())
+        base_action = _OBJECT_ACTION.match(verb)
+        actions = family or ((base_action[1],) if base_action else ())
+        other_denial = re.compile(
+            rf"{_EVENT_NEGATION}{re.escape(plan) if planned else _EVENT_TIME}(?:{'|'.join(actions)})"
+        ) if actions else None
         if (planned or _has_event_action(event)) and _REPORT_REFERENCE.search(text):
             VerdictEngine._bind_event_report_denials(clauses, subject, event, predicate, confirmation, planned=planned)
         for index in range(1, len(clauses)):
@@ -2939,6 +2959,11 @@ class VerdictEngine:
                     clauses[index] = ""
                     continue
             if not match:
+                # An incomplete object must not split a stance or supply its
+                # polarity. Keep the original clauses for speaker resolution.
+                if ((action or planned) and event in clause) or (family and other_denial.search(clause)):
+                    clauses[index] = ""
+                    continue
                 # A separate negative statement about another object cannot
                 # reverse a preceding confirmation of this event.
                 if action and _EVENT_REFERENCE.search(clauses[index - 1]) and re.search(
@@ -2950,8 +2975,12 @@ class VerdictEngine:
             prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
             prior = _previous_event_index(clauses, predicate, index, start)
             if prior is None:
-                # An unrelated report heading cannot qualify a new named event.
-                if _EVENT_REFERENCE.search(previous) and prefix.startswith(subject):
+                # A new named event starts its own scope after a different
+                # object or an unrelated report heading.
+                if prefix.startswith(subject) and (
+                    _EVENT_REFERENCE.search(previous) or event in previous
+                    or (other_denial and other_denial.search(previous))
+                ):
                     start = index
                 continue
             # A named confirmation and a denial are independent statements,
