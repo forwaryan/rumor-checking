@@ -954,6 +954,46 @@ def test_report_reference_across_named_descriptions(tier, subject, other, verb, 
                                          + '否认' + event + '的消息', tier, 'conflicting')
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('negative', [False, True])
+def test_location_with_speaker_action(tier, negative):
+    subject = '清河医院'
+    other = '南山医院'
+    for prefix in ('计划', '已计划', '已经开始筹备', '已', '已经', ''):
+        for obj in ('夜诊', '夜诊服务平台'):
+            event = prefix + '开通' + obj
+            denial = ('没有' + prefix if prefix in ('计划', '已计划', '已经开始筹备') else '并未') + '开通' + obj
+            claim = subject + (denial if negative else event)
+            confirm = subject + '再次确认' + event
+            expected = 'refuted' if negative else 'supported'
+            if obj == '夜诊服务平台':
+                first = subject + '再次确认' + prefix + '开通夜诊，' + subject + '确认' + event
+                for speaker in ('', subject, '院方'):
+                    reply = '，随后' + speaker + '否认' + event + '的消息'
+                    story = first + '，' + subject + '门口下雨了' + reply
+                    _check_institution_claim(claim, story, tier, 'supported' if negative else 'refuted')
+                    story = subject + '发布通告，' + other + '发布通告' + reply
+                    if speaker == subject:
+                        _check_institution_claim(claim, story, tier, 'supported' if negative else 'refuted')
+                    else:
+                        _check_institution_claim(claim, story, tier, 'insufficient', cited=False)
+            for actor in (subject, other):
+                for action in ('门口工作人员发布停诊通告', '大厅值班人员宣布停诊', '附近志愿者通报停诊',
+                               '周边负责人表示停诊', '院内医生正式发布通知', '门口工作人员发布停诊消息'):
+                    for speaker in ('', subject):
+                        story = confirm + '，' + actor + action + '，随后' + speaker + '否认该消息'
+                        _check_institution_claim(claim, story, tier, expected)
+                alternative = '夜诊服务平台' if obj == '夜诊' else '夜诊'
+                middle = subject + '确认' + prefix + '开通' + alternative
+                for reference in ('前者', '后者'):
+                    story = confirm + '，' + middle + '，' + actor + '门口工作人员发布停诊通告，' + reference + '消息不实'
+                    _check_institution_claim(claim, story, tier, expected)
+                story = confirm + '，' + actor + '门口工作人员正在等车，随后否认该消息'
+                _check_institution_claim(claim, story, tier, 'supported' if negative else 'refuted')
+                story = confirm + '，' + actor + '门口工作人员发布停诊通告。随后否认该消息'
+                _check_institution_claim(claim, story, tier, expected)
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)

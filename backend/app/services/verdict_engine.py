@@ -926,7 +926,8 @@ _OTHER_ACTOR = re.compile(
 )
 _PLANNED = re.compile(r"(?:未来|将|拟|打算|计划|预计|准备|筹备|起草|考虑|有望|即将|拟定|预定|尚待)")
 _DRAFT_NOTICE = re.compile(r"^(?:的)?(?:通知|通告|公告|方案|文件|决定)(?:正在|仍在|尚在|还在|拟|已)?(?:起草|拟定|筹备|草拟|征求意见)")
-_OBJECT_ACTION = re.compile(r"^(暂停办理|停止办理|开通|暂停|增设|开放|关闭|取消|邀请|收购|投资).+$")
+_OBJECT_ACTION = re.compile(r"(暂停办理|停止办理|开通|暂停|增设|开放|关闭|取消|邀请|收购|投资).+$")
+_SPEECH_ACTION = re.compile(r"(?:表示|称|回应|通报|宣布|发言|说明|透露|发文|确认|证实|否认|辟谣)")
 _COMPLETION_CLAIM = re.compile(r"(?P<actor>.+?)(?:已经|已|业已|正式)?完成(?P<action>收购|并购|合并|转让|交割|交易|签约|接管)(?P<object>.+)")
 _COMPLETION_REPORT = rf"(?:这一{_REPORT_HEAD}|{_REPORT_REFERENCE.pattern})"
 _COMPLETION_WHEN = r"(?:随后|之后|此前|近日|截至目前|目前|至今|迄今|现阶段|暂时|当日|当天|今日|昨天|昨日|刚刚|随即)?(?:仍然|仍|依然|还)?"
@@ -1521,9 +1522,7 @@ def _has_event_action(event: str) -> bool:
 
 
 def _named_context_action(text: str) -> bool:
-    return bool(_OTHER_ACTION_WITH_OBJECT.fullmatch(text) or re.match(
-        r"(?:表示|称|回应|通报|宣布|发言|说明|透露|发文)", text
-    ))
+    return bool(_OTHER_ACTION_WITH_OBJECT.fullmatch(text) or _SPEECH_ACTION.match(text))
 
 
 def _location_description(clause: str) -> bool:
@@ -1531,8 +1530,11 @@ def _location_description(clause: str) -> bool:
     if not location:
         return False
     remainder = clause[location.end():]
+    # A location can introduce a second subject before the predicate.
+    # Inspect the whole remainder, including actions by people at that place.
     return not (
-        _named_context_action(remainder) or _has_event_action(remainder) or _plan_prefix(remainder)
+        _SPEECH_ACTION.search(remainder) or _OTHER_ACTION_WITH_OBJECT.search(remainder)
+        or _OBJECT_ACTION.search(remainder) or any(verb in remainder for pair in _EVENT_ALIASES for verb in pair)
         or _REPORT_REFERENCE.search(remainder) or _OPERATION_PREDICATE.search(remainder)
     )
 
@@ -2903,7 +2905,13 @@ class VerdictEngine:
                                 clauses[index] = ""
                             break
                     else:
-                        antecedents.update(m[1] for m in re.finditer(rf"{when}({actor})", clause))
+                        # An action object can end in an institution suffix. Only
+                        # the speaker of a complete assertion supplies attribution.
+                        named = assertion.fullmatch(clause)
+                        if named and (_has_event_action(named['event']) or _plan_prefix(named['event'])):
+                            antecedents.add(named['actor'])
+                        else:
+                            antecedents.update(m[1] for m in re.finditer(rf"{when}({actor})", clause))
                     continue
                 owner = proposition['actor']
                 antecedents.add(owner)
@@ -2971,6 +2979,10 @@ class VerdictEngine:
             pair = [clause for clause in clauses[:-1] if not _location_description(clause.strip())]
             if len(pair) == 2:
                 return ["，".join([*pair, clauses[-1]])]
+            if len(pair) > 2 and any(_NAMED_LOCATION.match(clause.strip()) for clause in pair):
+                # A speaker at a location can introduce a third proposition.
+                # An ambiguous ordered reply cannot reverse a separate stance.
+                clauses.pop()
         first = predicate.search(clauses[0])
         if _CONDITION.search(text) or (first and _is_followup_activity_name(clauses[0][first.end():])):
             return [text]
