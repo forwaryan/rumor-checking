@@ -31,6 +31,43 @@ def _result(
 
 
 @pytest.mark.parametrize(('claim', 'snippet', 'expected'), [
+    ('澄溪医院恢复门诊', '澄溪医院未恢复门诊。', 'refuted'),
+    ('澄溪医院恢复门诊', '澄溪医院恢复门诊，仍未恢复住院服务。', 'supported'),
+    ('澄溪医院恢复门诊', '澄溪医院未恢复门诊，已开放病房。', 'refuted'),
+    ('澄溪医院恢复门诊', '澄溪医院暂未恢复夜诊。', 'insufficient'),
+    ('澄溪医院恢复门诊', '澄溪医院未成年人门诊正常开放。', 'insufficient'),
+    ('澄溪医院恢复门诊', '澄溪医院尚未恢复门诊。', 'refuted'),
+    ('澄溪医院恢复门诊', '澄溪医院仍未恢复门诊。', 'refuted'),
+    ('澄溪医院恢复门诊', '澄溪医院暂未恢复门诊。', 'refuted'),
+    ('澄溪医院恢复门诊', '澄溪医院未曾恢复门诊。', 'refuted'),
+    ('澄溪医院未恢复门诊', '澄溪医院已恢复门诊。', 'refuted'),
+    ('澄溪医院尚未恢复门诊', '澄溪医院未恢复门诊。', 'supported'),
+    ('澄溪医院恢复门诊', '澄溪医院未来恢复门诊。', 'insufficient'),
+    ('澄溪医院恢复门诊', '澄溪医院未证实恢复门诊。', 'insufficient'),
+    ('澄溪医院恢复门诊', '澄溪医院恢复门诊，暂未开放病房。', 'supported'),
+    ('清潭大学举办讲座', '清潭大学举办讲座，北桥职校否认举办讲座。', 'supported'),
+    ('清潭大学举办讲座', '清潭大学举办讲座，北桥大学否认举办讲座。', 'supported'),
+    ('清潭大学举办讲座', '清潭大学举办讲座，校方否认举办讲座。', 'refuted'),
+    ('清潭大学举办讲座', '清潭大学举办讲座，否认举办讲座筹备会。', 'supported'),
+    ('松泉医院暂停挂号', '松泉医院暂停挂号，停办体检，后者消息不实。', 'supported'),
+    ('松泉医院暂停挂号', '松泉医院暂停挂号，停办体检，前者消息不实。', 'refuted'),
+    ('松泉医院停办体检', '松泉医院暂停挂号，停办体检，后者消息不实。', 'refuted'),
+    ('松泉医院停办体检', '松泉医院暂停挂号，停办体检，前者消息不实。', 'supported'),
+    ('白桦大学开放琴房', '白桦大学和青坪大学均未开放琴房。', 'refuted'),
+    ('青坪大学开放琴房', '白桦大学和青坪大学均未开放琴房。', 'refuted'),
+    ('白桦大学开放琴房', '白桦大学和青坪大学均已开放琴房。', 'supported'),
+    ('云杉学校开放食堂', '云杉学校开放食堂？消息不实。', 'refuted'),
+    ('云杉学校开放食堂', '云杉学校开放食堂?该消息不实。', 'refuted'),
+    ('云杉学校开放食堂', '云杉学校开放食堂？', 'insufficient'),
+    ('云杉学校开放食堂', '云杉学校开放食堂？消息尚未得到证实。', 'insufficient'),
+    ('云杉学校开放食堂', '云杉学校开放食堂？白沙学校已开放食堂。', 'insufficient'),
+    ('星河公司招聘200人', '星河公司招聘200人，并非招聘300人。', 'supported'),
+    ('星河公司招聘300人', '星河公司招聘200人，并非招聘300人。', 'refuted'),
+    ('星河公司招聘200人', '星河公司并非招聘300人。', 'insufficient'),
+    ('青山地铁正常运行', '青山地铁正常运行。', 'supported'),
+    ('青山地铁运行正常', '青山地铁运行正常。', 'supported'),
+    ('青山地铁正常运行', '青山地铁正常运行，消息不实。', 'refuted'),
+    ('青山地铁正常运行', '青山地铁未正常运行。', 'refuted'),
     ('青柳学校开设食堂', '青柳学校并未开设游泳课。', 'insufficient'),
     ('春江大学举办讲座', '春江大学发布通报，南山职校举办讲座。', 'insufficient'),
     ('春江大学举办讲座', '春江大学的校友个人举办讲座。', 'insufficient'),
@@ -731,6 +768,398 @@ def test_completion_verification_scope(prefix, negative, verb, reply, expected):
 ])
 def test_completion_verification_followup(snippet, expected):
     test_explicit_subject_needs_event_and_local_polarity('远山公司已经完成收购长河银行', snippet, expected)
+
+
+@pytest.mark.parametrize(('title', 'snippet', 'tier', 'expected'), [
+    ('云杉学校开放食堂？', '消息不实。', 'A', 'refuted'),
+    ('云杉学校开放食堂？', '消息不实。', 'B', 'insufficient'),
+    ('云杉学校未开放食堂？', '消息系谣言。', 'B', 'insufficient'),
+    ('公开信息', '云杉学校尚未开放食堂。', 'B', 'insufficient'),
+    ('公开信息', '云杉学校开放食堂。', 'B', 'insufficient'),
+])
+def test_scoped_denial_across_title_and_body_respects_source_tier(title, snippet, tier, expected):
+    item = EvidenceItem(
+        title=title, snippet=snippet, source_name='公开报道', source_tier=tier,
+        url='https://example.com/notice', published_at='2026-01-02', relevance_reason='公开信息',
+    )
+    verdict, _, _, _ = VerdictEngine()._evaluate_fact_claim(
+        claim_text='云杉学校开放食堂', evidence_pool=[item], subject_anchors=['云杉学校'],
+    )
+    assert verdict == expected
+
+
+@pytest.mark.parametrize(('claim', 'snippet', 'tier', 'expected'), [
+    ('云溪大学开放食堂', '云溪大学发布通知，开放食堂，原有宿舍正常运行。', 'A', 'supported'),
+    ('云溪大学开放食堂', '云溪大学开放食堂，原有宿舍运行正常。', 'A', 'supported'),
+    ('云溪大学开放食堂', '云溪大学开放食堂，原有宿舍正常运行，校方否认开放食堂。', 'A', 'refuted'),
+    ('云溪大学开放食堂', '云溪大学发布通知，开放食堂，原有宿舍正常运行。', 'B', 'insufficient'),
+    ('青山公司设备停运', '青山公司设备停运，设备正常运行。', 'A', 'refuted'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，银港医院否认开设门诊。', 'A', 'conflicting'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，银港医院并未开设门诊。', 'A', 'conflicting'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，银港医院否认开设门诊。', 'B', 'insufficient'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，南河医院否认开设门诊。', 'A', 'supported'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，否认开设门诊。', 'A', 'supported'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，银港医院否认开设门诊部。', 'A', 'supported'),
+    ('银港医院开设门诊', '银港医院开设门诊，南河医院发布公告，银港医院否认扩建病房。', 'A', 'supported'),
+    ('银港医院开设门诊', '银港医院开设门诊，银港医院否认开设门诊。', 'A', 'refuted'),
+])
+def test_followup_scope_after_another_object_or_actor(claim, snippet, tier, expected):
+    item = EvidenceItem(
+        title='公开信息', snippet=snippet, source_name='公开报道', source_tier=tier,
+        url='https://example.com/notice', published_at='2026-01-02', relevance_reason='公开信息',
+    )
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[item]),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    assert [e.url for e in results[0].evidence] == [item.url]
+
+
+@pytest.mark.parametrize(('snippet', 'targets', 'expected'), [
+    ('林海地铁正常运行的消息属实，东湾地铁正常运行，后者消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行的消息属实，东湾地铁正常运行，后者尚未核实。', ('林海地铁', '东湾地铁'), ('supported', 'insufficient')),
+    ('林海地铁正常运行的消息属实，东湾地铁正常运行，前者消息不实。', ('林海地铁', '东湾地铁'), ('insufficient', 'supported')),
+    ('林海地铁正常运行的消息属实，东湾地铁正常运行，前者尚未核实。', ('林海地铁', '东湾地铁'), ('insufficient', 'supported')),
+    ('林海地铁未正常运行的消息不实。东湾地铁正常运行。后者消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁未正常运行的消息不实。东湾地铁正常运行。后者尚未核实。', ('林海地铁', '东湾地铁'), ('supported', 'insufficient')),
+    ('林海地铁未正常运行的消息不实。东湾地铁正常运行。前者消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'supported')),
+    ('林海地铁未正常运行的消息不实。东湾地铁正常运行。前者属实。', ('林海地铁', '东湾地铁'), ('insufficient', 'supported')),
+    ('东湾地铁运行不正常的消息属实，林海地铁未正常运行，后者消息系谣言。', ('东湾地铁', '林海地铁'), ('refuted', 'supported')),
+    ('东湾地铁澄清：运行正常的消息不实，林海地铁正常运行，前者消息不实。', ('东湾地铁', '林海地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行的消息尚未核实，东湾地铁正常运行，后者消息不实。', ('林海地铁', '东湾地铁'), ('insufficient', 'refuted')),
+    ('林海地铁正常运行，东湾地铁澄清：未正常运行的消息不实，前者消息不实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁澄清：未正常运行的消息不实，后者属实。', ('林海地铁', '东湾地铁'), ('supported', 'insufficient')),
+    ('林海地铁正常运行的消息属实，东湾地铁未正常运行的消息不实，后者尚未核实。', ('林海地铁', '东湾地铁'), ('supported', 'insufficient')),
+    ('林海地铁正常运行的消息属实，东湾地铁未正常运行的消息不实，前者消息不实。', ('林海地铁', '东湾地铁'), ('insufficient', 'supported')),
+    ('林海地铁正常运行的消息属实，东湾地铁正常运行，后者消息不实，前者属实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行的消息属实，东湾地铁正常运行，前者属实，后者消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行的消息属实，售票机运行异常，后者消息不实。', ('林海地铁', '售票机'), ('supported', 'supported')),
+    ('售票机未正常运行的消息不实，林海地铁正常运行，后者消息不实。', ('售票机', '林海地铁'), ('supported', 'refuted')),
+    ('云溪大学食堂正常运行的消息属实，原有宿舍正常运行，后者不实。', ('云溪大学食堂', '云溪大学宿舍'), ('supported', 'refuted')),
+    ('云溪大学食堂正常运行的消息尚未核实，原有宿舍运行不正常，后者不实。', ('云溪大学食堂', '云溪大学宿舍'), ('insufficient', 'supported')),
+    ('林海地铁明确否认正常运行，东湾地铁正常运行的消息属实，前者消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'supported')),
+    ('林海地铁正常运行的消息属实，东湾地铁明确否认正常运行，后者属实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实，后者属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，后者属实，前者消息不实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实。后者属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行。前者消息不实，后者属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('东湾地铁正常运行。林海地铁正常运行。后者属实。前者不实。', ('东湾地铁', '林海地铁'), ('refuted', 'supported')),
+    ('东湾地铁正常运行，林海地铁正常运行，后者消息系谣言，前者属实。', ('东湾地铁', '林海地铁'), ('supported', 'refuted')),
+    ('林海地铁未正常运行，东湾地铁正常运行，前者消息不实，后者消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁未正常运行，东湾地铁正常运行，前者属实，后者消息系谣言。', ('林海地铁', '东湾地铁'), ('refuted', 'refuted')),
+    ('林海地铁正常运行，售票机运行不正常，后者属实，前者消息不实。', ('林海地铁', '售票机'), ('refuted', 'refuted')),
+    ('云溪大学食堂正常运行，原有宿舍运行不正常。后者消息不实，前者属实。', ('云溪大学食堂', '云溪大学宿舍'), ('supported', 'supported')),
+    ('云溪大学食堂正常运行，原有宿舍运行不正常，前者尚未核实，后者属实。', ('云溪大学食堂', '云溪大学宿舍'), ('insufficient', 'refuted')),
+    ('云溪大学食堂正常运行，原有宿舍运行不正常，前者消息不实，后者尚未核实。', ('云溪大学食堂', '云溪大学宿舍'), ('refuted', 'insufficient')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息是假的，后者属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实，后者属实，前者属实。', ('林海地铁', '东湾地铁'), ('insufficient', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实，消息属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，后者消息不实，消息属实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实，另有通报，后者属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，后者消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息系谣言。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('东湾地铁正常运行，林海地铁正常运行，后者消息系谣言。', ('东湾地铁', '林海地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行，售票机运行不正常，前者消息不实。', ('林海地铁', '售票机'), ('refuted', 'refuted')),
+    ('林海地铁正常运行，售票机运行不正常，后者消息不实。', ('林海地铁', '售票机'), ('supported', 'supported')),
+    ('售票机运行不正常，林海地铁正常运行，前者的说法不属实。', ('售票机', '林海地铁'), ('supported', 'supported')),
+    ('售票机运行不正常，林海地铁正常运行，后者消息属谣言。', ('售票机', '林海地铁'), ('refuted', 'refuted')),
+    ('东湾地铁无法继续正常运行，林海地铁运行正常，前者不实。', ('东湾地铁', '林海地铁'), ('supported', 'supported')),
+    ('东湾地铁无法继续正常运行，林海地铁运行正常，后者不实。', ('东湾地铁', '林海地铁'), ('refuted', 'refuted')),
+    ('林海地铁运行不正常，东湾地铁运行不正常，前者消息系谣言。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁运行不正常，东湾地铁运行不正常，后者消息系谣言。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('云溪大学食堂正常运行，原有宿舍运行不正常，前者消息不实。', ('云溪大学食堂', '云溪大学宿舍'), ('refuted', 'refuted')),
+    ('云溪大学原有宿舍运行不正常，食堂正常运行，后者消息不实。', ('云溪大学宿舍', '云溪大学食堂'), ('refuted', 'refuted')),
+])
+@pytest.mark.parametrize('index', [0, 1])
+@pytest.mark.parametrize('negative', [False, True])
+def test_ordered_operation_denials(snippet, targets, expected, index, negative):
+    claim = targets[index] + ('未' if negative else '') + '正常运行'
+    verdict = expected[index]
+    if negative and verdict != 'insufficient':
+        verdict = 'supported' if verdict == 'refuted' else 'refuted'
+    _assert_polarity(claim, '公开信息', snippet, verdict)
+
+
+@pytest.mark.parametrize('claim', ['林海地铁正常运行', '林海地铁未正常运行'])
+@pytest.mark.parametrize('title', ['林海地铁正常运行？', '林海地铁未正常运行?'])
+@pytest.mark.parametrize('reply', ['消息尚未核实。', '该消息未经证实。', '报道有待确认。', '消息疑似谣言。'])
+def test_unverified_operation_question(claim, title, reply):
+    _assert_polarity(claim, title, reply, 'insufficient')
+
+
+@pytest.mark.parametrize('claim', ['林海地铁正常运行', '林海地铁未正常运行'])
+@pytest.mark.parametrize('title', ['林海地铁正常运行？', '林海地铁未正常运行?'])
+@pytest.mark.parametrize('separator', ['，', '。'])
+@pytest.mark.parametrize('replies', [
+    ('消息属实', '消息不实'),
+    ('消息不实', '消息属实'),
+    ('消息属实', '消息尚未核实'),
+    ('消息尚未核实', '消息属实'),
+    ('消息不实', '消息尚未核实'),
+    ('消息尚未核实', '消息不实'),
+    ('消息属实', '消息不实', '消息属实'),
+    ('消息不实', '消息属实', '消息不实'),
+    ('该消息系谣言', '报道未经证实', '消息属实'),
+    ('消息属实', '消息属实', '该消息不实'),
+    ('消息不实', '消息疑似谣言'),
+    ('消息疑似谣言', '消息不实'),
+    ('消息属实', '该消息未经证实'),
+    ('该消息未经证实', '消息属实'),
+])
+def test_operation_question_with_unresolved_replies(claim, title, separator, replies):
+    _assert_polarity(claim, title, separator.join(replies) + '。', 'insufficient')
+
+
+@pytest.mark.parametrize(('reply', 'denied'), [('消息属实', False), ('消息不实', True)])
+@pytest.mark.parametrize('separator', ['，', '。'])
+@pytest.mark.parametrize('negative_title', [False, True])
+@pytest.mark.parametrize('negative_claim', [False, True])
+def test_operation_question_with_repeated_agreement(reply, denied, separator, negative_title, negative_claim):
+    title = '林海地铁' + ('未' if negative_title else '') + '正常运行？'
+    claim = '林海地铁' + ('未' if negative_claim else '') + '正常运行'
+    expected = 'refuted' if negative_title ^ negative_claim ^ denied else 'supported'
+    _assert_polarity(claim, title, separator.join([reply, reply]) + '。', expected)
+
+
+@pytest.mark.parametrize(('claim', 'snippet', 'expected'), [
+    ('林海地铁正常运行', '消息属实，消息不实，林海地铁否认正常运行。', 'refuted'),
+    ('林海地铁正常运行', '消息不实。消息属实。林海地铁确认正常运行。', 'supported'),
+    ('林海地铁正常运行', '消息不实，消息属实，林海地铁明确否认正常运行。', 'refuted'),
+    ('林海地铁正常运行', '消息属实，消息不实，林海地铁澄清：正常运行。', 'supported'),
+    ('林海地铁正常运行', '消息属实，消息不实，林海地铁澄清：未正常运行。', 'refuted'),
+    ('林海地铁正常运行', '消息属实，消息不实，东湾地铁澄清：正常运行。', 'insufficient'),
+    ('林海地铁正常运行', '消息属实，消息不实，林海地铁售票机正常运行。', 'insufficient'),
+    ('林海地铁正常运行', '消息属实，消息不实，林海地铁未正常运行。', 'refuted'),
+    ('林海地铁正常运行', '消息属实，消息不实，东湾地铁正常运行。', 'insufficient'),
+    ('东湾地铁正常运行', '消息属实，消息不实，东湾地铁正常运行。', 'supported'),
+    ('林海地铁正常运行', '消息属实，消息不实，东湾地铁否认正常运行。', 'insufficient'),
+    ('东湾地铁正常运行', '消息属实，消息不实，东湾地铁否认正常运行。', 'refuted'),
+    ('林海地铁正常运行', '消息属实，东湾地铁正常运行，消息不实。', 'supported'),
+    ('林海地铁正常运行', '消息属实，东湾地铁正常运行，消息属实，消息不实。', 'supported'),
+    ('东湾地铁正常运行', '消息属实，东湾地铁正常运行，消息属实，消息不实。', 'insufficient'),
+    ('林海地铁正常运行', '消息属实，后者消息不实。', 'supported'),
+    ('林海地铁正常运行', '消息属实，消息不实，后者属实。', 'insufficient'),
+])
+def test_operation_reply_scope_and_clarification(claim, snippet, expected):
+    _assert_polarity(claim, '林海地铁正常运行？', snippet, expected)
+
+
+@pytest.mark.parametrize(('state', 'negative'), [('正常运行', False), ('未正常运行', True)])
+@pytest.mark.parametrize('negative_claim', [False, True])
+@pytest.mark.parametrize('separator', ['的', '，', '。'])
+@pytest.mark.parametrize('reply', ['消息不实', '消息属实', '消息尚未核实'])
+@pytest.mark.parametrize('prefix', ['', '消息属实，消息不实。'])
+def test_operation_clarification_with_report(state, negative, negative_claim, separator, reply, prefix):
+    title = '林海地铁正常运行？' if prefix else '公开信息'
+    claim = '林海地铁' + ('未' if negative_claim else '') + '正常运行'
+    snippet = f'{prefix}林海地铁澄清：{state}{separator}{reply}。'
+    expected = 'insufficient'
+    if reply != '消息尚未核实':
+        refuted = negative ^ negative_claim ^ (reply == '消息不实')
+        expected = 'refuted' if refuted else 'supported'
+    _assert_polarity(claim, title, snippet, expected)
+
+
+@pytest.mark.parametrize(('claim', 'snippet', 'expected'), [
+    ('林海地铁正常运行', '林海地铁未正常运行的消息不实。', 'supported'),
+    ('林海地铁正常运行', '林海地铁澄清:运行不正常的说法不属实。', 'supported'),
+    ('林海地铁正常运行', '林海地铁澄清无法继续正常运行的传闻系谣言。', 'supported'),
+    ('林海地铁正常运行', '林海地铁澄清：运行正常的报道未经证实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁澄清：未正常运行的消息疑似谣言。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁澄清：未正常运行的消息不实，消息属实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁澄清：未正常运行的消息不实。该消息尚未核实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁澄清：未正常运行的消息不实，消息不实。', 'supported'),
+    ('林海地铁正常运行', '东湾地铁澄清：未正常运行的消息不实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁售票机未正常运行的消息不实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁正常运行，东湾地铁澄清：正常运行的消息不实。', 'supported'),
+    ('东湾地铁正常运行', '林海地铁正常运行，东湾地铁澄清：正常运行的消息不实。', 'refuted'),
+    ('林海地铁正常运行', '林海地铁未正常运行的消息不实，东湾地铁运行不正常。', 'supported'),
+    ('云溪大学宿舍正常运行', '云溪大学食堂正常运行的消息尚未核实，原有宿舍未正常运行的消息不实。', 'supported'),
+    ('云溪大学食堂正常运行', '云溪大学食堂正常运行的消息尚未核实，原有宿舍未正常运行的消息不实。', 'insufficient'),
+])
+def test_operation_report_scope(claim, snippet, expected):
+    _assert_polarity(claim, '公开信息', snippet, expected)
+
+
+@pytest.mark.parametrize('tier', ['B', 'C'])
+@pytest.mark.parametrize(('title', 'snippet'), [
+    ('公开信息', '林海地铁澄清：未正常运行的消息不实。'),
+    ('公开信息', '林海地铁澄清：正常运行的消息不实。'),
+    ('林海地铁正常运行？', '消息属实，消息不实。林海地铁澄清：未正常运行的消息不实。'),
+    ('林海地铁正常运行？', '消息属实，消息不实。'),
+    ('林海地铁未正常运行？', '消息不实。消息属实。'),
+    ('林海地铁正常运行？', '消息属实，消息属实。'),
+    ('林海地铁未正常运行？', '消息不实。消息不实。'),
+    ('公开信息', '林海地铁正常运行，东湾地铁正常运行，前者消息不实，后者属实。'),
+    ('林海地铁未正常运行？', '消息尚未核实。'),
+    ('林海地铁未正常运行？', '消息不实。'),
+])
+def test_operation_replies_respect_source_tier(tier, title, snippet):
+    _assert_polarity('林海地铁正常运行', title, snippet, 'insufficient', tier)
+
+
+@pytest.mark.parametrize(('claim', 'title', 'snippet', 'expected'), [
+    ('林海地铁正常运行', '林海地铁正常运行？', '消息不实。', 'refuted'),
+    ('林海地铁正常运行', '林海地铁未正常运行？', '该消息属实。', 'refuted'),
+    ('林海地铁正常运行', '林海地铁未正常运行？', '消息尚未核实。林海地铁正常运行。', 'supported'),
+    ('林海地铁正常运行', '林海地铁未正常运行？', '消息尚未核实。东湾地铁正常运行。', 'insufficient'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，后者消息不实。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，东湾地铁正常运行，后者消息不实，前者尚未核实。', 'insufficient'),
+    ('林海地铁未正常运行', '林海地铁正常运行？', '消息不实。', 'supported'),
+    ('东湾地铁正常运行', '东湾地铁运行正常?', '该消息系谣言。', 'refuted'),
+    ('林海地铁正常运行', '林海地铁无法继续正常运行？', '该消息属谣言。', 'supported'),
+    ('林海地铁未正常运行', '林海地铁运行不正常？', '消息不实。', 'refuted'),
+    ('林海地铁正常运行', '林海地铁正常运行？', '消息疑似谣言。', 'insufficient'),
+    ('林海地铁正常运行', '东湾地铁正常运行？', '消息不实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁正常运行？', '尚待核实。', 'insufficient'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，东湾地铁正常运行，前者消息疑似谣言。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，售票机运行不正常，后者消息系谣言。', 'supported'),
+    ('云溪大学开放食堂', '公开信息', '云溪大学发布通知，开放食堂，原有宿舍运行不正常。', 'supported'),
+    ('云溪大学开放食堂', '公开信息', '云溪大学发布通知，开放食堂，原有宿舍无法继续正常运行。', 'supported'),
+    ('云溪大学开放食堂', '公开信息', '云溪大学发布通知，开放食堂，原有宿舍未能正常运行。', 'supported'),
+    ('云溪大学开放食堂', '公开信息', '云溪大学发布通知，原有宿舍运行不正常，开放食堂。', 'supported'),
+    ('云溪大学开放食堂', '公开信息', '云溪大学发布通知，原有宿舍无法正常运行，开放食堂。', 'supported'),
+    ('云溪大学开放食堂', '公开信息', '云溪大学开放食堂，白桦大学食堂运行不正常。', 'supported'),
+    ('云溪大学开放食堂', '公开信息', '云溪大学未开放食堂，原有宿舍运行正常。', 'refuted'),
+    ('云溪大学开放食堂', '公开信息', '云溪大学开放食堂，原有宿舍运行不正常，校方否认开放食堂。', 'refuted'),
+    ('云溪大学开放食堂', '公开信息', '云溪大学开放食堂，原有宿舍运行不正常，消息不实。', 'supported'),
+    ('云溪大学食堂正常运行', '公开信息', '云溪大学食堂正常运行，原有宿舍运行不正常。', 'supported'),
+    ('云溪大学食堂正常运行', '公开信息', '云溪大学原有宿舍运行不正常，食堂正常运行。', 'supported'),
+    ('云溪大学食堂正常运行', '公开信息', '云溪大学食堂运行不正常，原有宿舍正常运行。', 'refuted'),
+    ('云溪大学食堂正常运行', '公开信息', '云溪大学原有宿舍正常运行，食堂运行不正常。', 'refuted'),
+    ('云溪大学食堂正常运行', '公开信息', '云溪大学宿舍运行不正常。', 'insufficient'),
+    ('云溪大学食堂正常运行', '公开信息', '云溪大学宿舍正常运行。', 'insufficient'),
+    ('云溪大学食堂正常运行', '公开信息', '云溪大学食堂无法继续正常运行。', 'refuted'),
+    ('云溪大学食堂正常运行', '公开信息', '云溪大学食堂正常运行，白桦大学食堂运行不正常。', 'supported'),
+    ('云溪大学食堂正常运行', '公开信息', '白桦大学食堂运行不正常，云溪大学食堂正常运行。', 'supported'),
+    ('云溪大学食堂正常运行', '公开信息', '云溪大学食堂正常运行，白桦大学食堂无法正常运行。', 'supported'),
+    ('云溪大学食堂正常运行', '公开信息', '云溪大学食堂运行不正常，白桦大学食堂正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁无法继续正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁不能再正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁不能够正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁未恢复正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁运行并不正常。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁运行异常。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁目前仍能正常运行。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁恢复正常运行。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，东湾地铁无法继续正常运行。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '东湾地铁运行不正常，林海地铁正常运行。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁运行不正常，东湾地铁正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，售票机运行不正常。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁售票机运行不正常。', 'insufficient'),
+    ('林海地铁正常运行', '公开信息', '林海地铁运行正常，消息不实。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁无法继续正常运行，消息不实。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁运行不正常，该消息属谣言。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，售票机运行不正常，林海地铁否认正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，售票机运行不正常，东湾地铁否认正常运行。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，售票机运行不正常，消息不实。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，其他线路运行不正常。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁无法保证正常运行。', 'insufficient'),
+    ('林海地铁无法继续正常运行', '公开信息', '林海地铁正常运行。', 'refuted'),
+    ('林海地铁无法继续正常运行', '公开信息', '林海地铁没能正常运行。', 'supported'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '该消息属谣言。', 'supported'),
+    ('北湾大学未开放琴房', '北湾大学未开放琴房？', '该消息属谣言。', 'refuted'),
+    ('北湾大学开放琴房', '北湾大学开放琴房？', '该消息属谣言。', 'refuted'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '该消息疑似谣言。', 'insufficient'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，本公司否认。北湾公司并非招聘90人。', 'refuted'),
+    ('星岭公司没有招聘80人', '公开信息', '星岭公司招聘80人，本公司否认。北湾公司并非招聘90人。', 'supported'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，星岭公司否认招聘80人。北湾公司并非招聘90人。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，星岭公司否认该消息。北湾公司并非招聘90人。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，北湾公司否认招聘80人。北湾公司并非招聘90人。', 'supported'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，本公司否认招聘90人。北湾公司并非招聘90人。', 'supported'),
+    ('星岭公司招聘80人', '公开信息', '北湾公司并非招聘90人。星岭公司招聘80人，本公司否认。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，北湾公司招聘90人，本公司否认。', 'supported'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人后本公司否认，北湾公司并非招聘90人。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人后北湾公司否认，北湾公司并非招聘90人。', 'supported'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，本公司否认招聘80人。北湾公司并非招聘90人。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，本公司随后否认该消息。北湾公司并非招聘90人。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，随后本公司否认。北湾公司并非招聘90人。', 'refuted'),
+    ('云溪大学宿舍正常运行', '公开信息', '云溪大学食堂正常运行，原有宿舍运行不正常。', 'refuted'),
+    ('云溪大学宿舍正常运行', '公开信息', '云溪大学食堂运行不正常，原有宿舍正常运行。', 'supported'),
+    ('云溪大学宿舍正常运行', '公开信息', '云溪大学原有宿舍运行不正常，食堂正常运行。', 'refuted'),
+    ('云溪大学宿舍正常运行', '公开信息', '云溪大学原有宿舍正常运行，食堂运行不正常。', 'supported'),
+    ('云溪大学食堂正常运行', '公开信息', '白桦大学食堂正常运行，云溪大学食堂无法继续正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁无法继续正常运行，东湾地铁正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '东湾地铁正常运行，林海地铁无法继续正常运行。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，消息不实。北湾公司并非招聘90人。', 'refuted'),
+    ('星岭公司没有招聘80人', '公开信息', '星岭公司招聘80人，消息不实。北湾公司并非招聘90人。', 'supported'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，消息不实。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，消息系谣言。北湾公司没有招聘90人。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，传闻不属实，北湾公司并非招聘80人。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人。北湾公司并非招聘90人。', 'supported'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，北湾公司招聘90人，消息不实。', 'supported'),
+    ('星岭公司没有招聘80人', '公开信息', '星岭公司招聘80人。北湾公司并非招聘90人。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，并非招聘90人。', 'supported'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人。消息不实。北湾公司并非招聘90人。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁不正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁没能正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁没法正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁运行不正常。', 'refuted'),
+    ('林海地铁运行不正常', '公开信息', '林海地铁正常运行。', 'refuted'),
+    ('林海地铁运行不正常', '公开信息', '林海地铁运行正常。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁已正常运行。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁未能正常运行。', 'refuted'),
+    ('林海地铁不正常运行', '公开信息', '林海地铁正常运行。', 'refuted'),
+    ('林海地铁不正常运行', '公开信息', '林海地铁没能正常运行。', 'supported'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '消息系谣言。', 'supported'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '消息纯属谣言。', 'supported'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '消息是假的。', 'supported'),
+    ('北湾大学未开放琴房', '北湾大学未开放琴房？', '消息系谣言。', 'refuted'),
+    ('北湾大学开放琴房', '北湾大学开放琴房？', '消息系谣言。', 'refuted'),
+    ('北湾大学开放琴房', '北湾大学尚未开放琴房?', '该消息为谣言。', 'supported'),
+    ('北湾大学开放琴房', '北湾大学没有开放琴房？', '传闻是谣言。', 'supported'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '该说法并不属实。', 'supported'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '消息尚未证实。', 'insufficient'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '消息系谣言，校方否认开放琴房。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁无法正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁未能正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁不能正常运行。', 'refuted'),
+    ('林海地铁运行正常', '公开信息', '林海地铁运行正常。', 'supported'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '消息不实。', 'supported'),
+    ('北湾大学未开放琴房', '北湾大学未开放琴房？', '消息不实。', 'refuted'),
+    ('北湾大学开放琴房', '北湾大学开放琴房？', '消息不实。', 'refuted'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '消息尚未核实。', 'insufficient'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学未开放琴房预约系统。', 'insufficient'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学未开放琴房。', 'refuted'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学开放琴房，松江大学开放教室，前者消息不实。', 'refuted'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学开放琴房，松江大学开放教室，后者消息不实。', 'supported'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学开放琴房，松江大学开放琴房，前者消息不实。', 'refuted'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学未开放琴房，关闭教室，前者消息不实。', 'supported'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学未开放琴房，关闭教室，后者消息不实。', 'refuted'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学与松江大学分别未开放教室、琴房。', 'insufficient'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学与松江大学分别未开放琴房、教室。', 'refuted'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学与松江大学分别开放教室、琴房。', 'insufficient'),
+    ('松江大学开放琴房', '公开信息', '北湾大学与松江大学分别未开放教室、琴房。', 'refuted'),
+    ('星岭公司没有招聘90人', '公开信息', '星岭公司招聘80人，并非招聘90人。', 'supported'),
+    ('星岭公司没有招聘90人', '公开信息', '星岭公司没有招聘90人，实际招聘80人。', 'supported'),
+    ('星岭公司招聘90人', '公开信息', '星岭公司招聘80人，并非招聘90人。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，东岭公司并非招聘90人。', 'supported'),
+    ('星岭公司招聘90人', '公开信息', '星岭公司招聘80人，东岭公司并非招聘90人。', 'conflicting'),
+    ('星岭公司招聘90人', '公开信息', '星岭公司招聘90人，东岭公司并非招聘90人。', 'supported'),
+    ('星岭公司招聘90人', '公开信息', '星岭公司并未招聘90人，东岭公司招聘90人。', 'refuted'),
+    ('星岭公司没有招聘90人', '公开信息', '星岭公司招聘90人，东岭公司并非招聘90人。', 'refuted'),
+])
+def test_polarity_review_boundaries(claim, title, snippet, expected):
+    _assert_polarity(claim, title, snippet, expected)
+
+
+def _assert_polarity(claim, title, snippet, expected, tier='A'):
+    item = EvidenceItem(
+        title=title, snippet=snippet, source_name='公开报道', source_tier=tier,
+        url='https://example.com/notice', published_at='2026-01-02', relevance_reason='公开信息',
+    )
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[item]),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    if expected != 'insufficient':
+        assert [e.url for e in results[0].evidence] == [item.url]
 
 
 @pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
