@@ -2687,7 +2687,7 @@ class VerdictEngine:
         reply = rf"{when}(?P<speaker>{speaker})?(?:明确|正式)?(?:否认|辟谣)了?{reference}"
         report = re.compile(
             rf"{when}(?P<actor>{actor})(?P<negative>{_EVENT_NEGATION})?"
-            rf"(?P<event>{verb}.+?)的?{_REPORT_HEAD}(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
+            rf"(?P<event>.+?)的?{_REPORT_HEAD}(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
         )
         followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
         # Parse the original clauses before removing resolved reports. A named
@@ -2717,8 +2717,12 @@ class VerdictEngine:
             is_role = name and role and re.fullmatch(role, name)
             if name and not is_role:
                 antecedents.add(name)
-            relevant = proposition['actor'] == subject and _has_event_object(
-                proposition['event'].replace("了", ""), event
+            # The report and its speaker are antecedents even for a different
+            # action. Only the claimed action and object can supply a stance.
+            relevant = (
+                proposition['actor'] == subject
+                and proposition['event'].startswith(verb)
+                and _has_event_object(proposition['event'].replace("了", ""), event)
             )
             if relevant and name and not is_role and name != subject:
                 continue

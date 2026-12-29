@@ -465,15 +465,15 @@ def test_institution_role_denies_adjacent_report(
 
 
 @pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
-@pytest.mark.parametrize('subject, other, foreign, event, alternative, role, alias', [
-    ('清河医院', '南山医院', '南山诊所', '开通夜诊', '开通午诊', '院方', '该医院'),
-    ('清河大学', '南山大学', '南山医院', '开放琴房', '开放教室', '校方', '该学校'),
-    ('清河诊所', '南山诊所', '南山医院', '开通夜诊', '开通午诊', '该诊所', '本诊所'),
+@pytest.mark.parametrize('subject, other, foreign, event, alternative, other_action, role, alias', [
+    ('清河医院', '南山医院', '南山诊所', '开通夜诊', '开通午诊', '暂停办理挂号', '院方', '该医院'),
+    ('清河大学', '南山大学', '南山医院', '开放琴房', '开放教室', '关闭食堂', '校方', '该学校'),
+    ('清河诊所', '南山诊所', '南山医院', '开通夜诊', '开通午诊', '暂停办理挂号', '该诊所', '本诊所'),
 ])
 @pytest.mark.parametrize('negative', [False, True])
 @pytest.mark.parametrize('negated_report', [False, True])
 def test_resolved_reports_preserve_institution_antecedents(
-    tier, subject, other, foreign, event, alternative, role, alias, negative, negated_report,
+    tier, subject, other, foreign, event, alternative, other_action, role, alias, negative, negated_report,
 ):
     claim = subject + ('并未' if negative else '') + event
     confirmed = f'{subject}{event}，随后{subject}确认{event}的事实，'
@@ -493,16 +493,17 @@ def test_resolved_reports_preserve_institution_antecedents(
             else:
                 _check_institution_claim(claim, snippet, tier, reversed_report)
 
-    for join in ('，随后', '并且', '并', '且', '同时', '并且同时'):
-        for earlier_speaker in (subject, other):
-            prior = f'{subject}{alternative}的消息{join}{earlier_speaker}否认该消息'
-            snippet = f'{prior}，随后{report}{role}否认该消息'
-            if earlier_speaker == other:
-                _check_institution_claim(claim, snippet, tier, 'insufficient', cited=False)
-                _check_institution_claim(claim, confirmed + snippet, tier, initial)
-            else:
-                _check_institution_claim(claim, snippet, tier, reversed_report)
-                _check_institution_claim(claim, confirmed + snippet, tier, initial if negated_report else 'conflicting')
+    for earlier_event in (alternative, other_action):
+        for join in ('，随后', '并且', '并', '且', '同时', '并且同时'):
+            for earlier_speaker in (subject, other):
+                prior = f'{subject}{earlier_event}的消息{join}{earlier_speaker}否认该消息'
+                snippet = f'{prior}，随后{report}{role}否认该消息'
+                if earlier_speaker == other:
+                    _check_institution_claim(claim, snippet, tier, 'insufficient', cited=False)
+                    _check_institution_claim(claim, confirmed + snippet, tier, initial)
+                else:
+                    _check_institution_claim(claim, snippet, tier, reversed_report)
+                    _check_institution_claim(claim, confirmed + snippet, tier, initial if negated_report else 'conflicting')
 
     for prior in (
         f'{foreign}{alternative}的消息不实',
