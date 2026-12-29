@@ -899,7 +899,8 @@ _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
 _EVENT_NEGATION = r"(?:(?:并|尚|仍|暂)?未(?!来|成年)(?:曾)?|没有)"
 _EVENT_TIME = r"(?:目前|现在|当前|现)?(?:已经|已|确已|业已)?"
 _EVENT_MODIFIERS = rf"{_EVENT_TIME}(?P<negative>{_EVENT_NEGATION})?(?:正式)?"
-_EVENT_QUOTATION = re.compile(rf"(?:转载|引用|转述|转引|转发|援引){_EVENT_MODIFIERS}$")
+_QUOTATION_VERB = r"(?:转载|引用|转述|引述|转引|转发|援引)"
+_EVENT_QUOTATION = re.compile(rf"{_QUOTATION_VERB}{_EVENT_MODIFIERS}$")
 _EVENT_DENIAL = re.compile(rf"{_EVENT_NEGATION}$")
 _EVENT_UNCERTAIN = re.compile(r"(?:未来|未(?:获|得到)?(?:证实|核实|确认)|未经证实)$")
 _ORDERED_DENIAL = re.compile(rf"(前者|后者)的?{_REPORT_HEAD}?{_DENIAL_SUFFIX}")
@@ -1521,10 +1522,6 @@ def _has_event_action(event: str) -> bool:
     )
 
 
-def _named_context_action(text: str) -> bool:
-    return bool(_OTHER_ACTION_WITH_OBJECT.fullmatch(text) or _SPEECH_ACTION.match(text))
-
-
 _LOCATION_SUBJECT = re.compile(
     r"(?:有|由|一名|一位|多名|几名|部分|当地|现场|该|的)*"
     r"(?:[\u4e00-\u9fff]{0,8}?(?:人员|员工|职员|负责人|代表|主管|主任|记者|医生|护士|"
@@ -1540,13 +1537,9 @@ _LOCATION_RECIPIENT = re.compile(rf"(?:向|对|给|跟|同|通过){_RECIPIENT}(?
 _SHORT_SPEECH_COMPLEMENT = re.compile(r"[真假是非对错有无可否行]")
 
 
-def _location_description(clause: str) -> bool:
-    location = _NAMED_LOCATION.match(clause)
-    if not location:
-        return False
-    remainder = clause[location.end():]
-    # A locative phrase can introduce a speaker. Match the predicate after
-    # that subject, so nouns inside an existential description stay intact.
+def _context_action(remainder: str) -> bool:
+    # A speaker may follow a location or start a separate clause. Check the
+    # predicate after the speaker and recipient, outside noun modifiers.
     predicate = _LOCATION_MODIFIERS.sub("", remainder, count=1)
     actor = _LOCATION_SUBJECT.match(predicate)
     if actor and not _LOCATION_RECIPIENT.match(predicate):
@@ -1554,21 +1547,29 @@ def _location_description(clause: str) -> bool:
     recipient = _LOCATION_RECIPIENT.match(predicate)
     if recipient:
         predicate = _LOCATION_MODIFIERS.sub("", predicate[recipient.end():], count=1)
-    if _REPORT_REFERENCE.search(remainder):
-        return False
-    # A status modifying a noun (e.g. 正常运行的设备) is not a separate assertion.
-    if any(not remainder.startswith("的", state.end()) for state in _OPERATION_PREDICATE.finditer(remainder)):
-        return False
     # A short answer can be a complete judgment. A bare compound such as
     # 称重 has no reporting complement.
     speech = _SPEECH_ACTION.match(predicate)
     if speech:
         complement = predicate[speech.end():]
-        return len(speech[0]) == 1 and len(complement) < 2 and not _SHORT_SPEECH_COMPLEMENT.fullmatch(complement)
+        return len(speech[0]) > 1 or len(complement) >= 2 or bool(_SHORT_SPEECH_COMPLEMENT.fullmatch(complement))
     action = _OBJECT_ACTION.match(predicate) or _OTHER_ACTION_WITH_OBJECT.match(predicate)
     if action:
-        return predicate[action.end(1):].startswith(("式", "型", "性", "的"))
-    return not (_has_event_action(predicate) or _plan_prefix(predicate))
+        return not predicate[action.end(1):].startswith(("式", "型", "性", "的"))
+    return bool(re.match(rf"{_QUOTATION_VERB}.+", predicate) or _has_event_action(predicate) or _plan_prefix(predicate))
+
+
+def _location_description(clause: str) -> bool:
+    location = _NAMED_LOCATION.match(clause)
+    if not location:
+        return False
+    remainder = clause[location.end():]
+    if _REPORT_REFERENCE.search(remainder):
+        return False
+    # A status modifying a noun (e.g. 正常运行的设备) is not a separate assertion.
+    if any(not remainder.startswith("的", state.end()) for state in _OPERATION_PREDICATE.finditer(remainder)):
+        return False
+    return not _context_action(remainder)
 
 
 def _event_predicate(text: str) -> str:
@@ -2742,6 +2743,13 @@ class VerdictEngine:
             actor = clause.partition(event)[0].removeprefix(subject)
             if event in clause and _OTHER_ACTOR.search(actor):
                 continue
+            # An independent action can still carry a negative marker after its
+            # reply has been removed or placed in a different sentence.
+            if (
+                event not in clause and _LOCATION_SUBJECT.match(clause) and _context_action(clause)
+                and not (_EVENT_REFERENCE.search(clause) or ENTITY_PATTERN.search(clause) or _LOCAL_INSTITUTION.search(clause))
+            ):
+                continue
             if ENTITY_PATTERN.search(actor) or re.search(r"(?:职校|中学|小学|企业|机构)(?:明确)?(?:否认|辟谣)", actor):
                 break
             if event in clause and event_pattern and not event_pattern.search(clause):
@@ -2919,6 +2927,22 @@ class VerdictEngine:
                                 break
                             previous = assertion.fullmatch(mention)
                             if not previous:
+                                # A denial by an incompatible role is a reply, not a new
+                                # announcement for the target institution's own reply.
+                                if (
+                                    is_role and predicate.search(mention)
+                                    and re.search(r"(?:否认|辟谣)", mention)
+                                    and VerdictEngine._different_institution_role(subject, mention)
+                                ):
+                                    continue
+                                # A separate announcement can have a role or an omitted
+                                # speaker. Resolve it before looking for an older institution.
+                                heading = re.search(rf"{_EVENT_NOUN_SUFFIX}$", mention) and not _REPORT_REFERENCE.fullmatch(mention)
+                                if _context_action(mention) or heading:
+                                    if not predicate.search(mention):
+                                        clauses[prior] = ""
+                                    clauses[index] = ""
+                                    break
                                 continue
                             content = previous['event']
                             if not _has_event_action(content) and not _plan_prefix(content):
@@ -2926,13 +2950,11 @@ class VerdictEngine:
                                 # announcement or speaker starts a new context.
                                 if _location_description(mention):
                                     continue
-                                if _NAMED_LOCATION.match(mention):
+                                if _NAMED_LOCATION.match(mention) or _context_action(content):
                                     # The reply belongs to this separate action. Keep its
                                     # polarity out of the earlier event's evidence span.
                                     if not predicate.search(mention):
                                         clauses[prior] = ""
-                                    clauses[index] = ""
-                                elif _named_context_action(content):
                                     clauses[index] = ""
                                 break
                             match = predicate.fullmatch(previous['event'])
@@ -2978,7 +3000,13 @@ class VerdictEngine:
             )
             if response is direct:
                 if not relevant:
-                    if proposition['negative'] or _has_denied_action(reported):
+                    # A short report heading can name an unrelated object without
+                    # a verb. Preserve fronted objects and coordinated denials for
+                    # the ordinary event matcher (e.g. 讲座已举行).
+                    action = event[len(_plan_prefix(event)):]
+                    verb = _OBJECT_ACTION.match(action)
+                    obj = action[verb.end(1) if verb else 2:]
+                    if proposition['negative'] or _has_denied_action(reported) or (obj and obj not in reported):
                         clauses[index] = ""
                     continue
                 # An unverified mention supplies no independent stance. Its
@@ -3017,10 +3045,22 @@ class VerdictEngine:
         clauses = re.split(r"[，,]", text)
         # Ordered references need both original clauses for the later resolver.
         if len(clauses) >= 3 and _ORDERED_DENIAL.fullmatch(clauses[-1].strip()):
-            pair = [clause for clause in clauses[:-1] if not _location_description(clause.strip())]
+            pair = []
+            for clause in clauses[:-1]:
+                mention = clause.strip()
+                if _location_description(mention):
+                    continue
+                if (
+                    predicate.search(mention) or _EVENT_REFERENCE.search(mention)
+                    or _OPERATION_PREDICATE.search(mention) or _context_action(mention)
+                    or ENTITY_PATTERN.search(mention) or _LOCAL_INSTITUTION.search(mention)
+                ):
+                    pair.append(clause)
             if len(pair) == 2:
                 return ["，".join([*pair, clauses[-1]])]
-            if len(pair) > 2 and any(_NAMED_LOCATION.match(clause.strip()) for clause in pair):
+            if len(pair) > 2 and any(
+                _NAMED_LOCATION.match(clause.strip()) or _context_action(clause.strip()) for clause in pair
+            ):
                 # A speaker at a location can introduce a third proposition.
                 # An ambiguous ordered reply cannot reverse a separate stance.
                 clauses.pop()
@@ -3114,7 +3154,7 @@ class VerdictEngine:
             # A confirmation has its own stance even without a report noun.
             # Only an explicit denial of this event can oppose that stance.
             if re.fullmatch(
-                rf"{re.escape(subject)}(?:明确|正式)?(?:否认|辟谣)了?(?:{re.escape(subject)})?", prefix
+                rf"{re.escape(subject)}(?:明确|正式)?(?:否认|辟谣)了?(?:{re.escape(subject)})?{_EVENT_TIME}", prefix
             ):
                 if _confirms_event(clauses[prior].strip(), confirmation, predicate) or (
                     not clauses[index - 1] and foreign_institution(previous.rpartition(subject)[2])
