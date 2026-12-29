@@ -894,6 +894,8 @@ _EVENT_NEGATION = r"(?:(?:并|尚|仍|暂)?未(?!来|成年)(?:曾)?|没有)"
 _EVENT_DENIAL = re.compile(rf"{_EVENT_NEGATION}$")
 _EVENT_UNCERTAIN = re.compile(r"(?:未来|未(?:获|得到)?(?:证实|核实|确认)|未经证实)$")
 _ORDERED_DENIAL = re.compile(rf"(前者|后者)的?{_REPORT_HEAD}?{_DENIAL_SUFFIX}")
+_REPORT_CONFIRMATION = re.compile(rf"{_REPORT_REFERENCE.pattern}?(?:确实|属实|为真|是真的|已(?:获|经)?(?:证实|确认))")
+_OPERATION_REFERENCE = re.compile(r"(前者|后者)的?")
 _OPERATION_STATUS = re.compile(r"(?:正常运行|运行正常)")
 _OPERATION_FAILURE = re.compile(
     rf"(?:(?:{_EVENT_NEGATION}|未能|无法|不能|不再|不|没能|没法)(?:继续|再|够|恢复)?"
@@ -2350,21 +2352,64 @@ class VerdictEngine:
         return segment
 
     @staticmethod
+    def _bind_operation_replies(text: str) -> str:
+        # Keep punctuation and original positions until each reply has an antecedent.
+        parts = re.split(r"([，,。！!；;\n])", text)
+        assertions = []
+        replies = {}
+        answering = False
+        for index in range(0, len(parts), 2):
+            clause = parts[index].strip()
+            if not clause:
+                continue
+            if _OPERATION_PREDICATE.search(clause):
+                if answering:
+                    assertions.clear()
+                    answering = False
+                assertions.append(index)
+                continue
+            reference = _OPERATION_REFERENCE.match(clause)
+            reply = clause[reference.end():] if reference else clause
+            denied = _REPORT_DENIAL.fullmatch(reply) or (reference and _ORDERED_DENIAL.fullmatch(clause))
+            uncertain = not denied and (_REPORT_CHECK.fullmatch(reply) or _REPORT_QUALIFIER.fullmatch(reply))
+            if not (denied or uncertain or _REPORT_CONFIRMATION.fullmatch(reply)):
+                assertions.clear()
+                continue
+            answering = True
+            parts[index] = ""
+            if reference:
+                if len(assertions) < 2:
+                    continue
+                position = -2 if reference[1] == "前者" else -1
+                antecedent = assertions[position]
+            elif assertions and assertions[-1] not in replies:
+                antecedent = assertions[-1]
+            else:
+                continue
+            # Inconsistent replies cannot establish a definite status.
+            result = None if uncertain else bool(denied)
+            replies[antecedent] = result if replies.get(antecedent, result) == result else None
+        for index, denied in replies.items():
+            if denied is None:
+                # Preserve the actor for a following object with an omitted subject.
+                parts[index] += "，消息尚未核实"
+            elif denied:
+                parts[index] += "，消息不实"
+        return "".join(parts)
+
+    @staticmethod
     def _operation_segment(segment: str, target: str, subject: str) -> str:
-        # Bind the reference to its original position before filtering by target.
-        clauses = re.split(r"[，,]", segment)
-        denied_index = None
-        if len(clauses) == 3 and (reference := _ORDERED_DENIAL.fullmatch(clauses[-1].strip())):
-            denied_index = 0 if reference[1] == "前者" else 1
-            clauses.pop()
         retained = []
         actor = ""
         matched_status = False
-        for index, clause in enumerate(clauses):
+        for clause in re.split(r"[，,]", segment):
             clause = clause.strip()
             state = _OPERATION_PREDICATE.search(clause)
             if not state:
-                if matched_status and _REPORT_DENIAL.fullmatch(clause) and retained[-1] == target + "并未正常运行":
+                if matched_status and _REPORT_QUALIFIER.fullmatch(clause):
+                    retained.pop()
+                    matched_status = False
+                elif matched_status and _REPORT_DENIAL.fullmatch(clause) and retained[-1] == target + "并未正常运行":
                     retained[-1] = target + "正常运行"
                 elif matched_status:
                     retained.append(clause)
@@ -2385,10 +2430,7 @@ class VerdictEngine:
             matched_status = True
             if explicit_denial:
                 retained.clear()
-            negative = bool(_OPERATION_FAILURE.fullmatch(state[0])) != explicit_denial
-            if index == denied_index:
-                negative = not negative
-            polarity = "并未" if negative else ""
+            polarity = "并未" if bool(_OPERATION_FAILURE.fullmatch(state[0])) != explicit_denial else ""
             retained.append(target + polarity + "正常运行" + clause[state.end():])
         return "，".join(retained)
 
@@ -2420,23 +2462,18 @@ class VerdictEngine:
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
         if event or operation_target:
-            segment_text = re.sub(rf"[^。！？!?；;\n]*[？?]。?\s*{_REPORT_REFERENCE.pattern}疑似谣言", "", segment_text)
-            # Denying a negative question reverses its predicate, not the report's polarity.
-            if operation_target:
-                segment_text = re.sub(
-                    rf"{_OPERATION_FAILURE.pattern}[？?]。?\s*{_REPORT_DENIAL.pattern}",
-                    "正常运行", segment_text,
-                )
-            else:
+            # Only a definite reply can turn a question into evidence.
+            if event and not operation_target:
                 segment_text = re.sub(
                     rf"{_EVENT_NEGATION}{re.escape(event)}[？?]。?\s*{_REPORT_DENIAL.pattern}",
                     lambda _: event, segment_text,
                 )
-            # Use the same polarity for equivalent report denials after a positive question.
             segment_text = re.sub(rf"([？?]。?\s*){_REPORT_DENIAL.pattern}", r"\1消息不实", segment_text)
-            # A question can introduce a report denial, but cannot assert the event.
-            segment_text = re.sub(rf"[？?]。?\s*(?={_REPORT_REFERENCE.pattern})", "，", segment_text)
+            answer = rf"(?:{_REPORT_DENIAL.pattern}|{_REPORT_CONFIRMATION.pattern})"
+            segment_text = re.sub(rf"[？?]。?\s*(?={answer}(?:[，,。！!；;\n]|$))", "，", segment_text)
             segment_text = re.sub(r"[^。！？!?；;\n]*[？?]", "", segment_text)
+            if operation_target:
+                segment_text = self._bind_operation_replies(segment_text)
             # Keep a directly adjacent report reference with the assertion.
             segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
         if school_closure:

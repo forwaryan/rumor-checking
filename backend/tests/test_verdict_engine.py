@@ -390,6 +390,24 @@ def test_followup_scope_after_another_object_or_actor(claim, snippet, tier, expe
 
 
 @pytest.mark.parametrize(('snippet', 'targets', 'expected'), [
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实，后者属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，后者属实，前者消息不实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实。后者属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行。前者消息不实，后者属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('东湾地铁正常运行。林海地铁正常运行。后者属实。前者不实。', ('东湾地铁', '林海地铁'), ('refuted', 'supported')),
+    ('东湾地铁正常运行，林海地铁正常运行，后者消息系谣言，前者属实。', ('东湾地铁', '林海地铁'), ('supported', 'refuted')),
+    ('林海地铁未正常运行，东湾地铁正常运行，前者消息不实，后者消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁未正常运行，东湾地铁正常运行，前者属实，后者消息系谣言。', ('林海地铁', '东湾地铁'), ('refuted', 'refuted')),
+    ('林海地铁正常运行，售票机运行不正常，后者属实，前者消息不实。', ('林海地铁', '售票机'), ('refuted', 'refuted')),
+    ('云溪大学食堂正常运行，原有宿舍运行不正常。后者消息不实，前者属实。', ('云溪大学食堂', '云溪大学宿舍'), ('supported', 'supported')),
+    ('云溪大学食堂正常运行，原有宿舍运行不正常，前者尚未核实，后者属实。', ('云溪大学食堂', '云溪大学宿舍'), ('insufficient', 'refuted')),
+    ('云溪大学食堂正常运行，原有宿舍运行不正常，前者消息不实，后者尚未核实。', ('云溪大学食堂', '云溪大学宿舍'), ('refuted', 'insufficient')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息是假的，后者属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实，后者属实，前者属实。', ('林海地铁', '东湾地铁'), ('insufficient', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实，消息属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，后者消息不实，消息属实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实，另有通报，后者属实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
     ('林海地铁正常运行，东湾地铁正常运行，前者消息不实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
     ('林海地铁正常运行，东湾地铁正常运行，后者消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
     ('林海地铁正常运行，东湾地铁正常运行，前者消息系谣言。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
@@ -410,13 +428,35 @@ def test_followup_scope_after_another_object_or_actor(claim, snippet, tier, expe
 def test_ordered_operation_denials(snippet, targets, expected, index, negative):
     claim = targets[index] + ('未' if negative else '') + '正常运行'
     verdict = expected[index]
-    if negative:
+    if negative and verdict != 'insufficient':
         verdict = 'supported' if verdict == 'refuted' else 'refuted'
     _assert_polarity(claim, '公开信息', snippet, verdict)
 
 
+@pytest.mark.parametrize('claim', ['林海地铁正常运行', '林海地铁未正常运行'])
+@pytest.mark.parametrize('title', ['林海地铁正常运行？', '林海地铁未正常运行?'])
+@pytest.mark.parametrize('reply', ['消息尚未核实。', '该消息未经证实。', '报道有待确认。', '消息疑似谣言。'])
+def test_unverified_operation_question(claim, title, reply):
+    _assert_polarity(claim, title, reply, 'insufficient')
+
+
+@pytest.mark.parametrize('tier', ['B', 'C'])
+@pytest.mark.parametrize(('title', 'snippet'), [
+    ('公开信息', '林海地铁正常运行，东湾地铁正常运行，前者消息不实，后者属实。'),
+    ('林海地铁未正常运行？', '消息尚未核实。'),
+    ('林海地铁未正常运行？', '消息不实。'),
+])
+def test_operation_replies_respect_source_tier(tier, title, snippet):
+    _assert_polarity('林海地铁正常运行', title, snippet, 'insufficient', tier)
+
+
 @pytest.mark.parametrize(('claim', 'title', 'snippet', 'expected'), [
     ('林海地铁正常运行', '林海地铁正常运行？', '消息不实。', 'refuted'),
+    ('林海地铁正常运行', '林海地铁未正常运行？', '该消息属实。', 'refuted'),
+    ('林海地铁正常运行', '林海地铁未正常运行？', '消息尚未核实。林海地铁正常运行。', 'supported'),
+    ('林海地铁正常运行', '林海地铁未正常运行？', '消息尚未核实。东湾地铁正常运行。', 'insufficient'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，后者消息不实。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，东湾地铁正常运行，后者消息不实，前者尚未核实。', 'insufficient'),
     ('林海地铁未正常运行', '林海地铁正常运行？', '消息不实。', 'supported'),
     ('东湾地铁正常运行', '东湾地铁运行正常?', '该消息系谣言。', 'refuted'),
     ('林海地铁正常运行', '林海地铁无法继续正常运行？', '该消息属谣言。', 'supported'),
@@ -555,9 +595,9 @@ def test_polarity_review_boundaries(claim, title, snippet, expected):
     _assert_polarity(claim, title, snippet, expected)
 
 
-def _assert_polarity(claim, title, snippet, expected):
+def _assert_polarity(claim, title, snippet, expected, tier='A'):
     item = EvidenceItem(
-        title=title, snippet=snippet, source_name='公开报道', source_tier='A',
+        title=title, snippet=snippet, source_name='公开报道', source_tier=tier,
         url='https://example.com/notice', published_at='2026-01-02', relevance_reason='公开信息',
     )
     results, _, _ = VerdictEngine().evaluate(
