@@ -2122,10 +2122,15 @@ class VerdictEngine:
                 result = claim[0]
         reference = rf"(?:该笔|该项|该|这笔|此次)?(?:交易|{re.escape(action)})?"
         speaker = VerdictEngine._completion_speaker(actor)
-        for clause in re.split(r"[，,]", segment[match.end():].lstrip("，,")):
-            # Only the actor or an unqualified reference can clarify this
-            # transaction. A different speaker or topic ends the scope.
-            clause = re.sub(rf"^{speaker}(?:回应称|表示|称)?", "", clause)
+        tail = segment[match.end():].lstrip("，,")
+        # Keep a reporting introduction attached to its quoted predicate.
+        # A different speaker or an intervening topic still ends the scope.
+        introduction = rf"{speaker}(?:回应称|表示|称)"
+        tail = re.sub(rf"(^|[，,]){introduction}\s*[，,：:]?\s*", r"\1", tail)
+        tail = re.sub(r"(^|[，,])经核实\s*[，,：:]?\s*", r"\1", tail)
+        for clause in re.split(r"[，,]", tail):
+            clause = re.sub(rf"^{speaker}", "", clause)
+            clause = re.sub(rf"^这一(?={_REPORT_HEAD})", "这", clause)
             report = _REPORT_REFERENCE.match(clause)
             if _REPORT_QUALIFIER.match(clause) or (
                 report and (_REPORT_QUALIFIER.search(clause) or _REPORT_CHECK.search(clause))
@@ -2137,7 +2142,7 @@ class VerdictEngine:
                 return "并未" + claim[0]
             if re.fullmatch(
                 rf"(?:对此)?(?:予以|明确|已)?(?:确认|证实)(?:了?{_REPORT_REFERENCE.pattern})?"
-                rf"|{_REPORT_REFERENCE.pattern}(?:已|已经)?(?:获|得到)?(?:确认|证实)", clause
+                rf"|{_REPORT_REFERENCE.pattern}(?:属实|(?:已|已经)?(?:获|得到)?(?:确认|证实))", clause
             ):
                 result = claim[0]
                 continue

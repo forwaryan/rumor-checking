@@ -400,6 +400,29 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     assert {e.url for e in result.evidence} == (set() if expected == 'insufficient' else {item.url})
 
 
+@pytest.mark.parametrize('prefix', ['', '网传'])
+@pytest.mark.parametrize('separator', ['', '，', '：', ',', ':'])
+@pytest.mark.parametrize(('speaker', 'reply', 'expected'), [
+    ('该公司', '上述消息不实', 'refuted'),
+    ('远山公司', '这一说法不实', 'refuted'),
+    ('公司', '经核实该消息不实', 'refuted'),
+    ('该公司', '经核实，该消息不实', 'refuted'),
+    ('远山公司', '上述消息属实', 'supported'),
+    ('该公司', '该消息尚未得到证实', 'insufficient'),
+    ('海川公司', '上述消息不实', 'unchanged'),
+    ('海川公司', '该消息已获证实', 'unchanged'),
+    ('远山公司', '另一笔交易的消息不实', 'unchanged'),
+    ('该公司', '高管离职的传闻不实', 'unchanged'),
+    ('该公司', '另一家公司已经完成收购，消息不实', 'unchanged'),
+])
+def test_completion_reply_keeps_speaker_and_scope(prefix, separator, speaker, reply, expected):
+    claim = '远山公司已经完成收购长河银行'
+    snippet = f'{prefix}远山公司已完成收购长河银行，{speaker}回应称{separator}{reply}。'
+    if expected == 'unchanged':
+        expected = 'insufficient' if prefix else 'supported'
+    test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected)
+
+
 @pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
     ('北川市教育局', '网传全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
     ('北川市教育局', '网传全面停课一个月消息不实，北川市所有中学下周正常上课。', 'insufficient'),
