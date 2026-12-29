@@ -39,11 +39,14 @@ _ALL_FLIGHTS_CANCELLED = re.compile(
 )
 _ROUTE_TIME = re.compile(r"今天|今日|昨天|昨日|明天|明日|本周|本月|(?:\d{4}年)?\d{1,2}月\d{1,2}日")
 _ROUTE_DISPUTE = re.compile(
+    r"(?:但是?|不过|然而|却|只是)?\s*"
     r"(?:(?:[^，。；:：]{1,16})(?:表示|回应|澄清|指出|称)[:：]?)?"
-    r"(?:该|此|上述|这条|这则|相关|网传)?(?:消息|说法|传闻|信息|报道|传言|内容|情况|此事)?"
+    r"(?:该|此|上述|这条|这则|这一|相关|网传)?(?:消息|说法|传闻|信息|报道|传言|内容|情况|此事)?"
     r"(?:系|为|是|并|目前)?(?:不实|不属实|并非事实|谣言|虚假|"
-    r"(?:尚|还|仍|暂)?(?:未经|未|待|有待)(?:核实|证实|确认|查证))"
-    r"|[^，。；:：]{0,16}(?:已|正式|明确)(?:辟谣|否认)$"
+    r"(?:尚|还|仍|暂)?(?:未经|未|待|有待|需)(?:进一步)?(?:核实|证实|确认|查证)|"
+    r"(?:仍然|仍|尚|还|正|目前)?在(?:进一步)?(?:核实|查证|确认)中?|"
+    r"(?:仍|尚|还|正)?(?:核实|查证|确认)中)"
+    r"|(?:[^，。；:：]{0,12}(?:机场|公司|航司|部门|官方))?(?:已|正式|明确)(?:辟谣|否认)$"
 )
 _ROUTE_QUOTE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’')
 _ROUTE_HEADER_LIMIT = re.compile(r"网传|传闻|疑似|辟谣|否认|假设|如果|仅|部分|执飞|转接|航班取消")
@@ -184,14 +187,15 @@ def _route_events(text: str) -> list[str]:
         clause = clause.strip()
         if index + 1 < len(clauses) and _ROUTE_DISPUTE.match(clauses[index + 1].strip()):
             continue
-        # A colon separates attribution from the event. Keep all qualifiers inside the event.
-        header, separator, body = clause.replace("：", ":").rpartition(":")
-        if separator:
-            if _ROUTE_HEADER_LIMIT.search(header) or _ROUTE_DISPUTE.search(header):
-                continue
-            # A dated heading still limits when the announcement applies.
-            clause = "".join(_ROUTE_TIME.findall(header)) + body.strip()
-        events.append(clause)
+        # Inspect each heading before dropping attribution. A flight or route subject
+        # in a nested heading limits the event to that subject's operations.
+        *headings, body = re.split(r"[:：]", clause)
+        if any(heading.strip().endswith(("航班", "航线")) or _ROUTE_HEADER_LIMIT.search(heading)
+               or _ROUTE_DISPUTE.search(heading) for heading in headings):
+            continue
+        # A dated heading still limits when the announcement applies.
+        times = [time for heading in headings for time in _ROUTE_TIME.findall(heading)]
+        events.append("".join(times) + body.strip())
     return events
 
 
