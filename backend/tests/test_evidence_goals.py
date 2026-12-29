@@ -1022,7 +1022,13 @@ def test_route_open_verification_scope(tier, confidence, negative, repeat_title,
 @pytest.mark.parametrize("repeat_title", [False, True])
 @pytest.mark.parametrize("answer", ["有", "没有"])
 @pytest.mark.parametrize("wording", ["有无", "是否有", "有没有"])
-@pytest.mark.parametrize("target", ["从北京至上海{}直飞航班的消息", "北京至上海{}直飞航班的问题", "从北京至上海{}直飞航班的问题"])
+@pytest.mark.parametrize("target", [
+    "从北京至上海{}直飞航班的消息", "北京至上海{}直飞航班的问题", "从北京至上海{}直飞航班的问题",
+    "北京至上海{}直飞航班的相关问题", "北京至上海{}直飞航班的疑问", "从北京至上海{}直飞航班的相关疑问",
+    "北京至上海{}直飞航班的相关消息", "北京至上海{}直飞航班的有关情况", "北京至上海{}直飞航班的相关说法",
+    "北京至上海{}直飞航班的相关信息", "北京至上海{}直飞航班的相关传闻", "北京至上海{}直飞航班的具体情况",
+    "北京至上海{}直飞航班这一问题", "北京至上海{}直飞航班的这一疑问",
+])
 @pytest.mark.parametrize("clarification,direct", [
     ("", None), ("。机场澄清：北京至上海有直飞航班", True), ("。机场澄清：北京至上海没有直飞航班", False),
 ])
@@ -1040,6 +1046,9 @@ def test_route_open_verification_normalizes_target(
 @pytest.mark.parametrize("target", [
     "从上海至北京有无直飞航班的问题", "从北京至广州是否有直飞航班的消息",
     "从北京至上海明天有没有直飞航班的问题", "机场有无关闭的问题", "从北京至上海有无转机航班的问题",
+    "上海至北京有无直飞航班的相关问题", "北京至广州有无直飞航班的疑问", "机场关闭的相关问题",
+    "北京至上海有无直飞航班的票价问题", "北京至上海有无直飞航班的相关退款问题",
+    "北京至上海有无直飞航班的问题和机场关闭的疑问", "北京至上海有无直飞航班的相关问题是否属实？",
 ])
 def test_route_open_verification_keeps_unrelated_answer(tier, confidence, negative, repeat_title, answer, direct, target):
     snippet = f"北京至上海有无直飞航班？机场回应：{answer}，机场表示仍在核实{target}"
