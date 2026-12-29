@@ -48,6 +48,14 @@ def _evaluate_case(case: dict) -> CaseEvaluation:
             mismatches.append("low-tier-only evidence should stay insufficient but produced a decisive verdict")
     if expected["verdict"] == "conflicting" and actual.verdict != "conflicting":
         mismatches.append("conflicting sources were collapsed instead of preserved as conflicting")
+    if case.get("provenance") == "synthetic" and expected["verdict"] == "conflicting":
+        sources = case["evidence"]
+        urls = {item["url"] for item in sources}
+        publishers = {item["source_name"] for item in sources}
+        if len(urls) != len(sources) or len(publishers) != len(sources):
+            mismatches.append("synthetic conflict requires distinct URLs and publishers")
+        if {item.url for item in actual.evidence} != urls:
+            mismatches.append("synthetic conflict must cite every supplied report")
 
     return CaseEvaluation(
         case_id=case["case_id"],

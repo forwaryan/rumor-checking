@@ -47,6 +47,15 @@
 - `provider_text_news_cases.json`
   - 给 `C9` 的 Kimi provider 文本新闻小样本验收使用，重点看标题、摘要和 claim 帮助性是否优于 `ANALYSIS_PROVIDER=off`
 
+### V04 与 V07 的合成证据
+
+两例的 `provenance: synthetic` 适用于整条用例及其所有证据。`example.org` 下的链接只标识夹具内的引文。机构名称和来源等级是模拟输入。
+
+- V04 的声明与说明都以 2026 年 3 月 7 日为参照日，所说的下周从 3 月 9 日开始。原说明仅称“学校下周正常上课”，缺少校名与停课起点。修订后的说明明确绑定北川中学。`scenario_library` 与 `retrieval_cases.json` 另测仅有群聊截图和聚合页的来源缺失场景。V04 单独测试提供具名说明时的裁决。
+- V07 的两条通报均统计截至 2026 年 3 月 8 日 18 时的受伤总人数，包含轻微伤。夹具设定电视台和医院各自独立发布。`mock_evidence` 的 `EvidenceItem` 无 `origin_id`，引擎对 `example.org` 以规范化的 `source_name` 区分发布者。验收要求两个发布者及 URL 各自不同，且同时引用两条通报。正式回放通过 `origin_id` 核对来源。
+
+在 `a080f06` 上，原 V04、V07 均为 `insufficient/low`。修订后分别为 `refuted/high` 和 `conflicting/medium`，裁决集从 6/8 升至 8/8。运行 `python -m pytest backend/eval_regression_tests -qs` 可检查四组组件回归，原有的 P03 报告模式失败单独计入。
+
 ## 3. 使用建议顺序
 
 建议按下面顺序开始接：
