@@ -41,6 +41,9 @@ _ROUTE_TIME = re.compile(r"今天|今日|昨天|昨日|明天|明日|本周|本�
 _ROUTE_REPORT = r"(?:消息|说法|传闻|信息|报道|传言|内容|情况|答复|回答|回应)"
 _ROUTE_REFERENCE = rf"(?:该|此|上述|这条|这则|这一|相关|网传|这)?(?:{_ROUTE_REPORT}|此事|件事)?"
 _ROUTE_REPORT_SUFFIX = re.compile(rf"的?(?:{_ROUTE_REPORT}|一事)$")
+_ROUTE_QUESTION_PREFIX = r"(?:目前|当前|现在)?从?"
+_ROUTE_OPEN_EXISTENCE = r"(?:是否有|有没有|有无)"
+_ROUTE_OPEN_SUFFIX = rf"(?:的?(?:相关|有关|具体|这一)?(?:{_ROUTE_REPORT}|一事|问题|疑问))?"
 _ROUTE_PENDING = (
     r"(?:尚|还|仍|暂)?(?:未经|未|待|有待|需)(?:进一步)?(?:核实|证实|确认|查证)|"
     r"(?:仍然|仍|尚|还|正|目前)?在(?:进一步)?(?:核实|查证|确认)中?|"
@@ -156,7 +159,8 @@ def _content_covers(claim: str, dimension: str, result: SearchResult, body: str)
     if title and result.case_id != "supplemental" and not (dimension == "route" and re.search(r"[？?]", title)):
         title_key = _CLAIM_KEY.sub("", title)
         snippet = "".join(sentence for sentence in re.split(r"(?<=[。！？!?\n])", snippet)
-                          if _CLAIM_KEY.sub("", sentence) != title_key)
+                          if _CLAIM_KEY.sub("", sentence) != title_key
+                          or (dimension == "route" and _ROUTE_QUESTION.search(sentence)))
     text = f"{snippet}\n{body}"
     if dimension in {"time", "quantity", "scope"}:
         return _attribute_covered(claim, dimension, text)
@@ -241,12 +245,14 @@ def _disputes_previous_route(previous: str, clarification: str, pair: str) -> bo
 
 
 def _same_route_operation(previous: str, target: str, pair: str, *, allow_open_question: bool = False) -> bool:
-    # Normalize report labels before matching either an open question or an assertion.
     if _ROUTE_TIME.findall(previous) != _ROUTE_TIME.findall(target):
         return False
+    if allow_open_question:
+        # Match the whole object so a question about fares or refunds keeps the flight answer.
+        question = rf"{_ROUTE_QUESTION_PREFIX}{pair}{_ROUTE_OPEN_EXISTENCE}(?:直飞|直达|不经停)航班{_ROUTE_OPEN_SUFFIX}"
+        if re.fullmatch(question, _ROUTE_TIME.sub("", target).strip()):
+            return True
     target = _ROUTE_REPORT_SUFFIX.sub("", target).strip()
-    if allow_open_question and re.fullmatch(rf"{pair}(?:是否有|有没有)(?:直飞|直达|不经停)航班", _ROUTE_TIME.sub("", target)):
-        return True
     operations = []
     for event in (previous, target):
         event = _ROUTE_TIME.sub("", event)
@@ -282,7 +288,7 @@ def _limited_route_headings(headings: list[str]) -> bool:
     return False
 
 
-_ROUTE_QUESTION = re.compile(r"[？?]|是否|有没有|(?:吗|么|呢)(?=[，,。！!；;\n]|$)")
+_ROUTE_QUESTION = re.compile(rf"[？?]|是否|{_ROUTE_OPEN_EXISTENCE}|(?:吗|么|呢)(?=[，,。！!；;\n]|$)")
 _ROUTE_REPLY_SOURCE = re.compile(
     r"^(?:回?答[:：]|(?:机场|民航局|官方|运行中心)(?:回应|表示|澄清|答复|确认)?(?:称|说)?[:：]?)"
 )
@@ -293,10 +299,11 @@ def _route_answer(question: str, pair: str, reply: str) -> str | None:
     # subject and date come from the question when the reply states a new fact.
     clause = _ROUTE_TIME.sub("", question)
     match = re.search(pair, clause)
-    if not match or not re.fullmatch(r"(?:目前|当前|现在)?从?", clause[:match.start()].strip()):
+    if not match or not re.fullmatch(_ROUTE_QUESTION_PREFIX, clause[:match.start()].strip()):
         return None
     subject = "".join(_ROUTE_TIME.findall(question)) + clause[:match.end()]
-    predicate = re.sub(r"^(?:是否|有没有)|(?:吗|么|呢)$", "", clause[match.end():].strip())
+    predicate = re.sub(rf"^{_ROUTE_OPEN_EXISTENCE}", "有", clause[match.end():].strip())
+    predicate = re.sub(r"^是否|(?:吗|么|呢)$", "", predicate)
     operation = _route_operation("", predicate)
     if not operation:
         return None

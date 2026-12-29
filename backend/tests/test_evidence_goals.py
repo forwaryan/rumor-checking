@@ -902,9 +902,10 @@ def test_route_tail_and_verification_status(tier, confidence, negative, repeat_t
     _assert_route_response(tier, confidence, negative, repeat_title, snippet, direct)
 
 
-def _assert_route_response(tier, confidence, negative, repeat_title, snippet, direct):
+def _assert_route_response(tier, confidence, negative, repeat_title, snippet, direct, *, claim_title=False):
     claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
-    source = replace(_result(snippet, snippet if repeat_title else "航班公告"), source_tier=tier, source_name="机场")
+    title = (claim if claim_title else snippet) if repeat_title else "航班公告"
+    source = replace(_result(snippet, title), source_tier=tier, source_name="机场")
     result = _evaluate_route(claim, [source])
     if direct is None:
         assert (result.verdict, result.confidence, result.evidence) == ("insufficient", "low", [])
@@ -988,6 +989,75 @@ def test_route_verification_reference_and_report_scope(tier, confidence, negativ
         assert (result.verdict, result.confidence) == ("conflicting", "low" if confidence == "low" else "medium")
         assert [item.url for item in result.evidence] == [source.url]
         assert not result.evidence_gaps
+
+
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("repeat_title", [False, True])
+@pytest.mark.parametrize("answer", ["有", "没有"])
+@pytest.mark.parametrize("wording", ["有无", "是否有", "有没有"])
+@pytest.mark.parametrize("clarification,direct", [
+    ("", None), ("。机场澄清：北京至上海有直飞航班", True), ("。机场澄清：北京至上海没有直飞航班", False),
+])
+def test_route_open_verification(tier, confidence, negative, repeat_title, answer, wording, clarification, direct):
+    snippet = f"北京至上海有直飞航班？机场回应：{answer}，机场表示仍在核实北京至上海{wording}直飞航班的消息"
+    _assert_route_response(tier, confidence, negative, repeat_title, snippet + clarification, direct, claim_title=True)
+
+
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("repeat_title", [False, True])
+@pytest.mark.parametrize("target,direct", [
+    ("北京至上海有无直达航班的传闻", None), ("北京至上海有无不经停航班", None),
+    ("上海至北京有无直飞航班的消息", False), ("北京至广州有无直飞航班的消息", False),
+    ("明天北京至上海有无直飞航班的消息", False), ("机场有无关闭的消息", False),
+])
+def test_route_open_verification_scope(tier, confidence, negative, repeat_title, target, direct):
+    snippet = f"北京至上海有直飞航班？机场回应：没有，机场表示仍在核实{target}"
+    _assert_route_response(tier, confidence, negative, repeat_title, snippet, direct, claim_title=True)
+
+
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("repeat_title", [False, True])
+@pytest.mark.parametrize("answer", ["有", "没有"])
+@pytest.mark.parametrize("wording", ["有无", "是否有", "有没有"])
+@pytest.mark.parametrize("target", [
+    "从北京至上海{}直飞航班的消息", "北京至上海{}直飞航班的问题", "从北京至上海{}直飞航班的问题",
+    "北京至上海{}直飞航班的相关问题", "北京至上海{}直飞航班的疑问", "从北京至上海{}直飞航班的相关疑问",
+    "北京至上海{}直飞航班的相关消息", "北京至上海{}直飞航班的有关情况", "北京至上海{}直飞航班的相关说法",
+    "北京至上海{}直飞航班的相关信息", "北京至上海{}直飞航班的相关传闻", "北京至上海{}直飞航班的具体情况",
+    "北京至上海{}直飞航班这一问题", "北京至上海{}直飞航班的这一疑问",
+])
+@pytest.mark.parametrize("clarification,direct", [
+    ("", None), ("。机场澄清：北京至上海有直飞航班", True), ("。机场澄清：北京至上海没有直飞航班", False),
+])
+def test_route_open_verification_normalizes_target(
+    tier, confidence, negative, repeat_title, answer, wording, target, clarification, direct,
+):
+    snippet = f"北京至上海{wording}直飞航班？机场回应：{answer}，机场表示仍在核实{target.format(wording)}"
+    _assert_route_response(tier, confidence, negative, repeat_title, snippet + clarification, direct, claim_title=True)
+
+
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("repeat_title", [False, True])
+@pytest.mark.parametrize("answer,direct", [("有", True), ("没有", False)])
+@pytest.mark.parametrize("target", [
+    "从上海至北京有无直飞航班的问题", "从北京至广州是否有直飞航班的消息",
+    "从北京至上海明天有没有直飞航班的问题", "机场有无关闭的问题", "从北京至上海有无转机航班的问题",
+    "上海至北京有无直飞航班的相关问题", "北京至广州有无直飞航班的疑问", "机场关闭的相关问题",
+    "北京至上海有无直飞航班的票价问题", "北京至上海有无直飞航班的相关退款问题",
+    "北京至上海有无直飞航班的问题和机场关闭的疑问", "北京至上海有无直飞航班的相关问题是否属实？",
+])
+def test_route_open_verification_keeps_unrelated_answer(tier, confidence, negative, repeat_title, answer, direct, target):
+    snippet = f"北京至上海有无直飞航班？机场回应：{answer}，机场表示仍在核实{target}"
+    _assert_route_response(tier, confidence, negative, repeat_title, snippet, direct, claim_title=True)
+
+
+@pytest.mark.parametrize("reply,direct", [("", None), ("？机场答复：有", True), ("？机场答复：没有", False)])
+def test_route_open_question_requires_answer(reply, direct):
+    _assert_route_response("S", "high", False, True, "北京至上海有无直飞航班" + reply, direct)
 
 
 def test_explicit_mock_evidence_is_checked_against_its_own_raw_content():
