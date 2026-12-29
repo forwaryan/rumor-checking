@@ -88,16 +88,17 @@
   },
   {
     "case_id": "V04",
-    "claim": "北川中学将从下周起全面停课一个月。",
+    "provenance": "synthetic",
+    "claim": "截至2026年3月7日，北川中学将从下周起全面停课一个月。",
     "claim_type": "fact",
     "evidence": [
       {
         "title": "北川市教育局辟谣说明",
-        "url": "https://edu.example.cn/beichuan/2026-03-07",
+        "url": "https://edu.example.org/beichuan/2026-03-07",
         "source_name": "北川市教育局",
         "published_at": "2026-03-07",
-        "snippet": "网传全面停课一个月消息不实，学校下周正常上课。",
-        "relevance_reason": "直接否定 claim。",
+        "snippet": "网传北川中学下周起全面停课一个月消息不实，北川中学下周正常上课。",
+        "relevance_reason": "声明与说明均以2026年3月7日为参照日，明确否认北川中学下周起停课一个月。",
         "source_tier": "S"
       }
     ],
@@ -157,12 +158,13 @@
   },
   {
     "case_id": "V07",
-    "claim": "清河渡轮事故中共有5人受伤。",
+    "provenance": "synthetic",
+    "claim": "截至2026年3月8日18时，清河渡轮事故中共有5人受伤。",
     "claim_type": "fact",
     "evidence": [
       {
         "title": "电视台通报渡轮事故受伤总人数为5人",
-        "url": "https://tv.example.cn/qh/2026-03-08-1",
+        "url": "https://tv.example.org/qh/2026-03-08-1",
         "source_name": "清河电视台",
         "published_at": "2026-03-08",
         "snippet": "截至2026年3月8日18时，清河渡轮事故受伤总人数为5人，均已送医，统计包含轻微伤。",
@@ -171,7 +173,7 @@
       },
       {
         "title": "医院通报渡轮事故受伤总人数为3人",
-        "url": "https://hospital.example.cn/notice/2026-03-08",
+        "url": "https://hospital.example.org/notice/2026-03-08",
         "source_name": "清河市人民医院",
         "published_at": "2026-03-08",
         "snippet": "截至2026年3月8日18时，清河渡轮事故受伤总人数为3人，均已送医，统计包含轻微伤。",

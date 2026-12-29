@@ -1,0 +1,258 @@
+[
+  {
+    "group": "holdout",
+    "claim": "林城大学提供宿舍",
+    "sources": [
+      {
+        "tier": "A",
+        "snippet": "青桥大学提供宿舍。"
+      },
+      {
+        "tier": "A",
+        "snippet": "林城大学设立奖学金。"
+      },
+      {
+        "tier": "A",
+        "snippet": "林城大学并未扩建食堂。"
+      },
+      {
+        "tier": "C",
+        "snippet": "林城大学提供宿舍。"
+      }
+    ],
+    "expected": {
+      "verdict": "insufficient",
+      "citations": []
+    },
+    "historical": {
+      "verdict": "insufficient",
+      "citations": [
+        4
+      ],
+      "confidence": "low"
+    }
+  },
+  {
+    "group": "cross",
+    "claim": "白桦大学开放画室",
+    "sources": [
+      {
+        "tier": "A",
+        "snippet": "白桦大学开放琴房。并未开放画室。"
+      }
+    ],
+    "expected": {
+      "verdict": "insufficient",
+      "citations": []
+    },
+    "historical": {
+      "verdict": "insufficient",
+      "citations": [
+        1
+      ],
+      "confidence": "low"
+    }
+  },
+  {
+    "group": "cross",
+    "claim": "白桦大学开放琴房",
+    "sources": [
+      {
+        "tier": "A",
+        "snippet": "白桦大学开放琴房，白桦大学并未开放琴房。"
+      }
+    ],
+    "expected": {
+      "verdict": "conflicting",
+      "citations": [
+        1
+      ]
+    },
+    "historical": {
+      "verdict": "refuted",
+      "citations": [
+        1
+      ],
+      "confidence": "medium"
+    }
+  },
+  {
+    "group": "cross",
+    "claim": "白桦大学并未开放琴房",
+    "sources": [
+      {
+        "tier": "A",
+        "snippet": "白桦大学开放琴房，白桦大学并未开放琴房。"
+      }
+    ],
+    "expected": {
+      "verdict": "conflicting",
+      "citations": [
+        1
+      ]
+    },
+    "historical": {
+      "verdict": "supported",
+      "citations": [
+        1
+      ],
+      "confidence": "medium"
+    }
+  },
+  {
+    "group": "variants",
+    "claim": "松泉医院停办体检",
+    "sources": [
+      {
+        "tier": "A",
+        "snippet": "松泉医院并未暂停挂号，若暂停挂号会提前通知，松泉医院停办体检。"
+      }
+    ],
+    "expected": {
+      "verdict": "supported",
+      "citations": [
+        1
+      ]
+    },
+    "historical": {
+      "verdict": "insufficient",
+      "citations": [],
+      "confidence": "low"
+    }
+  },
+  {
+    "group": "variants",
+    "claim": "云杉学校开放食堂",
+    "sources": [
+      {
+        "tier": "A",
+        "snippet": "云杉学校并未开放食堂。"
+      },
+      {
+        "tier": "C",
+        "snippet": "云杉学校并未开放食堂。"
+      },
+      {
+        "tier": "A",
+        "snippet": "云杉学校开放食堂。"
+      }
+    ],
+    "expected": {
+      "verdict": "conflicting",
+      "citations": [
+        1,
+        3
+      ]
+    },
+    "historical": {
+      "verdict": "conflicting",
+      "citations": [
+        1,
+        2
+      ],
+      "confidence": "medium"
+    }
+  },
+  {
+    "group": "pairs",
+    "claim": "云杉学校停课",
+    "sources": [
+      {
+        "tier": "A",
+        "snippet": "据报道云杉学校停课。"
+      }
+    ],
+    "expected": {
+      "verdict": "supported",
+      "citations": [
+        1
+      ]
+    },
+    "historical": {
+      "verdict": "insufficient",
+      "citations": [
+        1
+      ],
+      "confidence": "low"
+    }
+  },
+  {
+    "group": "pairs",
+    "claim": "云杉学校开放食堂",
+    "sources": [
+      {
+        "tier": "A",
+        "snippet": "云杉学校并未开放食堂。"
+      },
+      {
+        "tier": "C",
+        "snippet": "云杉学校并未开放食堂。"
+      },
+      {
+        "tier": "A",
+        "snippet": "云杉学校开放食堂。"
+      }
+    ],
+    "expected": {
+      "verdict": "conflicting",
+      "citations": [
+        1,
+        3
+      ]
+    },
+    "historical": {
+      "verdict": "conflicting",
+      "citations": [
+        1,
+        2
+      ],
+      "confidence": "medium"
+    }
+  },
+  {
+    "group": "limits",
+    "claim": "云溪大学开放食堂",
+    "sources": [
+      {
+        "tier": "A",
+        "snippet": "云溪大学发布通知，开放食堂，原有宿舍正常运行。"
+      }
+    ],
+    "expected": {
+      "verdict": "supported",
+      "citations": [
+        1
+      ]
+    },
+    "historical": {
+      "verdict": "refuted",
+      "citations": [
+        1
+      ],
+      "confidence": "medium"
+    }
+  },
+  {
+    "group": "supplement",
+    "claim": "银港医院开设门诊",
+    "sources": [
+      {
+        "tier": "A",
+        "snippet": "银港医院开设门诊，南河医院发布公告，银港医院否认开设门诊。"
+      }
+    ],
+    "expected": {
+      "verdict": "conflicting",
+      "citations": [
+        1
+      ]
+    },
+    "historical": {
+      "verdict": "supported",
+      "citations": [
+        1
+      ],
+      "confidence": "medium"
+    }
+  }
+]
