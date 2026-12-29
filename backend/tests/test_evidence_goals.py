@@ -990,6 +990,29 @@ def test_route_verification_reference_and_report_scope(tier, confidence, negativ
         assert not result.evidence_gaps
 
 
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("repeat_title", [False, True])
+@pytest.mark.parametrize("answer", ["有", "没有"])
+@pytest.mark.parametrize("wording", ["有无", "是否有"])
+@pytest.mark.parametrize("clarified", [False, True])
+def test_route_open_verification(tier, confidence, negative, repeat_title, answer, wording, clarified):
+    claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
+    snippet = f"北京至上海有直飞航班？机场回应：{answer}，机场表示仍在核实北京至上海{wording}直飞航班的消息"
+    if clarified:
+        snippet += "。机场澄清：北京至上海有直飞航班"
+    source = replace(_result(snippet, claim if repeat_title else "航班公告"), source_tier=tier, source_name="机场")
+    result = _evaluate_route(claim, [source])
+    if not clarified:
+        assert (result.verdict, result.confidence, result.evidence) == ("insufficient", "low", [])
+        assert [gap.dimension for gap in result.evidence_gaps] == ["route"]
+    else:
+        verdict = "insufficient" if confidence == "low" else ("refuted" if negative else "supported")
+        assert (result.verdict, result.confidence) == (verdict, confidence)
+        assert [item.url for item in result.evidence] == [source.url]
+        assert not result.evidence_gaps
+
+
 def test_explicit_mock_evidence_is_checked_against_its_own_raw_content():
     evidence = _result("周三免费开放。")
     original = _claim("市立博物馆周三免费参观", evidence)
