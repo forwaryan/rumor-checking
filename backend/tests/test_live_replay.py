@@ -302,7 +302,7 @@ def test_notice_with_explicit_object(
 @pytest.mark.parametrize('speaker', ['omitted', 'subject', 'other'])
 @pytest.mark.parametrize('target', ['omitted', 'subject', 'other'])
 @pytest.mark.parametrize('visit', ['夜诊', '午诊'])
-@pytest.mark.parametrize('suffix', ['的消息', '的说法', '的传闻', ''])
+@pytest.mark.parametrize('suffix', ['的消息', '的说法', '的传闻', '', '的事实', '这一事实'])
 @pytest.mark.parametrize('confirmation', ['none', 'before', 'after'])
 def test_notice_denial_and_confirmation(
     tier, subject, other, negative, speaker, target, visit, suffix, confirmation,
@@ -338,6 +338,38 @@ def test_confirmation_after_denial_needs_same_event(tier, subject, other, negati
     if negative and expected == 'refuted':
         expected = 'supported'
     _check_institution_claim(claim, snippet + reply.format(subject=subject, other=other), tier, expected)
+
+
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, event, other, longer', [
+    ('清河医院', '开通夜诊', '开通午诊', '开通夜诊服务平台'),
+    ('清河大学', '开放琴房', '开放教室', '开放琴房预约平台'),
+    ('清河医院', '暂停挂号', '暂停缴费', '暂停挂号服务平台'),
+    ('清河大学', '关闭食堂', '关闭图书馆', '关闭食堂外卖窗口'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('named_object', [False, True])
+@pytest.mark.parametrize('suffix', [
+    '的事实', '这一事实', '的消息', '的报道', '的说法', '的传闻', '的传言', '一事', '此事', '',
+])
+def test_denial_noun_suffix_needs_complete_event(
+    tier, subject, event, other, longer, negative, named_object, suffix,
+):
+    claim = subject + ('并未' if negative else '') + event
+    target = subject if named_object else ''
+    for denied in (event, other, longer):
+        snippet = f'{subject}{event}，随后{subject}否认{target}{denied}{suffix}'
+        expected = 'refuted' if negative != (denied == event) else 'supported'
+        _check_institution_claim(claim, snippet, tier, expected)
+
+
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('suffix', ['的事实', '这一事实'])
+@pytest.mark.parametrize('negative', [False, True])
+def test_fact_denial_with_omitted_speaker(tier, suffix, negative):
+    claim = '清河医院' + ('并未' if negative else '') + '开通夜诊'
+    snippet = f'清河医院开通夜诊，随后否认开通夜诊{suffix}'
+    _check_institution_claim(claim, snippet, tier, 'supported' if negative else 'refuted')
 
 
 def _check_institution_claim(claim, snippet, tier, expected):

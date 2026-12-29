@@ -859,6 +859,8 @@ _OTHER_ACTION_WITH_OBJECT = re.compile(
     r"|(?:向[^，,]+?)?收取|改变|延长|占用|限制).+"
 )
 _REPORT_HEAD = r"(?:消息|报道|说法|传闻|传言|一事|此事)"
+_FACT_SUFFIX = r"(?:的|这一)事实(?=$|[，,：:、\s])"
+_EVENT_NOUN_SUFFIX = rf"(?:的?{_REPORT_HEAD}|{_FACT_SUFFIX})"
 _REPORT_QUALIFIER = re.compile(
     rf"(?:{_REPORT_HEAD})?(?:尚未|未|未经|尚待|有待|待)"
     r"(?:得到|获得|获|经|被)?(?:官方|校方|学校|院方|医院)?(?:正式|明确)?(?:证实|确认|核实)"
@@ -868,6 +870,7 @@ _REPORT_QUALIFIER = re.compile(
 # Modifiers and the verifying party may intervene between them.
 _REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
 _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
+_EVENT_REFERENCE = re.compile(rf"{_REPORT_REFERENCE.pattern}|{_FACT_SUFFIX}")
 _DENIAL_SUFFIX = r"(?:并?不(?:属)?实|(?:系|为|是|纯属|属于|属)(?:恶意)?谣言|(?:系|为|是)假消息|是假的|有误)"
 _REPORT_DENIAL = re.compile(rf"{_REPORT_REFERENCE.pattern}{_DENIAL_SUFFIX}")
 # A bare reply can refer to the immediately preceding closure. A denial with
@@ -1501,7 +1504,7 @@ def _undated_injury_total(
 
 def _has_event_object(text: str, event: str) -> bool:
     return bool(re.search(
-        rf"{re.escape(event)}(?:业务|服务)?(?=$|[，,：:、\s]|并|和|或|的?{_REPORT_HEAD})", text
+        rf"{re.escape(event)}(?:业务|服务)?(?=$|[，,：:、\s]|并|和|或|{_EVENT_NOUN_SUFFIX})", text
     ))
 
 
@@ -2567,7 +2570,7 @@ class VerdictEngine:
                         # A coordinated action ends the predicate. Time and
                         # location modifiers remain part of it for full matching.
                         predicate = re.split(r"(?:以及|及|和|与|或|并|且|、)", denied, maxsplit=1)[0]
-                        predicate = re.sub(rf"(?:的?{_REPORT_HEAD}|这一事实|的事实|等活动)$", "", predicate)
+                        predicate = re.sub(rf"(?:{_EVENT_NOUN_SUFFIX}|等活动)$", "", predicate)
                         if (
                             (equivalent and equivalent.fullmatch(predicate))
                             or re.fullmatch(rf"办[了过]?{obj}|{obj}(?:已|已经|确已|实际)?(?:举行|举办|发生)", predicate)
@@ -2720,14 +2723,14 @@ class VerdictEngine:
                 parts.append(previous)
                 start = index
                 continue
-            if _REPORT_REFERENCE.search(previous):
+            if _EVENT_REFERENCE.search(previous):
                 continue
             prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
             actor, target = reply_parts(prefix)
             # A longer institution name may start with the original subject.
             foreign_actor = foreign_institution(actor)
             foreign_target = foreign_institution(target)
-            report = _REPORT_REFERENCE.search(clause)
+            report = _EVENT_REFERENCE.search(clause)
             # A named reply after a notice can address an explicit object
             # independently of the issuer and the speaker.
             if target == subject and foreign_actor and (
@@ -2767,7 +2770,7 @@ class VerdictEngine:
                     foreign_target = foreign_institution(target)
                     # Resolve a bare report reference before a named speaker
                     # can resume the original assertion. An explicit object wins.
-                    reference = _REPORT_REFERENCE.search(following)
+                    reference = _EVENT_REFERENCE.search(following)
                     if reference and repeated:
                         foreign_report = target != subject and (
                             foreign_target or foreign_actor or (role and other_publisher)
@@ -2822,7 +2825,7 @@ class VerdictEngine:
                     start = index
                 continue
             # An explicit denial of the report qualifies its original mention.
-            if not re.search(rf"(?:否认|辟谣).*{_REPORT_HEAD}", clause):
+            if not (report and re.search(r"否认|辟谣", clause)):
                 parts.append(previous)
             start = index
         return parts + ["，".join(clauses[start:])]
