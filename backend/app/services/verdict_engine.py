@@ -18,6 +18,7 @@ from backend.app.services.claim_correction import annotate_claim_corrections
 from backend.app.services.claim_extractor import ACTION_MARKERS, CONNECTOR_SPLIT_PATTERN, OFFICIAL_RESPONSE_MARKERS
 from backend.app.services.entity_anchor import (
     ENTITY_PATTERN,
+    ENTITY_SUFFIXES,
     candidate_matches_subject_anchors,
     extract_subject_anchors,
     text_contains_subject_mismatch,
@@ -855,10 +856,14 @@ _UNCONFIRMED = re.compile(
 )
 _OTHER_ACTION_WITH_OBJECT = re.compile(
     r"(?:正式|实际|真正|如期|最终|成功|顺利|及时)?"
-    r"(?:影响|要求|让|促成|增加|增设|扩建|安排|组织|举行|举办|取消|关闭|开设|恢复|提供|发布|调整"
+    r"(?P<action>影响|要求|让|促成|增加|增设|扩建|安排|组织|举行|举办|取消|关闭|开设|恢复|提供|发布|调整"
     r"|(?:向[^，,]+?)?收取|改变|延长|占用|限制).+"
 )
 _REPORT_HEAD = r"(?:消息|报道|说法|传闻|传言|一事|此事)"
+# An atomic connector prevents a failed predicate check from retrying only part of 并且.
+_REPLY_JOIN = r"(?>(?:并且|并(?!购|非|不)|且)(?:同时)?|同时)"
+_FACT_SUFFIX = rf"(?:的|这一)事实(?=$|[，,：:、\s]|{_REPLY_JOIN})"
+_EVENT_NOUN_SUFFIX = rf"(?:的?{_REPORT_HEAD}|{_FACT_SUFFIX})"
 _REPORT_QUALIFIER = re.compile(
     rf"(?:{_REPORT_HEAD})?(?:尚未|未|未经|尚待|有待|待)"
     r"(?:得到|获得|获|经|被)?(?:官方|校方|学校|院方|医院)?(?:正式|明确)?(?:证实|确认|核实)"
@@ -868,6 +873,7 @@ _REPORT_QUALIFIER = re.compile(
 # Modifiers and the verifying party may intervene between them.
 _REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
 _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
+_EVENT_REFERENCE = re.compile(rf"{_REPORT_REFERENCE.pattern}|{_FACT_SUFFIX}")
 _DENIAL_SUFFIX = r"(?:并?不(?:属)?实|(?:系|为|是|纯属|属于|属)(?:恶意)?谣言|(?:系|为|是)假消息|是假的|有误)"
 _REPORT_DENIAL = re.compile(rf"{_REPORT_REFERENCE.pattern}{_DENIAL_SUFFIX}")
 # A bare reply can refer to the immediately preceding closure. A denial with
@@ -891,6 +897,10 @@ _COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PAT
 _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
 # Only recognize 未 directly before the matched predicate, never inside a noun.
 _EVENT_NEGATION = r"(?:(?:并|尚|仍|暂)?未(?!来|成年)(?:曾)?|没有)"
+_EVENT_TIME = r"(?:目前|现在|当前|现)?(?:已经|已|确已|业已)?"
+_EVENT_MODIFIERS = rf"{_EVENT_TIME}(?P<negative>{_EVENT_NEGATION})?(?:正式)?"
+_QUOTATION_VERB = r"(?:转载|引用|转述|引述|转引|转发|援引)"
+_EVENT_QUOTATION = re.compile(rf"{_QUOTATION_VERB}{_EVENT_MODIFIERS}$")
 _EVENT_DENIAL = re.compile(rf"{_EVENT_NEGATION}$")
 _EVENT_UNCERTAIN = re.compile(r"(?:未来|未(?:获|得到)?(?:证实|核实|确认)|未经证实)$")
 _ORDERED_DENIAL = re.compile(rf"(前者|后者)的?{_REPORT_HEAD}?{_DENIAL_SUFFIX}")
@@ -904,6 +914,37 @@ _OPERATION_FAILURE = re.compile(
 _OPERATION_PREDICATE = re.compile(
     rf"{_OPERATION_FAILURE.pattern}|(?:无法|不能)(?:保证|确保)正常运行|{_OPERATION_STATUS.pattern}"
 )
+_COORDINATION = re.compile(r"以及|和|与|及|、")
+_LOCAL_INSTITUTION_SUFFIX = r"(?:职校|中学|小学|诊所|门诊部|卫生院)"
+_LOCAL_INSTITUTION = re.compile(rf"[\u4e00-\u9fffA-Za-z0-9]{{2,24}}?{_LOCAL_INSTITUTION_SUFFIX}")
+_NAMED_LOCATION = re.compile(
+    rf"(?:{ENTITY_PATTERN.pattern}|{_LOCAL_INSTITUTION.pattern})的?"
+    r"(?:门口|附近|周边|大厅|院内|校内|楼下|周围|旁边)"
+)
+_OTHER_ACTOR = re.compile(
+    rf"(?:{_LOCAL_INSTITUTION_SUFFIX}|校友|学生|教师|员工|个人|志愿者|家长|社团|协会|"
+    r"分院|分校|子公司|分公司|附属医院|附属学校|下属机构|第三方)"
+)
+_PLANNED = re.compile(r"(?:未来|将|拟|打算|计划|预计|准备|筹备|起草|考虑|有望|即将|拟定|预定|尚待)")
+_DRAFT_NOTICE = re.compile(r"^(?:的)?(?:通知|通告|公告|方案|文件|决定)(?:正在|仍在|尚在|还在|拟|已)?(?:起草|拟定|筹备|草拟|征求意见)")
+_OBJECT_ACTION = re.compile(r"(暂停办理|停止办理|开通|暂停|增设|开放|关闭|取消|邀请|收购|投资).+$")
+_SPEECH_ACTION = re.compile(r"(?:表示|称|回应|通报|宣布|发言|说明|透露|发文|确认|证实|否认|辟谣)")
+_COMPLETION_CLAIM = re.compile(r"(?P<actor>.+?)(?:已经|已|业已|正式)?完成(?P<action>收购|并购|合并|转让|交割|交易|签约|接管)(?P<object>.+)")
+_COMPLETION_REPORT = rf"(?:这一{_REPORT_HEAD}|{_REPORT_REFERENCE.pattern})"
+_COMPLETION_WHEN = r"(?:随后|之后|此前|近日|截至目前|目前|至今|迄今|现阶段|暂时|当日|当天|今日|昨天|昨日|刚刚|随即)?(?:仍然|仍|依然|还)?"
+_COMPLETION_TIME = rf"{_COMPLETION_WHEN}(?:现已|已|已经|曾|再次)?"
+_COMPLETION_MODIFIER = r"(?:正式|明确|公开|郑重|坚决|直接|当即|严正|明确地|正式地)?(?:予以)?"
+_COMPLETION_REPLY = rf"{_COMPLETION_TIME}{_COMPLETION_MODIFIER}"
+_COMPLETION_NEGATIVE = r"(?:尚未|并未|未能|未|没有|否认(?:已|已经)?)完成"
+_COMPLETION_POSITIVE = r"(?:确认|证实|宣布|目前|现|已|已经|业已|正式|顺利|成功)*完成"
+_COMPLETION_STATE = rf"(?:{_COMPLETION_POSITIVE}|{_COMPLETION_REPLY}{_COMPLETION_NEGATIVE})"
+_COMPLETION_VERB = r"(?:否认|辟谣|确认|证实)"
+_COMPLETION_INTRO = rf"(?:进一步)?{_COMPLETION_REPLY}(?:回应称|表示|称|指出|强调|澄清|重申|(?:补充)?说明|解释)"
+_COMPLETION_PASSIVE = rf"{_COMPLETION_TIME}(?:被|遭到?)"
+_COMPLETION_UNVERIFIED = rf"{_COMPLETION_WHEN}(?:尚未|并未|未|并没有|没有|未经|尚待|有待|待)"
+_COMPLETION_CHECK = r"(?:证实|确认|核实)"
+_COMPLETION_FALSE = r"(?:并?不实|并?不属实|有误|系谣言)"
+_COMPLETION_TRUE = r"(?:属实|(?:已|已经)?(?:获|得到)?(?:确认|证实))"
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
 
@@ -1471,6 +1512,152 @@ def _undated_injury_total(
             "均含轻微伤。声明未给出截止时间，需核实两份通报的原始出处。", [a, b])
 
 
+_EVENT_PURPOSE = r"(?:以便|以方便|为方便|以利于|以满足)(?=.+)"
+_PLAN_ARRANGEMENT = r"的安排(?:属实|确实存在)?(?=$|[，,：:、\s]|并|且)"
+
+
+def _has_event_action(event: str) -> bool:
+    return bool(_OBJECT_ACTION.match(event)) or any(
+        event.startswith(verb) and len(event) > len(verb) for pair in _EVENT_ALIASES for verb in pair
+    )
+
+
+_LOCATION_SUBJECT = re.compile(
+    r"(?:有|由|一名|一位|多名|几名|部分|当地|现场|该|的)*"
+    r"(?:[\u4e00-\u9fff]{0,8}?(?:人员|员工|职员|负责人|代表|主管|主任|记者|医生|护士|"
+    r"教师|学生|保安|门卫|警察|民警|家属|居民|群众|专家|部门|机构|公司|团队|中心|方|人|员|者|台|处|组|队))"
+)
+_LOCATION_MODIFIERS = re.compile(
+    r"(?:昨天|昨日|今天|今日|当天|当日|昨晚|今早|上午|下午|中午|晚上|近日|此前|随后|"
+    r"目前|现在|当前|现已|已经|确已|业已|已|曾|正在|正式|正|刚刚|刚|将|再次|明确|公开|"
+    r"直接|郑重|当即|随即|及时|主动|现场|还|又|也|并|在)*"
+)
+_RECIPIENT = rf"(?:{_LOCATION_SUBJECT.pattern}|(?:新闻|当地)?媒体|公众|患者|市民|大家|外界|外)们?"
+_LOCATION_RECIPIENT = re.compile(rf"(?:向|对|给|跟|同|通过){_RECIPIENT}(?:(?:和|及|与|、){_RECIPIENT})*")
+_CONTEXT_SPEAKERS = re.compile(rf"{_LOCATION_SUBJECT.pattern}(?:(?:和|及|与|、){_LOCATION_SUBJECT.pattern})*(?:共同|联合|分别)?")
+_SHORT_SPEECH_COMPLEMENT = re.compile(r"[真假是非对错有无可否行]")
+
+
+# Match a compound verb with its aspect, result or linked action before
+# interpreting its first character as a speech verb.
+_COMPOUND_ACTION = re.compile(
+    r"称(?:重|量|赞|颂|呼|职|霸|王)(?:完毕|结束|完成|完|毕|了|过|着)?"
+    r"(?:$|随后|之后|以后|后|时|并且|并|又|再|才|就|接着|然后|随即|便|即|[，,])"
+)
+
+
+def _context_predicate(remainder: str) -> str:
+    # A speaker may follow a location or start a separate clause. Check the
+    # predicate after the speaker and recipient, outside noun modifiers.
+    while True:
+        predicate = _LOCATION_MODIFIERS.sub("", remainder, count=1)
+        # With an omitted speaker, a role inside the reported content is an object.
+        if not (_SPEECH_ACTION.match(predicate) or _LOCATION_RECIPIENT.match(predicate)):
+            actor = _CONTEXT_SPEAKERS.match(predicate)
+            if actor:
+                predicate = _LOCATION_MODIFIERS.sub("", predicate[actor.end():], count=1)
+        recipient = _LOCATION_RECIPIENT.match(predicate)
+        if recipient:
+            predicate = _LOCATION_MODIFIERS.sub("", predicate[recipient.end():], count=1)
+        # A linked action can start with a new speaker and recipient. Each
+        # compound consumes at least one complete verb before the next pass.
+        compound = _COMPOUND_ACTION.match(predicate)
+        if not compound:
+            return predicate
+        remainder = predicate[compound.end():]
+
+
+def _context_action(remainder: str) -> bool:
+    predicate = _context_predicate(remainder)
+    # A short answer can be a complete judgment.
+    speech = _SPEECH_ACTION.match(predicate)
+    if speech:
+        complement = predicate[speech.end():]
+        return len(speech[0]) > 1 or len(complement) >= 2 or bool(_SHORT_SPEECH_COMPLEMENT.fullmatch(complement))
+    action = _OBJECT_ACTION.match(predicate) or _OTHER_ACTION_WITH_OBJECT.match(predicate)
+    if action:
+        return not predicate[action.end(1):].startswith(("式", "型", "性", "的"))
+    return bool(re.match(rf"{_QUOTATION_VERB}.+", predicate) or _has_event_action(predicate) or _plan_prefix(predicate))
+
+
+def _location_description(clause: str) -> bool:
+    location = _NAMED_LOCATION.match(clause)
+    if not location:
+        return False
+    remainder = clause[location.end():]
+    if _REPORT_REFERENCE.search(remainder):
+        return False
+    # A status modifying a noun (e.g. 正常运行的设备) is not a separate assertion.
+    if any(not remainder.startswith("的", state.end()) for state in _OPERATION_PREDICATE.finditer(remainder)):
+        return False
+    return not _context_action(remainder)
+
+
+def _event_predicate(text: str) -> str:
+    # Strip completion modifiers only when they immediately precede an
+    # action. In 已计划 or 已经开始筹备 they belong to the plan itself.
+    predicate = re.match(rf"{_EVENT_MODIFIERS}(?P<event>.+)$", text)
+    if predicate and _has_event_action(predicate['event']):
+        return predicate['event']
+    return re.sub(rf"^(?:{_EVENT_NEGATION}|否认|辟谣)", "", text)
+
+
+def _previous_event_index(clauses: list[str], predicate: re.Pattern[str], end: int, start: int = 0) -> int | None:
+    # A neutral intervening clause does not change the last proposition.
+    for index in range(end - 1, start - 1, -1):
+        clause = clauses[index]
+        match = predicate.search(clause)
+        if match and _has_event_object(clause, match[0]):
+            return index
+    return None
+
+
+def _confirms_event(clause: str, confirmation: re.Pattern[str], predicate: re.Pattern[str]) -> bool:
+    # The confirmation verb ends before the time qualifier. Parse the whole
+    # predicate just as for the claim, including the actual alias and object.
+    prefix = confirmation.match(clause)
+    if not prefix:
+        return False
+    if _REPORT_QUALIFIER.search(clause) or _REPORT_CHECK.search(clause) or _REPORT_DENIAL.search(clause):
+        return False
+    confirmed = _event_predicate(clause[prefix.end():])
+    match = predicate.match(confirmed)
+    return bool(match and _has_event_object(confirmed, match[0]))
+
+
+def _has_denied_action(target: str) -> bool:
+    # The broader follow-up vocabulary also takes plan and preparation prefixes.
+    if _has_event_action(target) or _OTHER_ACTION_WITH_OBJECT.fullmatch(re.sub(rf"^{_EVENT_MODIFIERS}", "", target)):
+        return True
+    return any(
+        _has_event_action(target[marker.end():]) or _OTHER_ACTION_WITH_OBJECT.fullmatch(target[marker.end():])
+        for marker in _PLANNED.finditer(target)
+    )
+
+
+def _plan_prefix(event: str) -> str:
+    # A planning word in an object name does not make the action a plan.
+    if _has_event_action(event):
+        return ""
+    for marker in _PLANNED.finditer(event):
+        if _has_event_action(event[marker.end():]):
+            return event[:marker.end()]
+    return ""
+
+
+def _object_boundary(planned: bool) -> str:
+    # Purpose clauses and explicit confirmations can follow a complete object
+    # without punctuation. A longer name such as 夜诊服务平台 must still fail.
+    boundary = rf"$|[，,：:、\s]|并|和|或|{_REPLY_JOIN}|{_EVENT_NOUN_SUFFIX}|{_EVENT_PURPOSE}"
+    if planned:
+        boundary += rf"|{_PLAN_ARRANGEMENT}"
+    return rf"(?:业务|服务)?(?={boundary})"
+
+
+def _has_event_object(text: str, event: str) -> bool:
+    return bool(re.search(re.escape(event) + _object_boundary(bool(_plan_prefix(event))), text))
+
+
 def _is_followup_activity_name(action: str) -> bool:
     modifier, separator, name = action.partition("的")
     if not separator or not name.endswith(("班", "会", "赛", "仪式", "招募活动")):
@@ -1747,11 +1934,25 @@ class VerdictEngine:
             subject_anchors[0] + marker for marker in CLAIM_NEGATION_MARKERS
         ):
             subject_anchors = subject_anchors[:1]
-        if len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
+        # An object ending in an institution-like noun can be returned as a
+        # second anchor. A full action following the subject is its predicate.
+        if len(subject_anchors) == 2 and normalized_claim == "".join(subject_anchors):
+            candidate = _event_predicate(subject_anchors[1])
+            predicate = candidate.removeprefix(_plan_prefix(candidate))
+            action = _OBJECT_ACTION.match(predicate)
+            generic = action and predicate.removeprefix(action[1]) in ENTITY_SUFFIXES
+            if _has_event_action(predicate) and not generic:
+                subject_anchors = subject_anchors[:1]
+        completion = _COMPLETION_CLAIM.fullmatch(normalized_claim)
+        if not subject_anchors and (institution := _LOCAL_INSTITUTION.match(normalized_claim)):
+            subject_anchors = [institution[0]]
+        if not completion and len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
             anchor = subject_anchors[0].lower()
-            if normalized_claim.startswith(anchor) and ENTITY_PATTERN.fullmatch(anchor):
+            if normalized_claim.startswith(anchor) and (
+                ENTITY_PATTERN.fullmatch(anchor) or _LOCAL_INSTITUTION.fullmatch(anchor)
+            ):
                 rest = normalized_claim[len(anchor):].strip()
-                rest = re.sub(rf"^(?:{_EVENT_NEGATION}|否认|辟谣)", "", rest)
+                rest = _event_predicate(rest)
                 event_terms = self._extract_terms(rest)
                 if event_terms and not _COMPOUND_CLAIM.search(rest) and not _CONDITION.search(rest):
                     event = rest
@@ -1822,6 +2023,7 @@ class VerdictEngine:
                 generic_event=generic_event,
                 event=event,
                 event_pattern=event_pattern,
+                completion=completion,
                 operation_target=operation_target,
             )
             if route_signals and any(route_signals):
@@ -2125,13 +2327,20 @@ class VerdictEngine:
     def _equivalent_event(event: str) -> re.Pattern[str] | None:
         if _STOP_CLASSES.fullmatch(event):
             return _STOP_CLASSES
+        # Keep the entire plan or preparation prefix. Only the action may
+        # vary, and the object starts after the actual verb in the claim.
+        prefix = _plan_prefix(event)
         for left, right in _EVENT_ALIASES:
             for action in (left, right):
-                if not event.startswith(action):
+                if not event.startswith(action, len(prefix)):
                     continue
-                obj = re.sub(r"^[了过]", "", event[len(action):])
+                obj = re.sub(r"^[了过]", "", event[len(prefix) + len(action):])
                 if not obj:
                     return None
+                if prefix:
+                    return re.compile(
+                        rf"{re.escape(prefix)}(?:{left}|{right}){re.escape(obj)}" + _object_boundary(True)
+                    )
                 # Match the complete object before a sentence particle, a
                 # coordinated predicate or a report about the event.
                 modifier = "(?:正常|免费)?"
@@ -2141,6 +2350,7 @@ class VerdictEngine:
                 return re.compile(
                     rf"(?:{left}|{right})[了过]?{modifier}{re.escape(obj)}{service}"
                     r"(?=了?(?:$|[，,：:、\s]|并|而是|也未|未|没有|和|或|当天|的?(?:消息|报道|说法|传闻)"
+                    rf"|{_EVENT_PURPOSE}|{_FACT_SUFFIX}"
                     r"|后(?=又|再|已|随即|公开|公布|发布|发放|分发|举行|举办"
                     # A participant and a second verb make the activity an
                     # independent predicate, even if it ends in 培训 or 演练.
@@ -2177,6 +2387,185 @@ class VerdictEngine:
         return False
 
     @staticmethod
+    def _completion_speaker(actor: str) -> str:
+        name = re.escape(actor)
+        if actor.endswith("公司"):
+            return rf"(?:{name}|(?:该|本)?公司)"
+        return name
+
+    @staticmethod
+    def _completion_target(claim: re.Match[str]) -> str:
+        # A complete report must name the same completed action and object.
+        # Within a locally anchored reply the actor may be implicit or pronominal.
+        actor, action, obj = claim.groups()
+        return (
+            rf"(?:{re.escape(actor)}|其)?(?:已|已经|业已|正式)?完成"
+            rf"{re.escape(action)}了?{re.escape(obj)}(?:的?{_REPORT_HEAD})?"
+        )
+
+    @staticmethod
+    def _completion_questions(segment: str, claim: re.Match[str]) -> list[str]:
+        # Each question takes only the following reply. A named assertion in
+        # the reply is independent evidence, even when separated by a comma.
+        if "？" not in segment:
+            return [segment]
+        actor, action, obj = claim.groups()
+        assertion = rf"{re.escape(actor)}{_COMPLETION_STATE}{re.escape(action)}了?{re.escape(obj)}(?=$|[，,])"
+        parts = re.split(r"([^，,？]+？)", segment)
+        result = [parts[0].rstrip("，,")]
+        for index in range(1, len(parts), 2):
+            answer = parts[index + 1].strip("，,")
+            clauses = re.split(rf"[，,](?={assertion})", answer)
+            result.append(parts[index] + clauses[0])
+            result.extend(clauses[1:])
+        return result
+
+    @staticmethod
+    def _completion_segment(segment: str, claim: re.Match[str]) -> str:
+        # A plan identifies the transaction. Only a completion statement about
+        # that transaction establishes its outcome, including for generic actors.
+        actor, action, obj = claim.groups()
+        speaker = VerdictEngine._completion_speaker(actor)
+        # Consume the whole connector at a predicate boundary. The following
+        # verb need not be a reporting verb to preserve the preceding reply.
+        ending = (
+            rf"(?:{re.escape(obj)}|完成|{_REPORT_HEAD}|{_COMPLETION_VERB}|{_COMPLETION_CHECK}"
+            rf"|{_COMPLETION_FALSE}|{_COMPLETION_TRUE})"
+        )
+        # Keep negated verification intact until the report and its agent can
+        # be checked together. Only a genuine conjunction starts a new clause.
+        status = (
+            rf"{_COMPLETION_UNVERIFIED}(?:得到|获得|获|经|被|由)?"
+            rf"(?:(?:{speaker}|其|官方|校方|学校|院方|医院)的?)?{_COMPLETION_MODIFIER}{_COMPLETION_CHECK}"
+        )
+        segment = re.sub(
+            rf"({ending})(?:[，,](?:{speaker})?)?"
+            rf"(?!{_REPLY_JOIN}?{status}(?=$|[，,]|{_REPLY_JOIN}))"
+            rf"{_REPLY_JOIN}(?:{_COMPLETION_INTRO})?\s*[，,：:]?\s*",
+            r"\1，", segment,
+        )
+        # A question supplies an antecedent, but only its answer supplies a stance.
+        question, mark, answer = segment.partition("？")
+        negative = _COMPLETION_NEGATIVE
+        predicate = rf"{re.escape(action)}了?{re.escape(obj)}"
+        if mark:
+            question = question.removesuffix("吗")
+            question = re.sub(rf"^((?:网传|据传)?{re.escape(actor)})是否", r"\1", question)
+            assertion = rf"{re.escape(actor)}{_COMPLETION_STATE}{predicate}"
+            # A complete answer stands on its own, including after an unrelated question.
+            if re.match(rf"{assertion}(?=$|[，,])", answer) or not re.fullmatch(
+                rf"(?:网传|据传)?{assertion}", question,
+            ):
+                mark = ""
+                segment = answer
+            else:
+                segment = question + "，" + answer
+        match = re.search(
+            rf"{re.escape(actor)}(?P<state>[^，,]*?){predicate}(?=$|[，,])", segment,
+        )
+        target = VerdictEngine._completion_target(claim)
+        # A bare quoted proposition can also match the transaction search.
+        # Parse the speaker's reply as a whole before interpreting its tense.
+        if match and re.fullmatch(
+            rf"{_COMPLETION_REPLY}{_COMPLETION_VERB}了?{target}",
+            segment[match.start() + len(actor):match.end()],
+        ):
+            segment = segment[match.start():]
+            match = None
+        if match:
+            state = match["state"]
+            if ENTITY_PATTERN.search(state) or _OTHER_ACTOR.search(state):
+                return ""
+            tail = segment[match.end():].lstrip("，,")
+        elif re.match(rf"(?:网传|据传)?{re.escape(actor)}", segment):
+            # A standalone clarification needs a named actor and the full
+            # proposition. A bare reference needs a preceding assertion.
+            state = ""
+            tail = re.sub(r"^(?:网传|据传)", "", segment)
+        else:
+            return ""
+        # Match the whole completion predicate, then keep its adjacent
+        # clarification in scope before choosing a stance.
+        result = ""
+        negative_question = bool(mark and re.fullmatch(rf"{_COMPLETION_REPLY}{negative}", state))
+        if not mark and re.fullmatch(rf"{_COMPLETION_REPLY}{negative}", state):
+            result = "并未" + claim[0]
+        elif not mark and re.fullmatch(_COMPLETION_POSITIVE, state):
+            if not re.search(r"网传|传闻|传言|据传", segment[:match.start()]):
+                result = claim[0]
+        reference = rf"(?:该笔|该项|该|这笔|此次)?(?:交易|{re.escape(action)})?"
+        report_target = rf"(?:{_COMPLETION_REPORT}|{target})" if match else target
+        # A reporting party before the transaction competes with its actor as
+        # the antecedent. Require an explicit local speaker in that case.
+        prefix = segment[:match.start()] if match else ""
+        ambiguous = ENTITY_PATTERN.search(prefix) or _OTHER_ACTOR.search(prefix)
+        if match and not ambiguous:
+            speaker = rf"(?:{speaker}|其)"
+        # Keep a reporting introduction attached to its quoted predicate.
+        # A different speaker or an intervening topic still ends the scope.
+        introduction = rf"({speaker}){_COMPLETION_INTRO}"
+        tail = re.sub(rf"(^|[，,]){introduction}\s*[，,：:]?\s*", r"\1\2", tail)
+        tail = re.sub(rf"(^|[，,])({speaker})?经核实\s*[，,：:]?\s*", r"\1\2", tail)
+        for clause in re.split(r"[，,]", tail):
+            # The reported text may repeat the speaker of the introduction.
+            local = re.match(rf"(?:{speaker})+", clause)
+            if local:
+                ambiguous = False
+                clause = clause[local.end():]
+            elif ambiguous:
+                break
+            # An unverified report removes support but can be resolved by the
+            # next in-scope clarification. A foreign agent ends this scope.
+            if re.fullmatch(
+                rf"{report_target}{_REPLY_JOIN}?{status}(?:{_REPLY_JOIN}{status})*"
+                rf"|{_COMPLETION_UNVERIFIED}{_COMPLETION_MODIFIER}{_COMPLETION_CHECK}了?{report_target}",
+                clause,
+            ) or (match and re.fullmatch(status, clause)):
+                result = ""
+                continue
+            # Active and passive replies share the same reference and polarity.
+            # An explicit agent after 被 must be the actor of this transaction.
+            reply = re.fullmatch(
+                rf"(?:对(?:此|{report_target}))?{_COMPLETION_REPLY}(?P<active>{_COMPLETION_VERB})"
+                rf"(?:了?{report_target})?"
+                rf"|{report_target}{_COMPLETION_PASSIVE}(?:{speaker})?"
+                rf"{_COMPLETION_MODIFIER}(?P<passive>{_COMPLETION_VERB})", clause
+            )
+            if not match and not re.search(target, clause):
+                break
+            # A short reply refers to the question as phrased. An explicit
+            # completed proposition has its own polarity, even after a negative question.
+            reverse = negative_question and not re.search(target, clause)
+            if reply:
+                verb = reply["active"] or reply["passive"]
+                denied = verb in ("否认", "辟谣")
+            elif re.fullmatch(rf"{report_target}{_COMPLETION_FALSE}", clause) or (
+                mark and _REPORT_DENIAL.fullmatch(clause)
+            ):
+                denied = True
+            elif re.fullmatch(rf"{report_target}{_COMPLETION_TRUE}", clause) or (
+                mark and _REPORT_CONFIRMATION.fullmatch(clause)
+            ):
+                denied = False
+            else:
+                denied = None
+            if denied is not None:
+                if denied != reverse:
+                    return "并未" + claim[0]
+                result = claim[0]
+                continue
+            if re.fullmatch(rf"{reference}(?:目前|至今|仍|还)*{negative}", clause) or re.fullmatch(
+                rf"{_COMPLETION_REPLY}{negative}{re.escape(action + obj)}", clause
+            ):
+                return "并未" + claim[0]
+            if re.fullmatch(rf"{reference}(?:目前|现)?(?:已|已经|正式|顺利)+完成", clause):
+                result = claim[0]
+                continue
+            if not re.fullmatch(rf"{reference}(?:仍|尚|还)?(?:需|待|须|有待)[^，,]*审批", clause):
+                break
+        return result
+
+    @staticmethod
     def _split_returned_denial(text: str, subject: str, event: str) -> str:
         # An explicit return to the original actor after another institution
         # starts a separate assertion. Keep both sides for ordinary alignment.
@@ -2211,22 +2600,73 @@ class VerdictEngine:
                     return ""
                 segment = before + tail
 
+        # With 分别, each participant gets only its corresponding predicate.
+        # Do this before term overlap, which would otherwise combine both objects.
+        if "分别" in segment:
+            names, _, predicates = segment.partition("分别")
+            actors = _COORDINATION.split(re.split(r"[，,：:]", names)[-1])
+            if len(actors) > 1 and subject in actors:
+                distributed, separator, followup = predicates.replace(",", "，").partition("，")
+                actions = _COORDINATION.split(distributed)
+                if len(actors) != len(actions):
+                    return ""
+                selected = actions[actors.index(subject)]
+                verb = _OBJECT_ACTION.match(event)
+                shared_verb = verb[1] if verb else event[:2]
+                for pair in _EVENT_ALIASES:
+                    if shared_verb in pair and actions[0].startswith(pair):
+                        shared_verb = actions[0][:2]
+                        break
+                if actions[0].startswith(shared_verb) and not selected.startswith(shared_verb):
+                    selected = shared_verb + selected
+                if event_pattern:
+                    selected = event_pattern.sub(lambda _: event, selected)
+                # Preserve the shared plan and any later independent assertion.
+                # The selected predicate still needs normal tense and polarity checks.
+                plan = _PLANNED.search(actions[0])
+                if plan and not _PLANNED.search(selected):
+                    selected = plan[0] + selected
+                segment = subject + selected + separator + followup
+                if event not in segment:
+                    return ""
+
         before, direct, tail = segment.partition(event)
         if not direct or subject not in before:
             return segment
-        prefix, _, between = before.rpartition(subject)
-        # An intervening institution blocks attribution unless the predicate
-        # is explicitly shared. Never infer a new actor from an adverb.
-        if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
+        # Check each mention independently so a plan or a different actor
+        # cannot mask a later assertion by the named institution.
+        while direct:
+            prefix, _, between = before.rpartition(subject)
+            local = re.split(r"[，,：:]", between)[-1]
+            # A new actor resets the implicit subject across clauses. Sharing
+            # requires coordination in the same subject phrase.
+            other_actor = ENTITY_PATTERN.search(between) or _OTHER_ACTOR.search(between)
+            # A possessive phrase changes the head of the subject, even in
+            # a coordinated name such as "甲校与乙校的学生".
+            shared = _SHARED_SUBJECT.match(between) and local == between and "的" not in between
+            if not (
+                (other_actor and not shared) or "分别" in between
+                or _PLANNED.search(local) or _DRAFT_NOTICE.match(tail)
+            ):
+                break
+            skipped, direct, tail = tail.partition(event)
+            before += event + skipped
+        if not direct:
             return ""
         if VerdictEngine._different_institution_role(subject, between):
             return ""
-        if _EVENT_UNCERTAIN.search(between):
+        # A completion modifier can intervene between a verification verb and
+        # the event. A quoted report also supplies no stance of its own.
+        if _EVENT_UNCERTAIN.search(between) or _REPORT_QUALIFIER.search(local):
+            return ""
+        if _EVENT_QUOTATION.fullmatch(local) and re.match(_EVENT_NOUN_SUFFIX, tail):
             return ""
         # A preceding status clause is not a modifier of the next predicate.
         if _OPERATION_PREDICATE.search(between) and re.search(r"[，,]", between):
             before = subject + re.split(r"[，,]", between)[-1]
-        if _EVENT_DENIAL.search(between):
+        if local.endswith("还未"):
+            before = subject + "并未"
+        elif _EVENT_DENIAL.search(between):
             # A longer object following a negated opening is a different predicate.
             if event.startswith("开放") and re.match(r"[\u4e00-\u9fff]", tail) and not tail.startswith(
                 ("了", "的消息", "的说法", "的报道", "的传闻", "并", "后", "也", "和", "或")
@@ -2301,7 +2741,7 @@ class VerdictEngine:
                         # A coordinated action ends the predicate. Time and
                         # location modifiers remain part of it for full matching.
                         predicate = re.split(r"(?:以及|及|和|与|或|并|且|、)", denied, maxsplit=1)[0]
-                        predicate = re.sub(rf"(?:的?{_REPORT_HEAD}|这一事实|的事实|等活动)$", "", predicate)
+                        predicate = re.sub(rf"(?:{_EVENT_NOUN_SUFFIX}|等活动)$", "", predicate)
                         if (
                             (equivalent and equivalent.fullmatch(predicate))
                             or re.fullmatch(rf"办[了过]?{obj}|{obj}(?:已|已经|确已|实际)?(?:举行|举办|发生)", predicate)
@@ -2312,6 +2752,9 @@ class VerdictEngine:
                     continue
             # An operating status for a different object does not negate the event.
             status = _OPERATION_PREDICATE.search(clause)
+            if status and _location_description(clause):
+                # A nominal status cannot supply polarity after a foreign reply is removed.
+                continue
             if status and status.end() == len(clause):
                 obj = clause[:status.start()].removeprefix(subject).removeprefix("原有")
                 if obj and obj not in event and not any(marker in obj for marker in CLAIM_NEGATION_MARKERS):
@@ -2319,6 +2762,15 @@ class VerdictEngine:
                     continue
             # A new actor or a longer object cannot reverse this assertion.
             actor = clause.partition(event)[0].removeprefix(subject)
+            if event in clause and _OTHER_ACTOR.search(actor):
+                continue
+            # An independent action can still carry a negative marker after its
+            # reply has been removed or placed in a different sentence.
+            if (
+                event not in clause and _LOCATION_SUBJECT.match(clause) and _context_action(clause)
+                and not (_EVENT_REFERENCE.search(clause) or ENTITY_PATTERN.search(clause) or _LOCAL_INSTITUTION.search(clause))
+            ):
+                continue
             if ENTITY_PATTERN.search(actor) or re.search(r"(?:职校|中学|小学|企业|机构)(?:明确)?(?:否认|辟谣)", actor):
                 break
             if event in clause and event_pattern and not event_pattern.search(clause):
@@ -2396,13 +2848,262 @@ class VerdictEngine:
                 or subject.endswith("医院") and any(role in text for role in ("校方", "该校", "该学校")))
 
     @staticmethod
+    def _bind_event_report_denials(
+        clauses: list[str], subject: str, event: str, predicate: re.Pattern[str],
+        confirmation: re.Pattern[str], *, planned: bool,
+    ) -> None:
+        # Resolve the whole proposition before testing for independent stances.
+        # In 并未开通夜诊的消息不实 the denial applies to the negative report.
+        when = r"(?:随后|此后|之后|接着)?"
+        actor = rf"(?:{ENTITY_PATTERN.pattern}|{_LOCAL_INSTITUTION.pattern})"
+        reference = rf"(?:这一{_REPORT_HEAD}|{_REPORT_REFERENCE.pattern})"
+        # A role can stand for the named speaker only when its institution
+        # is unique among the preceding mentions of that kind.
+        roles = (
+            (("医院", "卫生院"), r"院方|[该本]院|[该本]医院"),
+            (("大学", "学校", "中学", "小学", "职校"), r"校方|[该本]校|[该本]学校|[该本]大学"),
+            (("诊所",), r"诊所方|[该本]诊所"),
+        )
+        endings, role = next(((names, label) for names, label in roles if subject.endswith(names)), ((), ""))
+        speaker = re.escape(subject)
+        if role:
+            speaker = rf"(?:{speaker}|{role}|{actor})"
+        reply = rf"{when}(?P<speaker>{speaker})?(?:明确|正式)?(?:否认|辟谣)了?{reference}"
+        # A plan is itself the proposition. Keep its wording (including 已
+        # in 已计划) and separate only the negation that applies to it.
+        modifiers = rf"(?P<negative>{_EVENT_NEGATION})?" if planned else _EVENT_MODIFIERS
+        content = rf"{modifiers}(?P<event>.+?)的?{_REPORT_HEAD}"
+        quotation = re.compile(rf"{_QUOTATION_VERB}{modifiers}(?P<event>.+?)(?:{_EVENT_NOUN_SUFFIX})?")
+        report = re.compile(
+            rf"{when}(?P<actor>{actor}){content}"
+            rf"(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
+        )
+        # A complete action can itself end in an institution-like noun.
+        target = rf"{_EVENT_TIME}(?:{_EVENT_NEGATION})?(?:正式)?{predicate.pattern}"
+        explicit = re.compile(
+            rf"{when}(?P<speaker>{speaker})?(?:明确|正式)?(?:否认|辟谣)了?"
+            rf"(?:(?!{target})(?P<actor>{re.escape(subject)}|{actor}))?{content}"
+        )
+        followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
+        # A named assertion can be the antecedent even without a report noun.
+        assertion = re.compile(
+            rf"{when}(?P<actor>{actor}){when}(?:(?:再次|重新|明确)?(?:确认|证实))?"
+            rf"{modifiers}(?P<event>.+)"
+        )
+        # Parse the original clauses before removing resolved reports. A named
+        # reply has its own boundary even when joined to a report by 并且.
+        antecedents = set()
+        original = clauses.copy()
+        for index, clause in enumerate(original):
+            clause = clause.strip()
+            # Resolve the target before ordinary denial handling can treat
+            # the denial and the negation inside its object as one negative.
+            proposition = report.fullmatch(clause)
+            joined = proposition and proposition['denial']
+            response = None if joined else followup.fullmatch(clause)
+            if response:
+                proposition = None
+            direct = None if response or joined else explicit.fullmatch(clause)
+            if direct:
+                proposition = response = direct
+                name = direct['speaker']
+                is_role = name and role and re.fullmatch(role, name)
+                prior = _previous_event_index(original, predicate, index)
+                # A named object determines whose event is denied. Otherwise
+                # resolve the speaker against the original preceding clauses.
+                owner = direct['actor'] or name
+                if not direct['actor'] and (not name or is_role):
+                    candidates = {n for n in antecedents if not is_role or n.endswith(endings)}
+                    owner = next(iter(candidates)) if len(candidates) == 1 else None
+                    # A confirmation establishes a local speaker until another
+                    # institution intervenes. Ignore unrelated predicates.
+                    if not name and prior is not None and _confirms_event(original[prior].strip(), confirmation, predicate):
+                        intervening = original[prior + 1:index]
+                        if not any(re.search(actor, item) for item in intervening):
+                            owner = subject
+                if owner:
+                    antecedents.add(owner)
+                if name and not is_role:
+                    antecedents.add(name)
+            else:
+                if not proposition:
+                    if response:
+                        name = response['speaker']
+                        is_role = name and role and re.fullmatch(role, name)
+                        if name and not is_role:
+                            antecedents.add(name)
+                        if not clauses[index]:
+                            continue
+                        # Bind before filtering any different object. A neutral
+                        # clause does not change the last reported proposition.
+                        for prior in range(index - 1, -1, -1):
+                            mention = original[prior].strip()
+                            if _OPERATION_PREDICATE.search(mention) and not _location_description(mention):
+                                break
+                            # A quoted institution belongs to the content. Parse the
+                            # reporting verb before matching an institutional speaker.
+                            quote = quotation.fullmatch(_context_predicate(mention))
+                            if quote:
+                                # Denying a negative report agrees with the confirmation.
+                                if predicate.fullmatch(quote['event']) and (name == subject or not name and antecedents == {subject}):
+                                    source = _previous_event_index(original, predicate, prior)
+                                    if source is not None and _confirms_event(original[source], confirmation, predicate):
+                                        clauses[source] = subject + ("" if quote['negative'] else "并未") + event
+                                clauses[prior] = clauses[index] = ""
+                                break
+                            reported = report.fullmatch(mention)
+                            if reported:
+                                # A separate report owns the reference even when
+                                # its object will be removed by the next pass.
+                                if not predicate.search(reported['event']):
+                                    clauses[index] = ""
+                                break
+                            previous = assertion.fullmatch(mention)
+                            if not previous:
+                                # A denial by an incompatible role is a reply, not a new
+                                # announcement for the target institution's own reply.
+                                if (
+                                    is_role and predicate.search(mention)
+                                    and re.search(r"(?:否认|辟谣)", mention)
+                                    and VerdictEngine._different_institution_role(subject, mention)
+                                ):
+                                    continue
+                                # A separate announcement can have a role or an omitted
+                                # speaker. Resolve it before looking for an older institution.
+                                heading = re.search(rf"{_EVENT_NOUN_SUFFIX}$", mention) and not _REPORT_REFERENCE.fullmatch(mention)
+                                if _context_action(mention) or heading:
+                                    if not predicate.search(mention):
+                                        clauses[prior] = ""
+                                    clauses[index] = ""
+                                    break
+                                continue
+                            content = previous['event']
+                            if not _has_event_action(content) and not _plan_prefix(content):
+                                # A place description names a location. A new
+                                # announcement or speaker starts a new context.
+                                if _location_description(mention):
+                                    continue
+                                if _NAMED_LOCATION.match(mention) or _context_action(content):
+                                    # The reply belongs to this separate action. Keep its
+                                    # polarity out of the earlier event's evidence span.
+                                    if not predicate.search(mention):
+                                        clauses[prior] = ""
+                                    clauses[index] = ""
+                                break
+                            match = predicate.fullmatch(previous['event'])
+                            if previous['actor'] != subject or not match:
+                                if not predicate.search(previous['event']):
+                                    clauses[index] = ""
+                            elif not name or name == subject or is_role:
+                                ambiguous = is_role and any(n.endswith(endings) and n != subject for n in antecedents)
+                                polarity = "" if previous['negative'] else "并未"
+                                clauses[prior] = "" if ambiguous else subject + polarity + event
+                                clauses[index] = ""
+                            break
+                    else:
+                        # An action object can end in an institution suffix. Only
+                        # the speaker of a complete assertion supplies attribution.
+                        named = assertion.fullmatch(clause)
+                        if named and (_has_event_action(named['event']) or _plan_prefix(named['event'])):
+                            antecedents.add(named['actor'])
+                        else:
+                            antecedents.update(m[1] for m in re.finditer(rf"{when}({actor})", clause))
+                    continue
+                owner = proposition['actor']
+                antecedents.add(owner)
+                response = proposition
+                if not proposition['denial']:
+                    if index + 1 == len(clauses):
+                        continue
+                    response = followup.fullmatch(clauses[index + 1].strip())
+                    if not response:
+                        continue
+                name = response['speaker']
+                is_role = name and role and re.fullmatch(role, name)
+                if name and not is_role:
+                    antecedents.add(name)
+            # The report and its speaker are antecedents even for a different
+            # action. Only the claimed action and object can supply a stance.
+            reported = proposition['event'].replace("了", "")
+            match = predicate.match(reported)
+            relevant = (
+                owner == subject
+                and match is not None
+                and _has_event_object(reported, match[0])
+            )
+            if response is direct:
+                if not relevant:
+                    # A short report heading can name an unrelated object without
+                    # a verb. Preserve fronted objects and coordinated denials for
+                    # the ordinary event matcher (e.g. 讲座已举行).
+                    action = event[len(_plan_prefix(event)):]
+                    verb = _OBJECT_ACTION.match(action)
+                    obj = action[verb.end(1) if verb else 2:]
+                    if proposition['negative'] or _has_denied_action(reported) or (obj and obj not in reported):
+                        clauses[index] = ""
+                        # An explicit denial can resolve a different proposition.
+                        # Remove its quoted wording together with the reply so its
+                        # polarity cannot leak into the earlier confirmation.
+                        if index and not direct['actor']:
+                            quote = quotation.fullmatch(_context_predicate(original[index - 1].strip()))
+                            if quote and quote['event'] == reported and quote['negative'] == direct['negative']:
+                                clauses[index - 1] = ""
+                    continue
+                # An unverified mention supplies no independent stance. Its
+                # qualification must not suppress a later explicit denial.
+                if prior is not None:
+                    mention = original[prior]
+                    prefix = mention[:predicate.search(mention).start()]
+                    if _REPORT_QUALIFIER.search(mention) or _EVENT_QUOTATION.search(prefix):
+                        clauses[prior] = ""
+                if not proposition['negative']:
+                    # Preserve direct retractions and independent confirmations.
+                    clauses[index] = subject + "否认" + event + "的消息"
+                else:
+                    clauses[index] = subject + event
+                continue
+            ambiguous = is_role and any(n.endswith(endings) and n != subject for n in antecedents)
+            if relevant and name and not is_role and name != subject:
+                continue
+            if response is not proposition:
+                clauses[index + 1] = ""
+            if not relevant or ambiguous:
+                clauses[index] = ""
+                continue
+            clauses[index] = subject + ("" if proposition['negative'] else "并未") + event
+
+    @staticmethod
     def _event_assertions(
         text: str, subject: str, event: str, event_pattern: re.Pattern[str] | None,
     ) -> list[str]:
         # A repeated explicit predicate can carry its own polarity. Keep
         # report references, conditions and bare denials with their antecedent.
-        predicate = event_pattern or re.compile(re.escape(event))
+        action = _OBJECT_ACTION.match(event)
+        planned = bool(_plan_prefix(event))
+        boundary = _object_boundary(planned) if action or planned else ""
+        predicate = event_pattern or re.compile(re.escape(event) + boundary)
         clauses = re.split(r"[，,]", text)
+        # Ordered references need both original clauses for the later resolver.
+        if len(clauses) >= 3 and _ORDERED_DENIAL.fullmatch(clauses[-1].strip()):
+            pair = []
+            for clause in clauses[:-1]:
+                mention = clause.strip()
+                if _location_description(mention):
+                    continue
+                if (
+                    predicate.search(mention) or _EVENT_REFERENCE.search(mention)
+                    or _OPERATION_PREDICATE.search(mention) or _context_action(mention)
+                    or ENTITY_PATTERN.search(mention) or _LOCAL_INSTITUTION.search(mention)
+                ):
+                    pair.append(clause)
+            if len(pair) == 2:
+                return ["，".join([*pair, clauses[-1]])]
+            if len(pair) > 2 and any(
+                _NAMED_LOCATION.match(clause.strip()) or _context_action(clause.strip()) for clause in pair
+            ):
+                # A speaker at a location can introduce a third proposition.
+                # An ambiguous ordered reply cannot reverse a separate stance.
+                clauses.pop()
         first = predicate.search(clauses[0])
         if _CONDITION.search(text) or (first and _is_followup_activity_name(clauses[0][first.end():])):
             return [text]
@@ -2412,6 +3113,7 @@ class VerdictEngine:
             return bool(
                 remainder.startswith(("他校", "外校", "其他学校", "其他医院"))
                 or ENTITY_PATTERN.search(remainder)
+                or _OTHER_ACTOR.search(remainder)
                 or VerdictEngine._different_institution_role(subject, remainder)
             )
 
@@ -2422,22 +3124,122 @@ class VerdictEngine:
 
         parts = []
         start = 0
+        confirmation = re.compile(
+            rf"(?:随后|此后|之后|接着)?{re.escape(subject)}(?:随后|此后|之后|接着)?"
+            r"(?:再次|重新|明确)?(?:确认|证实)"
+        )
+        plan = _plan_prefix(event)
+        verb = event[len(plan):]
+        family = next((pair for pair in _EVENT_ALIASES if verb.startswith(pair)), ())
+        base_action = _OBJECT_ACTION.match(verb)
+        actions = family or ((base_action[1],) if base_action else ())
+        other_denial = re.compile(
+            rf"{_EVENT_NEGATION}{re.escape(plan) if planned else _EVENT_TIME}(?:{'|'.join(actions)})"
+        ) if actions else None
+        if (planned or _has_event_action(event)) and _REPORT_REFERENCE.search(text):
+            VerdictEngine._bind_event_report_denials(clauses, subject, event, predicate, confirmation, planned=planned)
         for index in range(1, len(clauses)):
             clause = clauses[index].strip()
             match = predicate.search(clause)
+            # A denial of another object cannot qualify the preceding event,
+            # even when it repeats the verb or names the notice publisher.
+            if (action or planned or event_pattern) and (denied := re.search(r"(?:否认|辟谣)(.+)", clause)):
+                obj = denied[1].replace("了", "")
+                if action and action[1] in obj and not _has_event_object(obj, event):
+                    clauses[index] = ""
+                    continue
+                # Match the whole denied predicate from its start. A shared
+                # object or an action inside a plan cannot retract the prior event.
+                actor = _LOCAL_INSTITUTION.match(obj) or ENTITY_PATTERN.match(obj)
+                # A name ending in 平台 can also be the object of the action.
+                if actor and not _has_denied_action(actor[0]):
+                    obj = obj[actor.end():]
+                target = _event_predicate(obj)
+                if _has_denied_action(target) and (
+                    not predicate.match(target) or (not event_pattern and not _has_event_object(target, event))
+                ):
+                    clauses[index] = ""
+                    continue
             if not match:
+                # An incomplete object must not split a stance or supply its
+                # polarity. Keep the original clauses for speaker resolution.
+                if ((action or planned) and event in clause) or (family and other_denial.search(clause)):
+                    clauses[index] = ""
+                    continue
+                # A separate negative statement about another object cannot
+                # reverse a preceding confirmation of this event.
+                if action and _EVENT_REFERENCE.search(clauses[index - 1]) and re.search(
+                    rf"{_EVENT_NEGATION}{action[1]}", clause
+                ):
+                    clauses[index] = ""
                 continue
             previous = "，".join(clauses[start:index])
-            if not predicate.search(previous) or _REPORT_REFERENCE.search(previous):
-                continue
             prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
+            prior = _previous_event_index(clauses, predicate, index, start)
+            if prior is None:
+                # A new named event starts its own scope after a different
+                # object or an unrelated report heading.
+                if prefix.startswith(subject) and (
+                    _EVENT_REFERENCE.search(previous) or event in previous
+                    or (other_denial and other_denial.search(previous))
+                ):
+                    start = index
+                continue
+            # A named confirmation and a denial are independent statements,
+            # even if the denial ends with a report noun.
+            if re.search(r"否认|辟谣", previous) and _confirms_event(clause, confirmation, predicate):
+                parts.append(previous)
+                start = index
+                continue
+            # A confirmation has its own stance even without a report noun.
+            # Only an explicit denial of this event can oppose that stance.
+            if re.fullmatch(
+                rf"{re.escape(subject)}(?:明确|正式)?(?:否认|辟谣)了?(?:{re.escape(subject)})?{_EVENT_TIME}", prefix
+            ):
+                if _confirms_event(clauses[prior].strip(), confirmation, predicate) or (
+                    not clauses[index - 1] and foreign_institution(previous.rpartition(subject)[2])
+                ):
+                    parts.append(previous)
+                    start = index
+                    continue
+                # A separate publisher's report cannot qualify the denial of
+                # an earlier mention. Keep the original retraction semantics.
+                if any(foreign_institution(item) for item in clauses[prior + 1:index]):
+                    start = index
+                    continue
+            if _EVENT_REFERENCE.search(previous):
+                # A reference binds a reply to its antecedent. A new named
+                # assertion still has its own polarity, including after 随后.
+                named_assertion = re.fullmatch(rf"{re.escape(subject)}(?:{_EVENT_NEGATION}|已|已经)?", prefix)
+                if named_assertion:
+                    parts.append(previous)
+                    start = index
+                continue
             actor, target = reply_parts(prefix)
             # A longer institution name may start with the original subject.
             foreign_actor = foreign_institution(actor)
             foreign_target = foreign_institution(target)
-            report = _REPORT_REFERENCE.search(clause)
-            if foreign_target or (foreign_actor and (report or actor.startswith(subject))) or (
-                VerdictEngine._different_institution_role(subject, actor)
+            report = _EVENT_REFERENCE.search(clause)
+            # A named reply after a notice can address an explicit object
+            # independently of the issuer and the speaker.
+            if target == subject and foreign_actor and (
+                _LOCAL_INSTITUTION.fullmatch(actor)
+                or (ENTITY_PATTERN.fullmatch(actor) and (
+                    _LOCAL_INSTITUTION.fullmatch(subject)
+                    or re.search(r"(?:发布|发出)(?:通告|公告|通知|通报)$", previous)
+                ))
+            ):
+                prefix = subject + prefix[len(actor):]
+                foreign_actor = False
+            # An independent assertion by another institution binds its own
+            # omitted subjects until a named reply resumes the original event.
+            foreign_assertion = (
+                foreign_actor and not target and not report and not re.search(r"(?:否认|辟谣)了?$", prefix)
+            )
+            if (
+                foreign_target or foreign_assertion
+                or (foreign_actor and (report or actor.startswith(subject) or _OTHER_ACTOR.search(actor)))
+                or VerdictEngine._different_institution_role(subject, actor)
             ):
                 # Resolve ownership on the original clauses before filtering.
                 # A new school announcement binds its own subsequent 校方 reply.
@@ -2457,11 +3259,16 @@ class VerdictEngine:
                     foreign_target = foreign_institution(target)
                     # Resolve a bare report reference before a named speaker
                     # can resume the original assertion. An explicit object wins.
-                    reference = _REPORT_REFERENCE.search(following)
+                    reference = _EVENT_REFERENCE.search(following)
                     if reference and repeated:
                         foreign_report = target != subject and (
                             foreign_target or foreign_actor or (role and other_publisher)
                         )
+                    if target == subject and foreign_assertion:
+                        # Keep the explicit object attached to the denial,
+                        # even when the speaker is the intervening institution.
+                        clauses[end] = subject + prefix[len(actor):] + following[repeated.start():]
+                        break
                     if not (foreign_actor or foreign_target or (reference and foreign_report)):
                         if named or (role and not other_publisher):
                             clauses[end] = following
@@ -2475,29 +3282,39 @@ class VerdictEngine:
                 clauses[index:end] = [""] * (end - index)
                 continue
             if target == subject and not foreign_actor:
-                # The object has been bound. Keep the speaker and predicate
-                # together for the subsequent polarity check.
-                clause = prefix.removesuffix(target) + clause[match.start():]
-                clauses[index] = clause
-                match = predicate.search(clause)
-            if not clause.startswith(subject):
-                # An omitted actor inherits only the most recent institution.
-                # A new publisher or a different action ends that scope.
-                actors = list(ENTITY_PATTERN.finditer(previous))
-                if not actors or not actors[-1].group().endswith(subject):
-                    continue
+                # The explicit object identifies the event even when the speaker
+                # is omitted. Keep the denial with that object and avoid a second
+                # subject lookup against the preceding publisher.
+                denial = prefix.removeprefix(subject).removesuffix(target)
+                clauses[index] = subject + denial + clause[match.start():]
+                start = index
+                continue
+            if prefix.startswith(subject):
+                # A temporal connector does not turn a named actor into an omission.
+                clauses[index] = prefix + clause[match.start():]
+            elif not clause.startswith(subject):
                 if not re.fullmatch(
                     r"(?:校方|院方)?(?:随后|明确|表示|称|已|并未|没有|否认)+", clause[:match.start()]
                 ):
+                    continue
+                # Inherit only the most recent institution. A foreign publisher
+                # owns its omitted reply, including when it is a clinic.
+                _, named, remainder = previous.rpartition(subject)
+                if not named or foreign_institution(remainder):
+                    clauses[index] = ""
                     continue
                 clauses[index] = subject + clause
             # A direct denial by the same speaker retracts its adjacent
             # assertion. A separate status or an explicit return after an
             # intervening institution is handled by the scoped rules above.
-            if clauses[index - 1] and not report and re.fullmatch(rf"(?:{re.escape(subject)}|校方|院方)否认", prefix):
+            if clauses[index - 1] and not report and re.fullmatch(
+                rf"(?:{re.escape(subject)}|校方|院方)否认", prefix
+            ):
+                if foreign_institution(previous.rpartition(subject)[2]):
+                    start = index
                 continue
             # An explicit denial of the report qualifies its original mention.
-            if not re.search(rf"(?:否认|辟谣).*{_REPORT_HEAD}", clause):
+            if not (report and re.search(r"否认|辟谣", clause)):
                 parts.append(previous)
             start = index
         return parts + ["，".join(clauses[start:])]
@@ -2619,6 +3436,7 @@ class VerdictEngine:
         generic_event: re.Pattern[str] | None = None,
         event: str = "",
         event_pattern: re.Pattern[str] | None = None,
+        completion: re.Match[str] | None = None,
         operation_target: str = "",
     ) -> tuple[bool, bool, bool]:
         matched_segment = False
@@ -2646,8 +3464,34 @@ class VerdictEngine:
                 segment_text = self._bind_operation_replies(segment_text)
             # Keep a directly adjacent report reference with the assertion.
             segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
+        if completion:
+            # Preserve the question boundary, including the title/body separator.
+            segment_text = re.sub(r"[？?]。?\s*", "？", segment_text)
+            # A verification follow-up questions the immediately preceding proposition.
+            # Keep its polarity and answer on the same path as a direct question.
+            segment_text = re.sub(
+                rf"(?<={re.escape(completion['object'])})[，,。]\s*"
+                rf"(?:这|此|{_COMPLETION_REPORT})?(?:是真的吗|属实吗|是否属实)？",
+                "？", segment_text,
+            )
+            speaker = self._completion_speaker(completion["actor"])
+            target = self._completion_target(completion)
+            # Join only after the transaction, never after an unrelated title.
+            segment_text = re.sub(
+                rf"(?<={re.escape(completion['object'])})[。！!；;](?={_COMPLETION_REPORT}|"
+                rf"{target}(?={_COMPLETION_PASSIVE}|{_COMPLETION_FALSE}|{_COMPLETION_TRUE}|"
+                rf"{_COMPLETION_UNVERIFIED})|{speaker}(?:对(?:此|{_COMPLETION_REPORT}|{target})|"
+                rf"{_COMPLETION_INTRO}|{_COMPLETION_REPLY}{_COMPLETION_VERB}|{_COMPLETION_UNVERIFIED}))",
+                "，", segment_text
+            )
         if school_closure:
             segments = _school_closure_clauses(segment_text, anchor_context_norm, school_closure)
+        elif completion:
+            segments = [
+                (part, anchor_context_norm)
+                for text in re.split(r"[。！!；;\n]", segment_text)
+                for part in self._completion_questions(text, completion)
+            ]
         else:
             segments = [(text, anchor_context_norm) for text in re.split(r"[。！？!?；;\n]", segment_text)]
         if event and subject_anchors:
@@ -2668,7 +3512,9 @@ class VerdictEngine:
                         continue
                     clauses.append(clause)
                 segment = "，".join(clauses)
-            if operation_target and _OPERATION_PREDICATE.search(segment):
+            if completion:
+                segment = self._completion_segment(segment, completion)
+            elif operation_target and _OPERATION_PREDICATE.search(segment):
                 segment = self._operation_segment(segment, operation_target, subject_anchors[0].lower() if subject_anchors else "")
                 if not segment:
                     continue
@@ -2719,22 +3565,34 @@ class VerdictEngine:
                 parts = re.split(r"[，,]", segment)
                 if len(parts) == 3 and (reference := _ORDERED_DENIAL.fullmatch(parts[2].strip())):
                     first, second = parts[:2]
-                    first_match = subject in first and event in first
-                    second_match = event in second and (subject in second or (
-                        subject in first and not ENTITY_PATTERN.search(second.partition(event)[0])
-                    ))
+                    first_actor = first.partition(event)[0]
+                    second_actor = second.partition(event)[0]
+                    first_match = subject in first_actor and _has_event_object(first, event)
+                    omitted = not (ENTITY_PATTERN.search(second_actor) or _OTHER_ACTOR.search(second_actor))
+                    second_match = _has_event_object(second, event) and (
+                        subject in second_actor or (subject in first_actor and omitted)
+                    )
                     if first_match != second_match:
+                        # Only the matching proposition can supply polarity, even
+                        # when the other institution made a negative statement.
+                        selected = first if first_match else second
                         if first_match == (reference[1] == "前者"):
-                            selected = first if first_match else second
                             prefix, _, suffix = selected.partition(event)
                             if _EVENT_DENIAL.search(prefix):
                                 selected = _EVENT_DENIAL.sub("", prefix) + event + suffix
                             else:
                                 selected += "，消息不实"
-                            segment = selected if subject in selected else subject + selected
-                        else:
-                            segment = "，".join(parts[:2])
+                        segment = selected if subject in selected else subject + selected
+                # A plan needs the full predicate even after the report and
+                # its denial have been reduced to an independent assertion.
+                strict_object = (_OBJECT_ACTION.match(event) or bool(_plan_prefix(event))) and not generic_event
+                if strict_object:
+                    segment = segment.replace("了", "")
                 assertion = self._direct_event_segment(segment, subject, event, event_pattern)
+                # A shared verb or a prefix of a different object cannot
+                # establish the requested action, even with a denial.
+                if strict_object and not _has_event_object(assertion, event):
+                    continue
                 if not assertion:
                     previous_unconfirmed = subject in segment and event in segment and bool(
                         _REPORT_CHECK.search(segment) or _REPORT_QUALIFIER.search(segment)
