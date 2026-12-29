@@ -882,6 +882,9 @@ _COMPLETION_TIME = r"(?:随后|之后|此前|近日|目前|现已|已|已经|曾
 _COMPLETION_MODIFIER = r"(?:正式|明确|公开|郑重|坚决|直接|当即|严正|明确地|正式地)?(?:予以)?"
 _COMPLETION_REPLY = rf"{_COMPLETION_TIME}{_COMPLETION_MODIFIER}"
 _COMPLETION_VERB = r"(?:否认|辟谣|确认|证实)"
+_COMPLETION_PASSIVE = rf"{_COMPLETION_TIME}(?:被|遭到?)"
+_COMPLETION_FALSE = r"(?:不实|不属实|有误|系谣言)"
+_COMPLETION_TRUE = r"(?:属实|(?:已|已经)?(?:获|得到)?(?:确认|证实))"
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
 
@@ -2103,6 +2106,16 @@ class VerdictEngine:
         return name
 
     @staticmethod
+    def _completion_target(claim: re.Match[str]) -> str:
+        # A complete report must name the same completed action and object.
+        # The speaker may omit the actor inside the reported proposition.
+        actor, action, obj = claim.groups()
+        return (
+            rf"(?:{re.escape(actor)})?(?:已|已经|业已|正式)?完成"
+            rf"{re.escape(action)}了?{re.escape(obj)}(?:的?{_REPORT_HEAD})?"
+        )
+
+    @staticmethod
     def _completion_segment(segment: str, claim: re.Match[str]) -> str:
         # A plan identifies the transaction. Only a completion statement about
         # that transaction establishes its outcome, including for generic actors.
@@ -2111,10 +2124,19 @@ class VerdictEngine:
             rf"{re.escape(actor)}(?P<state>[^，,]*?){re.escape(action)}(?:了)?{re.escape(obj)}(?=$|[，,])",
             segment,
         )
-        if not match:
-            return ""
-        state = match["state"]
-        if ENTITY_PATTERN.search(state) or _OTHER_ACTOR.search(state):
+        speaker = VerdictEngine._completion_speaker(actor)
+        target = VerdictEngine._completion_target(claim)
+        if match:
+            state = match["state"]
+            if ENTITY_PATTERN.search(state) or _OTHER_ACTOR.search(state):
+                return ""
+            tail = segment[match.end():].lstrip("，,")
+        elif re.match(rf"(?:网传|据传)?{re.escape(actor)}", segment):
+            # A standalone clarification needs a named actor and the full
+            # proposition. A bare reference needs a preceding assertion.
+            state = ""
+            tail = re.sub(r"^(?:网传|据传)", "", segment)
+        else:
             return ""
         # Match the whole completion predicate, then keep its adjacent
         # clarification in scope before choosing a stance.
@@ -2126,8 +2148,7 @@ class VerdictEngine:
             if not re.search(r"网传|传闻|传言|据传", segment[:match.start()]):
                 result = claim[0]
         reference = rf"(?:该笔|该项|该|这笔|此次)?(?:交易|{re.escape(action)})?"
-        speaker = VerdictEngine._completion_speaker(actor)
-        tail = segment[match.end():].lstrip("，,")
+        report_target = rf"(?:{_COMPLETION_REPORT}|{target})" if match else target
         # Keep a reporting introduction attached to its quoted predicate.
         # A different speaker or an intervening topic still ends the scope.
         introduction = rf"{speaker}(?:回应称|表示|称)"
@@ -2135,7 +2156,7 @@ class VerdictEngine:
         tail = re.sub(r"(^|[，,])经核实\s*[，,：:]?\s*", r"\1", tail)
         for clause in re.split(r"[，,]", tail):
             clause = re.sub(rf"^{speaker}", "", clause)
-            report = re.match(_COMPLETION_REPORT, clause)
+            report = re.match(report_target, clause)
             if _REPORT_QUALIFIER.match(clause) or (
                 report and (_REPORT_QUALIFIER.search(clause) or _REPORT_CHECK.search(clause))
             ):
@@ -2143,20 +2164,22 @@ class VerdictEngine:
             # Active and passive replies share the same reference and polarity.
             # An explicit agent after 被 must be the actor of this transaction.
             reply = re.fullmatch(
-                rf"(?:对(?:此|{_COMPLETION_REPORT}))?{_COMPLETION_REPLY}(?P<active>{_COMPLETION_VERB})"
-                rf"(?:了?{_COMPLETION_REPORT})?"
-                rf"|{_COMPLETION_REPORT}{_COMPLETION_TIME}(?:被|遭到?)(?:{speaker})?"
+                rf"(?:对(?:此|{report_target}))?{_COMPLETION_REPLY}(?P<active>{_COMPLETION_VERB})"
+                rf"(?:了?{report_target})?"
+                rf"|{report_target}{_COMPLETION_PASSIVE}(?:{speaker})?"
                 rf"{_COMPLETION_MODIFIER}(?P<passive>{_COMPLETION_VERB})", clause
             )
+            if not match and not re.search(target, clause):
+                break
             if reply:
                 verb = reply["active"] or reply["passive"]
                 if verb in ("否认", "辟谣"):
                     return "并未" + claim[0]
                 result = claim[0]
                 continue
-            if re.fullmatch(rf"{_COMPLETION_REPORT}(?:不实|不属实|有误|系谣言)", clause):
+            if re.fullmatch(rf"{report_target}{_COMPLETION_FALSE}", clause):
                 return "并未" + claim[0]
-            if re.fullmatch(rf"{_COMPLETION_REPORT}(?:属实|(?:已|已经)?(?:获|得到)?(?:确认|证实))", clause):
+            if re.fullmatch(rf"{report_target}{_COMPLETION_TRUE}", clause):
                 result = claim[0]
                 continue
             if re.fullmatch(rf"{reference}(?:目前|至今|仍|还)*{negative}", clause) or re.fullmatch(
@@ -2415,15 +2438,18 @@ class VerdictEngine:
         # overlap or support/refute scoring — those must stay driven by the segment
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
-        if event or completion:
+        if event:
             # Keep a directly adjacent report reference with the assertion.
-            report = _COMPLETION_REPORT if completion else _REPORT_REFERENCE.pattern
-            segment_text = re.sub(rf"[。！!；;](?={report})", "，", segment_text)
+            segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
         if completion:
             speaker = self._completion_speaker(completion["actor"])
+            target = self._completion_target(completion)
+            # Join only after the transaction, never after an unrelated title.
             segment_text = re.sub(
-                rf"[。！!；;](?={speaker}(?:对(?:此|{_COMPLETION_REPORT})|回应称|表示|称|"
-                rf"{_COMPLETION_REPLY}{_COMPLETION_VERB}))",
+                rf"(?<={re.escape(completion['object'])})[。！!；;](?={_COMPLETION_REPORT}|"
+                rf"{target}(?={_COMPLETION_PASSIVE}|{_COMPLETION_FALSE}|{_COMPLETION_TRUE}|"
+                rf"{_REPORT_QUALIFIER.pattern})|{speaker}(?:对(?:此|{_COMPLETION_REPORT}|{target})|"
+                rf"回应称|表示|称|{_COMPLETION_REPLY}{_COMPLETION_VERB}))",
                 "，", segment_text
             )
         if school_closure:
