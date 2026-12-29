@@ -1515,9 +1515,18 @@ def _has_event_action(event: str) -> bool:
     )
 
 
+def _event_predicate(text: str) -> str:
+    # Strip completion modifiers only when they immediately precede an
+    # action. In 已计划 or 已经开始筹备 they belong to the plan itself.
+    predicate = re.match(rf"{_EVENT_MODIFIERS}(?P<event>.+)$", text)
+    if predicate and _has_event_action(predicate['event']):
+        return predicate['event']
+    return re.sub(rf"^(?:{_EVENT_NEGATION}|否认|辟谣)", "", text)
+
+
 def _has_denied_action(target: str) -> bool:
     # The broader follow-up vocabulary also takes plan and preparation prefixes.
-    if _has_event_action(target) or _OTHER_ACTION_WITH_OBJECT.fullmatch(target):
+    if _has_event_action(target) or _OTHER_ACTION_WITH_OBJECT.fullmatch(re.sub(rf"^{_EVENT_MODIFIERS}", "", target)):
         return True
     return any(
         _has_event_action(target[marker.end():]) or _OTHER_ACTION_WITH_OBJECT.fullmatch(target[marker.end():])
@@ -1833,13 +1842,7 @@ class VerdictEngine:
                 ENTITY_PATTERN.fullmatch(anchor) or _LOCAL_INSTITUTION.fullmatch(anchor)
             ):
                 rest = normalized_claim[len(anchor):].strip()
-                # Only strip modifiers immediately before a complete action.
-                # A plan or a preparation remains part of the claimed event.
-                predicate = re.match(rf"{_EVENT_MODIFIERS}(?P<event>.+)$", rest)
-                if predicate and _OBJECT_ACTION.match(predicate['event']):
-                    rest = predicate['event']
-                else:
-                    rest = re.sub(rf"^(?:{_EVENT_NEGATION}|否认|辟谣)", "", rest)
+                rest = _event_predicate(rest)
                 event_terms = self._extract_terms(rest)
                 if event_terms and not _COMPOUND_CLAIM.search(rest) and not _CONDITION.search(rest):
                     event = rest
@@ -2846,8 +2849,10 @@ class VerdictEngine:
                 # Match the whole denied predicate from its start. A shared
                 # object or an action inside a plan cannot retract the prior event.
                 actor = _LOCAL_INSTITUTION.match(obj) or ENTITY_PATTERN.match(obj)
-                target = obj[actor.end():] if actor else obj
-                target = re.sub(rf"^{_EVENT_MODIFIERS}", "", target)
+                # A name ending in 平台 can also be the object of the action.
+                if actor and not _has_denied_action(actor[0]):
+                    obj = obj[actor.end():]
+                target = _event_predicate(obj)
                 if _has_denied_action(target) and (
                     not predicate.match(target) or (not event_pattern and not _has_event_object(target, event))
                 ):

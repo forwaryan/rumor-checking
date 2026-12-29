@@ -656,6 +656,31 @@ def test_aliases_preserve_plan_and_report_scope(tier, subject, other, verbs, obj
                     _check_institution_claim(claim, report + f'，随后{subject}确认{predicate}的安排属实', tier, 'conflicting')
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, action, equivalent', [
+    ('清河医院', '开通夜诊', '开通夜诊'),
+    ('清河医院', '恢复门诊', '重启门诊'),
+    ('清河大学', '举办讲座', '举行讲座'),
+    ('清河诊所', '开设门诊', '设立门诊'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+def test_explicit_denial_preserves_qualified_plan(tier, subject, action, equivalent, negative):
+    positive, denial = ('refuted', 'supported') if negative else ('supported', 'refuted')
+    for prefix in ('计划', '已计划', '已经计划', '已经开始筹备', '已', '已经'):
+        predicate = prefix + equivalent
+        claim = subject + ('没有' if negative else '') + prefix + action
+        if negative and prefix in ('已', '已经'):
+            claim = subject + '并未' + action
+        statement = subject + predicate
+        confirmation = f'，随后{subject}确认{predicate}的事实'
+        for target in (predicate, subject + predicate):
+            report = statement + f'，随后{subject}否认{target}的消息'
+            _check_institution_claim(claim, report, tier, denial)
+            _check_institution_claim(claim, report + confirmation, tier, 'conflicting')
+        _check_institution_claim(claim, statement + f'的消息，随后{subject}否认该消息', tier, denial)
+        _check_institution_claim(claim, statement + f'，随后{subject}否认{predicate}服务平台的消息', tier, positive)
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
