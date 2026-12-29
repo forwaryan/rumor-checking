@@ -1755,10 +1755,11 @@ class VerdictEngine:
                 event=event,
                 event_pattern=event_pattern,
             )
-            if route_evidence(claim_text, item.snippet) == "denied":
-                # An explicit absence of flights rules out direct flights on this route.
+            route_signals = route_evidence(claim_text, item.snippet)
+            if route_signals and any(route_signals):
+                # Only the matching direction determines polarity, even in a round-trip notice.
                 matched_segment = True
-                segment_supports, segment_refutes = claim_is_negative, not claim_is_negative
+                segment_supports, segment_refutes = route_signals
             if matched_segment:
                 relevant.append(item)
                 if len(claim_measurements) == 1:

@@ -20,7 +20,13 @@ _FARE_CONTENT = re.compile(
 _ANCILLARY_PRICE = re.compile(r"停车|讲解|咨询|饮水|寄存|购物|游乐|餐饮|wifi", re.IGNORECASE)
 _ROUTE_CLAIM = re.compile(r"直飞|直达航班|不经停航班")
 _ROUTE_CONTENT = re.compile(r"直飞|直达航班|不经停|无经停|转机|经停")
-_NO_FLIGHTS = re.compile(r"(?:的|目前|现已|仍然|仍)?(?:没有|无|暂无|不存在)(?:任何)?(?:直飞|直达|不经停)?航班了?")
+_NO_FLIGHTS = re.compile(
+    r"(?:的|目前|现已|仍然|仍)?(?:没有|无|暂无|不存在|尚未|未)(?:开通|开设)?"
+    r"(?:任何)?(?:直飞|直达|不经停)?航班了?"
+)
+_DIRECT_FLIGHT = re.compile(
+    r"(?:的|目前|现已|已经|已)?(?:每天|每日)?(?:都|均)?(?:有|开通|开设|提供)?(?:直飞|直达|不经停)航班了?"
+)
 _CLAIM_KEY = re.compile(r"[\s，。！？?!；;:：]")
 _EXPLICIT_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?:年(?:\d{1,2}月(?:\d{1,2}[日号])?)?|[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
 _ACTIONS = tuple(re.compile(pattern) for pattern in (
@@ -144,28 +150,37 @@ def _content_covers(claim: str, dimension: str, result: SearchResult, body: str)
     return route_evidence(claim, text) is not None
 
 
-def route_evidence(claim: str, text: str) -> str | None:
-    """Identify a directed route statement or an explicit denial in one clause."""
+def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
+    """Return support and refutation signals for the claimed direction, or None for a gap."""
     if not _ROUTE_CLAIM.search(claim):
         return None
     route_claim = re.sub(r"(?:已经|现已|已|正式)?(?:开通|开设|新增)|已经|目前|(?:国际)?机场", "", claim)
-    route = re.search(r"([\u4e00-\u9fffA-Za-z]{2,12})(?:至|到|飞往|[-—])([\u4e00-\u9fffA-Za-z]{2,12}?)(?=的|有|已|开|直飞|航|每|$)", route_claim)
+    route = re.search(
+        r"([\u4e00-\u9fffA-Za-z]{2,12})(?:至|到|飞往|[-—])([\u4e00-\u9fffA-Za-z]{2,12}?)"
+        r"(?=的|没有|无|暂无|不存在|尚未|未|有|已|开|直飞|直达|不经停|航|每|$)", route_claim,
+    )
     route = route or re.search(r"([\u4e00-\u9fffA-Za-z]{2,12}?)(?:有|可以)?直飞([\u4e00-\u9fffA-Za-z]{2,12}?)(?=的|航班|每|$)", route_claim)
     if not route:
-        return "covered" if _ROUTE_CONTENT.search(text) else None
+        return (False, False) if _ROUTE_CONTENT.search(text) else None
+    claim_predicate = route_claim[route.end():].rstrip("。！？!?")
+    negative_claim = bool(_NO_FLIGHTS.fullmatch(claim_predicate))
     origin, destination = (re.escape(endpoint.removeprefix("从")) for endpoint in route.groups())
     pair = rf"{origin}(?:国际)?(?:机场)?(?:已(?:经)?|正式)?(?:开通|开设|新增)?(?:至|到|飞往|[-—]|(?:有|可以)?直飞){destination}"
-    covered = False
+    covered = affirmed = denied = False
     for clause in re.split(r"[，,。！？!?；;\n]", text):
         match = re.search(pair, clause)
         if not match:
             continue
-        predicate = clause[match.end():]
-        if _NO_FLIGHTS.fullmatch(predicate.strip()):
-            return "denied"
-        if _ROUTE_CONTENT.search(match.group() + predicate):
+        predicate = clause[match.end():].strip()
+        if _NO_FLIGHTS.fullmatch(predicate):
+            denied = True
+        elif _DIRECT_FLIGHT.fullmatch(predicate):
+            affirmed = True
+        elif _ROUTE_CONTENT.search(match.group() + predicate):
             covered = True
-    return "covered" if covered else None
+    if not (covered or affirmed or denied):
+        return None
+    return (denied, affirmed) if negative_claim else (affirmed, denied)
 
 
 def evidence_gaps_for_claim(claim: str, results: list[SearchResult], bodies: dict[str, str] | None = None) -> list[EvidenceGap]:

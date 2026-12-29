@@ -282,7 +282,44 @@ def test_fetched_supplement_body_in_snippet_is_not_discarded_as_title():
     ("上海至北京有直飞航班", "S", "insufficient", "low", False),
 ])
 def test_direct_flight_verdict_requires_matching_direction_and_predicate(snippet, tier, verdict, confidence, cited):
-    claim = "北京至上海有直飞航班"
+    _assert_route_verdict("北京至上海有直飞航班", snippet, tier, verdict, confidence, cited)
+
+
+@pytest.mark.parametrize("claim,snippet,verdict", [
+    ("北京至上海没有直飞航班", "北京至上海每天都有直飞航班", "refuted"),
+    ("北京至上海有直飞航班", "北京至上海没有开通任何航班", "refuted"),
+    ("北京至上海没有直飞航班", "北京至上海没有开通任何航班", "supported"),
+    ("北京至上海无直飞航班", "北京至上海没有直飞航班", "supported"),
+    ("北京至上海无直飞航班", "北京至上海有直飞航班", "refuted"),
+    ("北京至上海没有开通直飞航班", "北京至上海有直飞航班", "refuted"),
+    ("北京至上海没有直飞航班", "北京至上海没有直飞航班", "supported"),
+    ("上海至北京没有直飞航班", "北京至上海每天都有直飞航班，上海至北京没有航班", "supported"),
+    ("上海至北京有直飞航班", "北京至上海每天都有直飞航班，上海至北京没有航班", "refuted"),
+])
+def test_direct_flight_polarity(claim, snippet, verdict):
+    _assert_route_verdict(claim, snippet, "S", verdict, "high", True)
+
+
+@pytest.mark.parametrize("snippet", ["北京至上海每天都有直飞航班", "北京至上海没有开通任何航班"])
+def test_direct_flight_negative_claim_keeps_low_tier_conservatism(snippet):
+    _assert_route_verdict("北京至上海没有直飞航班", snippet, "B", "insufficient", "low", True)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("claim,forward,backward,verdict", [
+    ("北京至上海有直飞航班", "北京至上海每天都有直飞航班", "上海至北京没有航班", "supported"),
+    ("北京至上海没有直飞航班", "北京至上海每天都有直飞航班", "上海至北京没有航班", "refuted"),
+    ("北京至上海有直飞航班", "北京至上海没有航班", "上海至北京有直飞航班", "refuted"),
+    ("北京至上海没有直飞航班", "北京至上海没有航班", "上海至北京有直飞航班", "supported"),
+    ("北京至上海没有直飞航班", "北京至上海航班请咨询客服", "上海至北京没有航班", "insufficient"),
+])
+def test_direct_flight_polarity_is_local_to_direction(claim, forward, backward, verdict, reverse):
+    snippet = f"{backward}，{forward}" if reverse else f"{forward}，{backward}"
+    cited = verdict != "insufficient"
+    _assert_route_verdict(claim, snippet, "S", verdict, "high" if cited else "low", cited)
+
+
+def _assert_route_verdict(claim, snippet, tier, verdict, confidence, cited):
     source = replace(_result(snippet, "航班公告"), source_name="机场", source_tier=tier)
     result = VerdictEngine().evaluate_with_source(
         request=AnalyzeRequest(raw_input=claim, mock_evidence=[source.to_evidence(relevance_reason="航班公告")]),
