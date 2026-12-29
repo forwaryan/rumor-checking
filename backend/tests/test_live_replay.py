@@ -746,6 +746,34 @@ def test_explicit_denial_requires_unique_omitted_owner(tier, subject, other, rol
                 _check_institution_claim(claim, context + role + denial, tier, expected)
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other, action, equivalent', [
+    ('清河医院', '南山医院', '开通夜诊', '开通夜诊'),
+    ('清河大学', '南山大学', '举办讲座', '举行讲座'),
+    ('清河诊所', '南山诊所', '恢复门诊', '重启门诊'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+def test_omitted_denial_after_qualified_confirmation(tier, subject, other, action, equivalent, negative):
+    for prefix in ('计划', '已计划', '已经计划', '已经开始筹备', '正在筹备', '已', '已经', ''):
+        event = prefix + equivalent
+        completed = prefix in ('已', '已经', '')
+        claim = subject + ('并未' if negative and completed else ('没有' if negative else '') + prefix) + action
+        positive = 'refuted' if negative else 'supported'
+        opposite = '并未' + equivalent if completed else '没有' + event
+        context = f'{subject}{event}，{other}发布通告，'
+        confirmation = f'{subject}再次确认{event}的事实'
+        for speaker in ('', subject):
+            _check_institution_claim(claim, context + confirmation + f'，随后{speaker}否认{event}的消息',
+                                     tier, 'conflicting')
+            _check_institution_claim(claim, context + confirmation + f'，随后{speaker}否认{opposite}的消息',
+                                     tier, positive)
+        for unrelated in (event + '服务平台', prefix + '关闭食堂', ('计划' if completed else '已') + equivalent):
+            snippet = context + f'{subject}再次确认{unrelated}的事实，随后否认{event}的消息'
+            _check_institution_claim(claim, snippet, tier, positive)
+        _check_institution_claim(claim, context + f'{other}再次确认{event}的事实，随后否认{event}的消息',
+                                 tier, positive)
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)

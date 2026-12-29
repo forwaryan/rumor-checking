@@ -1524,6 +1524,17 @@ def _event_predicate(text: str) -> str:
     return re.sub(rf"^(?:{_EVENT_NEGATION}|否认|辟谣)", "", text)
 
 
+def _confirms_event(clause: str, confirmation: re.Pattern[str], predicate: re.Pattern[str]) -> bool:
+    # The confirmation verb ends before the time qualifier. Parse the whole
+    # predicate just as for the claim, including the actual alias and object.
+    prefix = confirmation.match(clause)
+    if not prefix:
+        return False
+    confirmed = _event_predicate(clause[prefix.end():])
+    match = predicate.match(confirmed)
+    return bool(match and _has_event_object(confirmed, match[0]))
+
+
 def _has_denied_action(target: str) -> bool:
     # The broader follow-up vocabulary also takes plan and preparation prefixes.
     if _has_event_action(target) or _OTHER_ACTION_WITH_OBJECT.fullmatch(re.sub(rf"^{_EVENT_MODIFIERS}", "", target)):
@@ -2780,10 +2791,8 @@ class VerdictEngine:
                     owner = next(iter(candidates)) if len(candidates) == 1 else None
                     # A named confirmation of this event immediately before
                     # an omitted reply establishes a new local speaker.
-                    if not name and index and (prior := confirmation.match(original[index - 1].strip())):
-                        confirmed = prior.string[prior.end():]
-                        if (match := predicate.match(confirmed)) and _has_event_object(confirmed, match[0]):
-                            owner = subject
+                    if not name and index and _confirms_event(original[index - 1].strip(), confirmation, predicate):
+                        owner = subject
                 if owner:
                     antecedents.add(owner)
                 if name and not is_role:
@@ -2875,7 +2884,7 @@ class VerdictEngine:
         planned = bool(_plan_prefix(event))
         confirmation = re.compile(
             rf"(?:随后|此后|之后|接着)?{re.escape(subject)}(?:随后|此后|之后|接着)?"
-            r"(?:再次|重新|明确)?(?:确认|证实)(?:已|已经)?"
+            r"(?:再次|重新|明确)?(?:确认|证实)"
         )
         if (planned or _has_event_action(event)) and _REPORT_REFERENCE.search(text):
             VerdictEngine._bind_event_report_denials(clauses, subject, event, predicate, confirmation, planned=planned)
@@ -2914,7 +2923,7 @@ class VerdictEngine:
                 continue
             # A named confirmation and a denial are independent statements,
             # even if the denial ends with a report noun.
-            if confirmation.fullmatch(clause[:match.start()]) and re.search(r"否认|辟谣", previous):
+            if re.search(r"否认|辟谣", previous) and _confirms_event(clause, confirmation, predicate):
                 parts.append(previous)
                 start = index
                 continue
@@ -2923,7 +2932,7 @@ class VerdictEngine:
                 # A reference binds a reply to its antecedent. A new named
                 # assertion still has its own polarity, including after 随后.
                 named_assertion = re.fullmatch(rf"{re.escape(subject)}(?:{_EVENT_NEGATION}|已|已经)?", prefix)
-                denial_after_confirmation = confirmation.match(clauses[index - 1]) and re.fullmatch(
+                denial_after_confirmation = _confirms_event(clauses[index - 1].strip(), confirmation, predicate) and re.fullmatch(
                     rf"{re.escape(subject)}(?:明确|正式)?(?:否认|辟谣)了?(?:{re.escape(subject)})?", prefix
                 )
                 if named_assertion or denial_after_confirmation:
