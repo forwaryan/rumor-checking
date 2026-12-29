@@ -868,6 +868,12 @@ _FOLLOWUP_DENIAL = re.compile(
 _FEE_OBJECT = r"(?:报名|材料|学|培训|讲座|额外)?费(?:用)?"
 _COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PATTERN.pattern)
 _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
+# Only recognize 未 directly before the matched predicate, never inside a noun.
+_EVENT_NEGATION = r"(?:(?:并|尚|仍|暂)?未(?!来|成年)(?:曾)?|没有)"
+_EVENT_DENIAL = re.compile(rf"{_EVENT_NEGATION}$")
+_EVENT_UNCERTAIN = re.compile(r"(?:未来|未(?:获|得到)?(?:证实|核实|确认)|未经证实)$")
+_ORDERED_DENIAL = re.compile(rf"(前者|后者)(?:的)?(?:{_REPORT_HEAD})?(?:不实|不属实|系谣言)")
+_OPERATION_STATUS = re.compile(r"(?:正常运行|运行正常)")
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
 
@@ -1694,7 +1700,8 @@ class VerdictEngine:
         claim_terms = self._extract_terms(normalized_claim)
         school_closure = _SCHOOL_CLOSURE.match(normalized_claim)
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
-        measurement_attributes = frozenset(item.attribute for item in _measurements(normalized_claim))
+        claim_measurements = _measurements(normalized_claim)
+        measurement_attributes = frozenset(item.attribute for item in claim_measurements)
         generic_event = None
         event = ""
         event_pattern = None
@@ -1702,7 +1709,7 @@ class VerdictEngine:
             anchor = subject_anchors[0].lower()
             if normalized_claim.startswith(anchor) and ENTITY_PATTERN.fullmatch(anchor):
                 rest = normalized_claim[len(anchor):].strip()
-                rest = re.sub(r"^(?:并未|没有|否认|辟谣)", "", rest)
+                rest = re.sub(rf"^(?:{_EVENT_NEGATION}|否认|辟谣)", "", rest)
                 event_terms = self._extract_terms(rest)
                 if event_terms and not _COMPOUND_CLAIM.search(rest) and not _CONDITION.search(rest):
                     event = rest
@@ -1717,11 +1724,12 @@ class VerdictEngine:
             return "insufficient", "low", "当前 claim 过于模糊，无法与公开来源稳定对齐。", []
 
         claim_is_negative = self._contains_claim_negation(normalized_claim)
+        if event:
+            claim_is_negative |= bool(_EVENT_DENIAL.search(normalized_claim[:-len(event)]))
         full_scope_claim = any(marker in claim_text or marker in normalized_claim for marker in FULL_SCOPE_CLAIM_MARKERS)
         supporting: list[EvidenceItem] = []
         refuting: list[EvidenceItem] = []
         relevant: list[EvidenceItem] = []
-        claim_measurements = _measurements(normalized_claim) if "%" in normalized_claim else []
         for item in evidence_pool:
             item_text = f"{item.title} {item.snippet} {item.source_name}"
             if text_contains_subject_mismatch(
@@ -1756,13 +1764,24 @@ class VerdictEngine:
                 event_pattern=event_pattern,
             )
             if matched_segment:
-                relevant.append(item)
                 if len(claim_measurements) == 1:
                     expected = claim_measurements[0]
                     if expected.attribute == "layoffs" and expected.unit == "%":
                         segment_supports, segment_refutes = _layoff_percentage_signals(
                             expected, item, segment_supports, segment_refutes, claim_is_negative,
                         )
+                    elif expected.attribute == "recruitment":
+                        # A denial of a different count cannot reverse the asserted count.
+                        counts = [m for m in _item_measurements(item)
+                                  if _same_measurement_relation(expected, m) and not m.bounded]
+                        if any(m.denied for m in counts):
+                            same = [m for m in counts if m.value == expected.value]
+                            if not same and all(m.denied for m in counts):
+                                continue
+                            if same and all(m.denied or m.value == expected.value for m in counts):
+                                segment_supports = any(m.denied == claim_is_negative for m in same)
+                                segment_refutes = any(m.denied != claim_is_negative for m in same)
+                relevant.append(item)
                 if segment_supports:
                     supporting.append(item)
                 if segment_refutes:
@@ -2107,6 +2126,10 @@ class VerdictEngine:
         # is explicitly shared. Never infer a new actor from an adverb.
         if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
             return ""
+        if _EVENT_UNCERTAIN.search(between):
+            return ""
+        if _EVENT_DENIAL.search(between):
+            before = _EVENT_DENIAL.sub("并未", before)
         # Resolve the scope of the assertion before discarding another action.
         action, _, rest = tail.replace(",", "，").partition("，")
         if _REPORT_QUALIFIER.search(action) or _REPORT_CHECK.search(action):
@@ -2180,6 +2203,12 @@ class VerdictEngine:
                             retained.append(clause)
                             break
                     continue
+            # A new actor or a longer object cannot reverse this assertion.
+            actor = clause.partition(event)[0].removeprefix(subject)
+            if ENTITY_PATTERN.search(actor) or re.search(r"(?:职校|中学|小学|企业|机构)(?:明确)?(?:否认|辟谣)", actor):
+                break
+            if event in clause and event_pattern and not event_pattern.search(clause):
+                continue
             if event in clause or _REPORT_REFERENCE.match(clause):
                 retained.append(clause)
                 continue
@@ -2273,6 +2302,9 @@ class VerdictEngine:
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
         if event:
+            # A question can introduce a report denial, but cannot assert the event.
+            segment_text = re.sub(rf"[？?]。?(?={_REPORT_REFERENCE.pattern})", "，", segment_text)
+            segment_text = re.sub(r"[^。！？!?；;\n]*[？?]", "", segment_text)
             # Keep a directly adjacent report reference with the assertion.
             segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
         if school_closure:
@@ -2326,6 +2358,16 @@ class VerdictEngine:
                             for pair in _EVENT_ALIASES if event[:2] in pair for action in pair
                         ):
                             continue
+                # Resolve an ordered reference against the two adjacent propositions.
+                parts = re.split(r"[，,]", segment)
+                if len(parts) == 3 and (reference := _ORDERED_DENIAL.fullmatch(parts[2].strip())):
+                    first, second = parts[:2]
+                    if (event in first) != (event in second):
+                        if (event in first) == (reference[1] == "前者"):
+                            parts[2] = "消息不实"
+                        else:
+                            parts.pop()
+                        segment = "，".join(parts)
                 assertion = self._direct_event_segment(segment, subject, event, event_pattern)
                 if not assertion:
                     previous_unconfirmed = subject in segment and event in segment and bool(
@@ -2353,7 +2395,12 @@ class VerdictEngine:
                 continue
             if school_closure and not anchor_context_norm:
                 continue
-            evidence_is_negative = self._contains_evidence_refutation(haystack)
+            polarity_text = haystack
+            if _OPERATION_STATUS.search(haystack) and any(_OPERATION_STATUS.fullmatch(term) for term in claim_terms):
+                polarity_text = _OPERATION_STATUS.sub("", haystack)
+                if re.search(rf"{_EVENT_NEGATION}{_OPERATION_STATUS.pattern}", haystack):
+                    polarity_text += "并未"
+            evidence_is_negative = self._contains_evidence_refutation(polarity_text)
             if free_price_claim:
                 if not _FREE_PRICE_EVIDENCE.search(haystack):
                     continue
@@ -2596,6 +2643,12 @@ class VerdictEngine:
                 same = [measurement for measurement in precise if measurement.value == expected.value]
                 different = [measurement for measurement in precise
                              if measurement.value != expected.value and not measurement.denied]
+                if (expected.attribute == "recruitment" and same and all(m.denied for m in same)
+                        and len(claim_measurements) == 1 and different):
+                    # An explicit denial and its replacement agree on the rejected count.
+                    corrections.append(item)
+                    differing.append(item)
+                    continue
                 if same and item not in matching:
                     matching.append(item)
                 if different and item not in differing:

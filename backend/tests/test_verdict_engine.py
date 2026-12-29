@@ -31,6 +31,43 @@ def _result(
 
 
 @pytest.mark.parametrize(('claim', 'snippet', 'expected'), [
+    ('澄溪医院恢复门诊', '澄溪医院未恢复门诊。', 'refuted'),
+    ('澄溪医院恢复门诊', '澄溪医院恢复门诊，仍未恢复住院服务。', 'supported'),
+    ('澄溪医院恢复门诊', '澄溪医院未恢复门诊，已开放病房。', 'refuted'),
+    ('澄溪医院恢复门诊', '澄溪医院暂未恢复夜诊。', 'insufficient'),
+    ('澄溪医院恢复门诊', '澄溪医院未成年人门诊正常开放。', 'insufficient'),
+    ('澄溪医院恢复门诊', '澄溪医院尚未恢复门诊。', 'refuted'),
+    ('澄溪医院恢复门诊', '澄溪医院仍未恢复门诊。', 'refuted'),
+    ('澄溪医院恢复门诊', '澄溪医院暂未恢复门诊。', 'refuted'),
+    ('澄溪医院恢复门诊', '澄溪医院未曾恢复门诊。', 'refuted'),
+    ('澄溪医院未恢复门诊', '澄溪医院已恢复门诊。', 'refuted'),
+    ('澄溪医院尚未恢复门诊', '澄溪医院未恢复门诊。', 'supported'),
+    ('澄溪医院恢复门诊', '澄溪医院未来恢复门诊。', 'insufficient'),
+    ('澄溪医院恢复门诊', '澄溪医院未证实恢复门诊。', 'insufficient'),
+    ('澄溪医院恢复门诊', '澄溪医院恢复门诊，暂未开放病房。', 'supported'),
+    ('清潭大学举办讲座', '清潭大学举办讲座，北桥职校否认举办讲座。', 'supported'),
+    ('清潭大学举办讲座', '清潭大学举办讲座，北桥大学否认举办讲座。', 'supported'),
+    ('清潭大学举办讲座', '清潭大学举办讲座，校方否认举办讲座。', 'refuted'),
+    ('清潭大学举办讲座', '清潭大学举办讲座，否认举办讲座筹备会。', 'supported'),
+    ('松泉医院暂停挂号', '松泉医院暂停挂号，停办体检，后者消息不实。', 'supported'),
+    ('松泉医院暂停挂号', '松泉医院暂停挂号，停办体检，前者消息不实。', 'refuted'),
+    ('松泉医院停办体检', '松泉医院暂停挂号，停办体检，后者消息不实。', 'refuted'),
+    ('松泉医院停办体检', '松泉医院暂停挂号，停办体检，前者消息不实。', 'supported'),
+    ('白桦大学开放琴房', '白桦大学和青坪大学均未开放琴房。', 'refuted'),
+    ('青坪大学开放琴房', '白桦大学和青坪大学均未开放琴房。', 'refuted'),
+    ('白桦大学开放琴房', '白桦大学和青坪大学均已开放琴房。', 'supported'),
+    ('云杉学校开放食堂', '云杉学校开放食堂？消息不实。', 'refuted'),
+    ('云杉学校开放食堂', '云杉学校开放食堂?该消息不实。', 'refuted'),
+    ('云杉学校开放食堂', '云杉学校开放食堂？', 'insufficient'),
+    ('云杉学校开放食堂', '云杉学校开放食堂？消息尚未得到证实。', 'insufficient'),
+    ('云杉学校开放食堂', '云杉学校开放食堂？白沙学校已开放食堂。', 'insufficient'),
+    ('星河公司招聘200人', '星河公司招聘200人，并非招聘300人。', 'supported'),
+    ('星河公司招聘300人', '星河公司招聘200人，并非招聘300人。', 'refuted'),
+    ('星河公司招聘200人', '星河公司并非招聘300人。', 'insufficient'),
+    ('青山地铁正常运行', '青山地铁正常运行。', 'supported'),
+    ('青山地铁运行正常', '青山地铁运行正常。', 'supported'),
+    ('青山地铁正常运行', '青山地铁正常运行，消息不实。', 'refuted'),
+    ('青山地铁正常运行', '青山地铁未正常运行。', 'refuted'),
     ('青柳学校开设食堂', '青柳学校并未开设游泳课。', 'insufficient'),
     ('青柳学校开设食堂', '青柳学校举办运动会。', 'insufficient'),
     ('青柳学校开设食堂', '青柳学校开设食堂。', 'supported'),
@@ -303,6 +340,23 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     result = results[0]
     assert result.verdict == expected
     assert {e.url for e in result.evidence} == (set() if expected == 'insufficient' else {item.url})
+
+
+@pytest.mark.parametrize(('title', 'snippet', 'tier', 'expected'), [
+    ('云杉学校开放食堂？', '消息不实。', 'A', 'refuted'),
+    ('云杉学校开放食堂？', '消息不实。', 'B', 'insufficient'),
+    ('公开信息', '云杉学校尚未开放食堂。', 'B', 'insufficient'),
+    ('公开信息', '云杉学校开放食堂。', 'B', 'insufficient'),
+])
+def test_scoped_denial_across_title_and_body_respects_source_tier(title, snippet, tier, expected):
+    item = EvidenceItem(
+        title=title, snippet=snippet, source_name='公开报道', source_tier=tier,
+        url='https://example.com/notice', published_at='2026-01-02', relevance_reason='公开信息',
+    )
+    verdict, _, _, _ = VerdictEngine()._evaluate_fact_claim(
+        claim_text='云杉学校开放食堂', evidence_pool=[item], subject_anchors=['云杉学校'],
+    )
+    assert verdict == expected
 
 
 @pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
