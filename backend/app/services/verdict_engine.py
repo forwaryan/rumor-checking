@@ -561,6 +561,14 @@ def _measurements(
                     if not report and sentence_index + 1 < len(sentences):
                         report = re.split(r"[，,；;]", sentences[sentence_index + 1], maxsplit=1)[0]
                     denied |= bool(_REPORT_DENIAL.fullmatch(report.strip()))
+                    issuer = rf"(?:{re.escape(context)}|本公司|该公司|公司)"
+                    company_denial = rf"(?:随后|后)?{issuer}(?:随后|明确)?否认(?:了)?(?:{_REPORT_REFERENCE.pattern})?"
+                    denied |= bool(re.fullmatch(company_denial, report.strip()))
+                    denied |= bool(re.fullmatch(company_denial, clause[match.end():local_end].strip()))
+                    if prefix.endswith("否认"):
+                        denied = True
+                        if inherited and context in {"公司", "本公司", "该公司"}:
+                            context = inherited.context
                 scale = {None: 1, "百": 100, "千": 1000, "万": 10000, "亿": 100000000}[match.group("scale")]
                 unit = match.group("unit")
                 unit = "person" if unit in {"人", "名", "位"} else unit
@@ -650,6 +658,10 @@ def _measurements(
                                        unit, attribute, scope, context, time, period,
                                        bool(_MEASUREMENT_BOUND.search(local)), correction, denied,
                                        layoff_action, not_executed, separate_assertion)
+                if (attribute == "recruitment" and prefix.endswith("否认") and inherited
+                        and inherited.value == current.value and _same_measurement_relation(inherited, current)):
+                    # A repeated count under an explicit denial retracts its adjacent mention.
+                    measurements[-1] = replace(inherited, denied=True)
                 if (inherited_correction and layoff_action == "announcement" and not denied
                         and current.value != inherited.value and _same_measurement_relation(inherited, current)):
                     # The earlier value is quoted for correction, not another live figure.
@@ -857,7 +869,7 @@ _REPORT_QUALIFIER = re.compile(
 _REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
 _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
 _REPORT_DENIAL = re.compile(
-    rf"{_REPORT_REFERENCE.pattern}(?:并?不(?:属)?实|(?:系|为|是|纯属|属于)(?:恶意)?谣言|(?:系|为|是)假消息|是假的|有误)"
+    rf"{_REPORT_REFERENCE.pattern}(?:并?不(?:属)?实|(?:系|为|是|纯属|属于|属)(?:恶意)?谣言|(?:系|为|是)假消息|是假的|有误)"
 )
 # A bare reply can refer to the immediately preceding closure. A denial with
 # its own object, school or week must be evaluated separately.
@@ -885,7 +897,11 @@ _EVENT_UNCERTAIN = re.compile(r"(?:未来|未(?:获|得到)?(?:证实|核实|确
 _ORDERED_DENIAL = re.compile(rf"(前者|后者)(?:的)?(?:{_REPORT_HEAD})?(?:不实|不属实|系谣言)")
 _OPERATION_STATUS = re.compile(r"(?:正常运行|运行正常)")
 _OPERATION_FAILURE = re.compile(
-    rf"(?:{_EVENT_NEGATION}|未能|无法|不能|不再|不|没能|没法){_OPERATION_STATUS.pattern}|运行不正常"
+    rf"(?:(?:{_EVENT_NEGATION}|未能|无法|不能|不再|不|没能|没法)(?:继续|再|够|恢复)?"
+    rf"{_OPERATION_STATUS.pattern}|运行(?:并?不正常|异常))"
+)
+_OPERATION_PREDICATE = re.compile(
+    rf"{_OPERATION_FAILURE.pattern}|(?:无法|不能)(?:保证|确保)正常运行|{_OPERATION_STATUS.pattern}"
 )
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
@@ -1710,8 +1726,12 @@ class VerdictEngine:
         if resolution_result is not None:
             return resolution_result
 
-        # Keep the operation predicate available to the overlap and polarity checks.
-        normalized_claim = normalized_claim.replace("运行不正常", "未正常运行")
+        operation = _OPERATION_PREDICATE.search(normalized_claim)
+        operation_target = ""
+        if operation and operation.end() == len(normalized_claim):
+            operation_target = normalized_claim[:operation.start()]
+            if _OPERATION_FAILURE.fullmatch(operation[0]):
+                normalized_claim = operation_target + "未正常运行"
         claim_terms = self._extract_terms(normalized_claim)
         school_closure = _SCHOOL_CLOSURE.match(normalized_claim)
         free_price_claim = bool(_FREE_PRICE_CLAIM.search(normalized_claim))
@@ -1782,6 +1802,7 @@ class VerdictEngine:
                 generic_event=generic_event,
                 event=event,
                 event_pattern=event_pattern,
+                operation_target=operation_target,
             )
             if matched_segment:
                 if len(claim_measurements) == 1:
@@ -2163,6 +2184,9 @@ class VerdictEngine:
             return ""
         if _EVENT_UNCERTAIN.search(between):
             return ""
+        # A preceding status clause is not a modifier of the next predicate.
+        if _OPERATION_PREDICATE.search(between) and re.search(r"[，,]", between):
+            before = subject + re.split(r"[，,]", between)[-1]
         if _EVENT_DENIAL.search(between):
             # A longer object following a negated opening is a different predicate.
             if event.startswith("开放") and re.match(r"[\u4e00-\u9fff]", tail) and not tail.startswith(
@@ -2208,10 +2232,14 @@ class VerdictEngine:
         # Inspect each clause independently. Keep direct references and
         # event-specific polarity even after a separate denial or confirmation.
         retained = []
+        separate_status = False
         for clause in rest.split("，"):
             clause = clause.strip()
             if not clause:
                 continue
+            if separate_status and _REPORT_REFERENCE.match(clause):
+                continue
+            separate_status = False
             if _REPORT_QUALIFIER.match(clause) or (
                 _REPORT_REFERENCE.match(clause) and _REPORT_CHECK.search(clause)
             ):
@@ -2244,10 +2272,11 @@ class VerdictEngine:
                             break
                     continue
             # An operating status for a different object does not negate the event.
-            status = _OPERATION_STATUS.search(clause)
+            status = _OPERATION_PREDICATE.search(clause)
             if status and status.end() == len(clause):
                 obj = clause[:status.start()].removeprefix(subject).removeprefix("原有")
                 if obj and obj not in event and not any(marker in obj for marker in CLAIM_NEGATION_MARKERS):
+                    separate_status = True
                     continue
             # A new actor or a longer object cannot reverse this assertion.
             actor = clause.partition(event)[0].removeprefix(subject)
@@ -2321,6 +2350,42 @@ class VerdictEngine:
             return subject + segment.rpartition(subject)[2]
         return segment
 
+    @staticmethod
+    def _operation_segment(segment: str, target: str, subject: str) -> str:
+        # Match the actor and object before using a status. Only a named actor
+        # can license a following object with the actor omitted.
+        retained = []
+        actor = ""
+        matched_status = False
+        for clause in re.split(r"[，,]", segment):
+            clause = clause.strip()
+            state = _OPERATION_PREDICATE.search(clause)
+            if not state:
+                if matched_status and _REPORT_DENIAL.fullmatch(clause) and retained[-1] == target + "并未正常运行":
+                    retained[-1] = target + "正常运行"
+                elif matched_status:
+                    retained.append(clause)
+                continue
+            matched_status = False
+            obj = re.sub(r"(?:目前|现在|现已|已经|已|仍能|仍|继续|恢复|可以|能够)+$", "", clause[:state.start()])
+            explicit_denial = obj.endswith("否认")
+            obj = obj.removesuffix("否认")
+            if subject and obj.startswith(subject):
+                actor = subject
+                obj = subject + obj[len(subject):].removeprefix("原有")
+            elif ENTITY_PATTERN.search(obj):
+                actor = ""
+            if obj != target and actor + obj.removeprefix("原有") != target:
+                continue
+            if state[0].startswith(("无法保证", "无法确保", "不能保证", "不能确保")):
+                continue
+            matched_status = True
+            if explicit_denial:
+                retained.clear()
+            polarity = "并未" if bool(_OPERATION_FAILURE.fullmatch(state[0])) != explicit_denial else ""
+            retained.append(target + polarity + "正常运行" + clause[state.end():])
+        return "，".join(retained)
+
     def _segment_evidence_alignment(
         self,
         *,
@@ -2336,6 +2401,7 @@ class VerdictEngine:
         generic_event: re.Pattern[str] | None = None,
         event: str = "",
         event_pattern: re.Pattern[str] | None = None,
+        operation_target: str = "",
     ) -> tuple[bool, bool, bool]:
         matched_segment = False
         segment_supports = False
@@ -2348,6 +2414,7 @@ class VerdictEngine:
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
         if event:
+            segment_text = re.sub(rf"[^。！？!?；;\n]*[？?]。?\s*{_REPORT_REFERENCE.pattern}疑似谣言", "", segment_text)
             # Denying a negative question reverses its predicate, not the report's polarity.
             segment_text = re.sub(
                 rf"{_EVENT_NEGATION}{re.escape(event)}[？?]。?\s*{_REPORT_DENIAL.pattern}",
@@ -2378,6 +2445,10 @@ class VerdictEngine:
                         continue
                     clauses.append(clause)
                 segment = "，".join(clauses)
+            if operation_target and _OPERATION_PREDICATE.search(segment):
+                segment = self._operation_segment(segment, operation_target, subject_anchors[0].lower() if subject_anchors else "")
+                if not segment:
+                    continue
             if event and subject_anchors:
                 subject = subject_anchors[0].lower()
                 if subject not in segment and subject not in anchor_context_norm and ENTITY_PATTERN.search(segment):
@@ -2470,7 +2541,7 @@ class VerdictEngine:
             polarity_text = haystack
             if _OPERATION_STATUS.search(haystack) and any(_OPERATION_STATUS.fullmatch(term) for term in claim_terms):
                 polarity_text = _OPERATION_STATUS.sub("", haystack)
-            if _OPERATION_FAILURE.search(haystack):
+            if operation_target and _OPERATION_FAILURE.search(haystack):
                 polarity_text += "并未"
             evidence_is_negative = self._contains_evidence_refutation(polarity_text)
             if free_price_claim:
