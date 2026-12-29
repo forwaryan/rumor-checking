@@ -296,6 +296,50 @@ def test_notice_with_explicit_object(
     _check_institution_claim(claim, snippet, tier, expected)
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other', [('清河医院', '南山诊所'), ('南山诊所', '清河医院')])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('speaker', ['omitted', 'subject', 'other'])
+@pytest.mark.parametrize('target', ['omitted', 'subject', 'other'])
+@pytest.mark.parametrize('visit', ['夜诊', '午诊'])
+@pytest.mark.parametrize('suffix', ['的消息', '的说法', '的传闻', ''])
+@pytest.mark.parametrize('confirmation', ['none', 'before', 'after'])
+def test_notice_denial_and_confirmation(
+    tier, subject, other, negative, speaker, target, visit, suffix, confirmation,
+):
+    claim = subject + ('并未' if negative else '') + '开通夜诊'
+    names = {'omitted': '', 'subject': subject, 'other': other}
+    actor, obj = names[speaker], names[target]
+    clauses = [f'{subject}开通夜诊', f'{other}发布通告', f'随后{actor}否认{obj}开通{visit}{suffix}']
+    if confirmation != 'none':
+        clauses.insert(2 if confirmation == 'before' else 3, f'{subject}再次确认开通夜诊')
+    # An omitted actor follows the most recent named institution.
+    owner = obj or actor or (subject if confirmation == 'before' else other)
+    denied = owner == subject and visit == '夜诊'
+    expected = 'refuted' if negative != denied else 'supported'
+    if denied and confirmation != 'none':
+        expected = 'conflicting'
+    _check_institution_claim(claim, '，'.join(clauses), tier, expected)
+
+
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other', [('清河医院', '南山诊所'), ('南山诊所', '清河医院')])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('reply, expected', [
+    ('{subject}随后再次确认开通夜诊', 'conflicting'),
+    ('随后{subject}明确证实已开通夜诊', 'conflicting'),
+    ('{subject}再次确认开通午诊', 'refuted'),
+    ('{other}再次确认开通夜诊', 'refuted'),
+    ('{subject}再次确认开通夜诊服务平台', 'refuted'),
+])
+def test_confirmation_after_denial_needs_same_event(tier, subject, other, negative, reply, expected):
+    claim = subject + ('并未' if negative else '') + '开通夜诊'
+    snippet = f'{subject}开通夜诊，{other}发布通告，随后否认{subject}开通夜诊的消息，'
+    if negative and expected == 'refuted':
+        expected = 'supported'
+    _check_institution_claim(claim, snippet + reply.format(subject=subject, other=other), tier, expected)
+
+
 def _check_institution_claim(claim, snippet, tier, expected):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)

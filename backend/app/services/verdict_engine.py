@@ -1499,6 +1499,12 @@ def _undated_injury_total(
             "均含轻微伤。声明未给出截止时间，需核实两份通报的原始出处。", [a, b])
 
 
+def _has_event_object(text: str, event: str) -> bool:
+    return bool(re.search(
+        rf"{re.escape(event)}(?:业务|服务)?(?=$|[，,：:、\s]|并|和|或|的?{_REPORT_HEAD})", text
+    ))
+
+
 def _is_followup_activity_name(action: str) -> bool:
     modifier, separator, name = action.partition("的")
     if not separator or not name.endswith(("班", "会", "赛", "仪式", "招募活动")):
@@ -2688,13 +2694,33 @@ class VerdictEngine:
 
         parts = []
         start = 0
+        action = _OBJECT_ACTION.match(event)
+        confirmation = re.compile(
+            rf"(?:随后|此后|之后|接着)?{re.escape(subject)}(?:随后|此后|之后|接着)?"
+            r"(?:再次|重新|明确)?(?:确认|证实)(?:已|已经)?"
+        )
         for index in range(1, len(clauses)):
             clause = clauses[index].strip()
             match = predicate.search(clause)
+            # A denial of another object cannot qualify the preceding event,
+            # even when it repeats the verb or names the notice publisher.
+            if action and (denied := re.search(r"(?:否认|辟谣)(.+)", clause)):
+                obj = denied[1].replace("了", "")
+                if action[1] in obj and not _has_event_object(obj, event):
+                    clauses[index] = ""
+                    continue
             if not match:
                 continue
             previous = "，".join(clauses[start:index])
-            if not predicate.search(previous) or _REPORT_REFERENCE.search(previous):
+            if not predicate.search(previous):
+                continue
+            # A named confirmation and a denial are independent statements,
+            # even if the denial ends with a report noun.
+            if confirmation.fullmatch(clause[:match.start()]) and re.search(r"否认|辟谣", previous):
+                parts.append(previous)
+                start = index
+                continue
+            if _REPORT_REFERENCE.search(previous):
                 continue
             prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
             actor, target = reply_parts(prefix)
@@ -3069,9 +3095,7 @@ class VerdictEngine:
                 assertion = self._direct_event_segment(segment, subject, event, event_pattern)
                 # A shared verb or a prefix of a different object cannot
                 # establish the requested action, even with a denial.
-                if strict_object and not re.search(
-                    rf"{re.escape(event)}(?:业务|服务)?(?=$|[，,：:、\s]|并|和|或|的?{_REPORT_HEAD})", assertion
-                ):
+                if strict_object and not _has_event_object(assertion, event):
                     continue
                 if not assertion:
                     previous_unconfirmed = subject in segment and event in segment and bool(
