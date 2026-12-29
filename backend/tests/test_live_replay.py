@@ -911,6 +911,49 @@ def test_report_reference_before_object_filter(tier, subject, other, action, equ
                                          tier, 'conflicting')
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other, verb, short, long', [
+    ('清河医院', '南山医院', '开通', '夜诊', '夜诊服务平台'),
+    ('清河大学', '南山大学', '举行', '讲座', '讲座培训班'),
+    ('清河诊所', '南山诊所', '重启', '门诊', '门诊预约系统'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+def test_report_reference_across_named_descriptions(tier, subject, other, verb, short, long, negative):
+    for prefix in ('计划', '已计划', '已经开始筹备', '已', '已经', ''):
+        for obj, alternative in ((short, long), (long, short)):
+            event = prefix + verb + obj
+            claim = subject + event
+            if negative:
+                claim = subject + ('没有' + prefix if prefix not in ('已', '已经', '') else '并未') + verb + obj
+            confirm = subject + '再次确认' + event
+            middle = subject + '确认' + prefix + verb + alternative
+            if subject.endswith('医院') and obj == long:
+                story = subject + '再次确认' + prefix + verb + short + '，' + subject + '确认' + event
+                _check_institution_claim(claim, story + f'，{subject}门口下雨了，随后否认该消息',
+                                         tier, 'insufficient', cited=False)
+            for gap in (f'{subject}门口下雨了，', f'{other}门口人多，{subject}附近有车，'):
+                story = confirm + '，' + middle + '，' + gap
+                _check_institution_claim(claim, story + '前者消息不实', tier, 'supported' if negative else 'refuted')
+                _check_institution_claim(claim, story + '后者消息不实', tier, 'refuted' if negative else 'supported')
+            for suffix in ('的消息', '的说法'):
+                story = confirm + '，' + middle + suffix + f'，{subject}门口下雨了，随后否认该消息'
+                _check_institution_claim(claim, story, tier, 'refuted' if negative else 'supported')
+            for publisher in (subject, other):
+                story = confirm + '，' + middle + f'，{publisher}发布通告，随后否认该消息'
+                _check_institution_claim(claim, story, tier, 'refuted' if negative else 'supported')
+                story = confirm + f'，{publisher}门口发布通告，随后否认该消息'
+                _check_institution_claim(claim, story, tier, 'refuted' if negative else 'supported')
+            for gap in ('', '天气转晴，', f'{subject}门口下雨了，', f'{other}门口人多，',
+                        f'{subject}附近有车，{other}门口人多，'):
+                for speaker in ('', subject):
+                    reply = gap + '随后' + speaker + '否认该消息'
+                    _check_institution_claim(claim, confirm + '，' + middle + '，' + reply, tier,
+                                             'refuted' if negative else 'supported')
+                    _check_institution_claim(claim, middle + '，' + reply, tier, 'insufficient', cited=False)
+                _check_institution_claim(claim, confirm + '，' + middle + '，' + gap + '随后' + subject
+                                         + '否认' + event + '的消息', tier, 'conflicting')
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)

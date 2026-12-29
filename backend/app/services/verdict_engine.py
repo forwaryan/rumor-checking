@@ -916,6 +916,10 @@ _OPERATION_PREDICATE = re.compile(
 _COORDINATION = re.compile(r"以及|和|与|及|、")
 _LOCAL_INSTITUTION_SUFFIX = r"(?:职校|中学|小学|诊所|门诊部|卫生院)"
 _LOCAL_INSTITUTION = re.compile(rf"[\u4e00-\u9fffA-Za-z0-9]{{2,24}}?{_LOCAL_INSTITUTION_SUFFIX}")
+_NAMED_LOCATION = re.compile(
+    rf"(?:{ENTITY_PATTERN.pattern}|{_LOCAL_INSTITUTION.pattern})的?"
+    r"(?:门口|附近|周边|大厅|院内|校内|楼下|周围|旁边)"
+)
 _OTHER_ACTOR = re.compile(
     rf"(?:{_LOCAL_INSTITUTION_SUFFIX}|校友|学生|教师|员工|个人|志愿者|家长|社团|协会|"
     r"分院|分校|子公司|分公司|附属医院|附属学校|下属机构|第三方)"
@@ -1513,6 +1517,23 @@ _PLAN_ARRANGEMENT = r"的安排(?:属实|确实存在)?(?=$|[，,：:、\s]|并|
 def _has_event_action(event: str) -> bool:
     return bool(_OBJECT_ACTION.match(event)) or any(
         event.startswith(verb) and len(event) > len(verb) for pair in _EVENT_ALIASES for verb in pair
+    )
+
+
+def _named_context_action(text: str) -> bool:
+    return bool(_OTHER_ACTION_WITH_OBJECT.fullmatch(text) or re.match(
+        r"(?:表示|称|回应|通报|宣布|发言|说明|透露|发文)", text
+    ))
+
+
+def _location_description(clause: str) -> bool:
+    location = _NAMED_LOCATION.match(clause)
+    if not location:
+        return False
+    remainder = clause[location.end():]
+    return not (
+        _named_context_action(remainder) or _has_event_action(remainder) or _plan_prefix(remainder)
+        or _REPORT_REFERENCE.search(remainder) or _OPERATION_PREDICATE.search(remainder)
     )
 
 
@@ -2850,12 +2871,26 @@ class VerdictEngine:
                         # clause does not change the last reported proposition.
                         for prior in range(index - 1, -1, -1):
                             mention = original[prior].strip()
-                            if report.fullmatch(mention) or _OPERATION_PREDICATE.search(mention):
+                            if _OPERATION_PREDICATE.search(mention):
+                                break
+                            reported = report.fullmatch(mention)
+                            if reported:
+                                # A separate report owns the reference even when
+                                # its object will be removed by the next pass.
+                                if not predicate.search(reported['event']):
+                                    clauses[index] = ""
                                 break
                             previous = assertion.fullmatch(mention)
                             if not previous:
                                 continue
-                            if not _has_event_action(previous['event']) and not _plan_prefix(previous['event']):
+                            content = previous['event']
+                            if not _has_event_action(content) and not _plan_prefix(content):
+                                # A place description names a location. A new
+                                # announcement or speaker starts a new context.
+                                if _location_description(mention):
+                                    continue
+                                if _NAMED_LOCATION.match(mention) or _named_context_action(content):
+                                    clauses[index] = ""
                                 break
                             match = predicate.fullmatch(previous['event'])
                             if previous['actor'] != subject or not match:
@@ -2932,8 +2967,10 @@ class VerdictEngine:
         predicate = event_pattern or re.compile(re.escape(event) + boundary)
         clauses = re.split(r"[，,]", text)
         # Ordered references need both original clauses for the later resolver.
-        if len(clauses) == 3 and _ORDERED_DENIAL.fullmatch(clauses[-1].strip()):
-            return [text]
+        if len(clauses) >= 3 and _ORDERED_DENIAL.fullmatch(clauses[-1].strip()):
+            pair = [clause for clause in clauses[:-1] if not _location_description(clause.strip())]
+            if len(pair) == 2:
+                return ["，".join([*pair, clauses[-1]])]
         first = predicate.search(clauses[0])
         if _CONDITION.search(text) or (first and _is_followup_activity_name(clauses[0][first.end():])):
             return [text]
