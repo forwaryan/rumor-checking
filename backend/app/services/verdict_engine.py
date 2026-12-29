@@ -1741,6 +1741,12 @@ class VerdictEngine:
         generic_event = None
         event = ""
         event_pattern = None
+        # Action-prefix extraction can also return the institution plus a
+        # negation (e.g. 大学并未) as a second anchor for the same predicate.
+        if len(subject_anchors) == 2 and subject_anchors[1] in (
+            subject_anchors[0] + marker for marker in CLAIM_NEGATION_MARKERS
+        ):
+            subject_anchors = subject_anchors[:1]
         if len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
             anchor = subject_anchors[0].lower()
             if normalized_claim.startswith(anchor) and ENTITY_PATTERN.fullmatch(anchor):
@@ -1792,7 +1798,15 @@ class VerdictEngine:
             route_signals = route_evidence(claim_text, item.snippet) if direct_flight else None
             if direct_flight and route_signals is None:
                 continue
-            segment_text = f"{item.title}。{item.snippet}" if item.snippet else item.title or item_text
+            title = item.title
+            if not event and item.snippet and self._contains_evidence_refutation(item.snippet):
+                # A headline naming the subject of a denial does not assert the
+                # disputed predicate. Keep the full headline for the identity gate.
+                overlap = self._overlap_terms(claim_terms, self._normalize_claim(title))
+                names = [*self._anchor_cores(subject_anchors), item.source_name]
+                if overlap and all(any(term in name for name in names) for term in overlap):
+                    title = ""
+            segment_text = f"{title}。{item.snippet}" if item.snippet else title or item_text
             if event and subject_anchors and item.source_tier in HIGH_TRUST_SOURCE_TIERS:
                 segment_text = self._split_returned_denial(segment_text, subject_anchors[0].lower(), event)
             matched_segment, segment_supports, segment_refutes = self._segment_evidence_alignment(
@@ -1843,7 +1857,8 @@ class VerdictEngine:
         # For claims asserting a *current* state ("最新/近日/已经宣布"…), recency is
         # a tiebreaker within the same source tier when choosing which evidence to
         # show. Source authority remains primary and verdict logic is unchanged.
-        if self._is_time_sensitive_claim(claim_text, normalized_claim):
+        time_sensitive = self._is_time_sensitive_claim(claim_text, normalized_claim)
+        if time_sensitive:
             def _recency_key(item: EvidenceItem) -> tuple[int, float]:
                 dt = _evidence_published_dt(item) or _DATELESS_SENTINEL
                 return (TIER_PRIORITY.get(item.source_tier, 99), -dt.timestamp())
@@ -1873,6 +1888,19 @@ class VerdictEngine:
             supporting.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
             refuting.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
 
+        # A repeated URL may have records with different tiers. Rank the
+        # surviving records independently of the order of those duplicates.
+        records = supporting + refuting
+        supporting = self._unique_evidence(supporting)
+        refuting = self._unique_evidence(refuting)
+        if not time_sensitive:
+            strongest = {item.url: TIER_PRIORITY[item.source_tier] for item in self._unique_evidence(records)}
+            mixed_tiers = any(TIER_PRIORITY[item.source_tier] != strongest[item.url] for item in records)
+            for side in (supporting, refuting):
+                # Rank before truncation so two weaker records cannot hide a
+                # stronger third citation. Preserve retrieval order for a pair.
+                if mixed_tiers or len(side) > 2:
+                    side.sort(key=lambda item: (strongest[item.url], item.url))
         # Only weigh a quantitative conflict against evidence we've already
         # deemed on-topic for this claim (subject-anchor + term overlap). Scanning
         # the raw pool let an unrelated source's number masquerade as a conflict —
@@ -1894,15 +1922,15 @@ class VerdictEngine:
             refuting_decisive = self._has_any_high_trust_hit(refuting_high_trust)
             if supporting_decisive and not refuting_decisive:
                 confidence = self._confidence_from_high_trust_hits(supporting_high_trust)
-                return "supported", confidence, "高可信来源主要支持该说法，反向线索仍停留在低可信传播节点，当前先按支持处理。", (supporting + refuting)[:2]
+                selected = self._unique_evidence(supporting + refuting)
+                return "supported", confidence, "高可信来源主要支持该说法，反向线索仍停留在低可信传播节点，当前先按支持处理。", selected[:2]
             if refuting_decisive and not supporting_decisive:
                 confidence = self._confidence_from_high_trust_hits(refuting_high_trust)
-                return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", (refuting + supporting)[:2]
+                selected = self._unique_evidence(refuting + supporting)
+                return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", selected[:2]
             confidence = "medium" if (supporting_high_trust or refuting_high_trust) else "low"
-            if bare_layoff or event:
-                # One source can contain both assertions. Cite that item once.
-                supporting = [item for item in supporting if item not in refuting]
-            return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", (refuting + supporting)[:2]
+            selected = self._conflict_citations(refuting, supporting, prefer_recency=time_sensitive)
+            return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", selected
         if refuting:
             high_trust_hits = [item for item in refuting if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
             if self._has_any_high_trust_hit(high_trust_hits):
@@ -2191,6 +2219,8 @@ class VerdictEngine:
         # is explicitly shared. Never infer a new actor from an adverb.
         if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
             return ""
+        if VerdictEngine._different_institution_role(subject, between):
+            return ""
         if _EVENT_UNCERTAIN.search(between):
             return ""
         # A preceding status clause is not a modifier of the next predicate.
@@ -2348,7 +2378,8 @@ class VerdictEngine:
             )
             if len(event) > 2 and event[2:] in followup:
                 other_denial = False
-            other_event = other_action or event[:2] in followup or other_denial
+            other_event = (other_action or event[:2] in followup or other_denial
+                           or re.search(r"(?:其他|另[一有])(?:消息|公告|通知|报道)", followup))
             if ENTITY_PATTERN.search(followup) or (event not in followup and other_event):
                 segment = before + direct
         if re.search(r"(?:并未|没有|未曾)[^，,]+[，,]\s*$", between):
@@ -2358,6 +2389,118 @@ class VerdictEngine:
         if subject in prefix and event not in tail and not prefix.rstrip("，, ").endswith(("否认", "辟谣")):
             return subject + segment.rpartition(subject)[2]
         return segment
+
+    @staticmethod
+    def _different_institution_role(subject: str, text: str) -> bool:
+        return (subject.endswith(("大学", "学校")) and any(role in text for role in ("院方", "该院", "该医院"))
+                or subject.endswith("医院") and any(role in text for role in ("校方", "该校", "该学校")))
+
+    @staticmethod
+    def _event_assertions(
+        text: str, subject: str, event: str, event_pattern: re.Pattern[str] | None,
+    ) -> list[str]:
+        # A repeated explicit predicate can carry its own polarity. Keep
+        # report references, conditions and bare denials with their antecedent.
+        predicate = event_pattern or re.compile(re.escape(event))
+        clauses = re.split(r"[，,]", text)
+        first = predicate.search(clauses[0])
+        if _CONDITION.search(text) or (first and _is_followup_activity_name(clauses[0][first.end():])):
+            return [text]
+
+        def foreign_institution(name: str) -> bool:
+            remainder = name.removeprefix(subject)
+            return bool(
+                remainder.startswith(("他校", "外校", "其他学校", "其他医院"))
+                or ENTITY_PATTERN.search(remainder)
+                or VerdictEngine._different_institution_role(subject, remainder)
+            )
+
+        def reply_parts(prefix: str) -> tuple[str, str]:
+            # In 校方否认某校停课, the school after 否认 is the object.
+            actor, *objects = re.split(r"(?:否认|辟谣)了?", prefix, maxsplit=1)
+            return actor, objects[0] if objects else ""
+
+        parts = []
+        start = 0
+        for index in range(1, len(clauses)):
+            clause = clauses[index].strip()
+            match = predicate.search(clause)
+            if not match:
+                continue
+            previous = "，".join(clauses[start:index])
+            if not predicate.search(previous) or _REPORT_REFERENCE.search(previous):
+                continue
+            prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
+            actor, target = reply_parts(prefix)
+            # A longer institution name may start with the original subject.
+            foreign_actor = foreign_institution(actor)
+            foreign_target = foreign_institution(target)
+            report = _REPORT_REFERENCE.search(clause)
+            if foreign_target or (foreign_actor and (report or actor.startswith(subject))) or (
+                VerdictEngine._different_institution_role(subject, actor)
+            ):
+                # Resolve ownership on the original clauses before filtering.
+                # A new school announcement binds its own subsequent 校方 reply.
+                end = index + 1
+                other_publisher = False
+                # An explicit message object takes precedence over the speaker.
+                # Only an omitted object inherits the speaker's institution.
+                foreign_report = bool(report and target != subject)
+                while end < len(clauses):
+                    following = re.sub(r"^(?:随后|此后|之后|接着)", "", clauses[end].strip())
+                    repeated = predicate.search(following)
+                    prefix = following[:repeated.start()] if repeated else following
+                    actor, target = reply_parts(prefix)
+                    named = actor.startswith(subject)
+                    role = actor.startswith(("校方", "院方"))
+                    foreign_actor = foreign_institution(actor)
+                    foreign_target = foreign_institution(target)
+                    # Resolve a bare report reference before a named speaker
+                    # can resume the original assertion. An explicit object wins.
+                    reference = _REPORT_REFERENCE.search(following)
+                    if reference and repeated:
+                        foreign_report = target != subject and (
+                            foreign_target or foreign_actor or (role and other_publisher)
+                        )
+                    if not (foreign_actor or foreign_target or (reference and foreign_report)):
+                        if named or (role and not other_publisher):
+                            clauses[end] = following
+                            break
+                    if not named and not role and ENTITY_PATTERN.search(actor):
+                        other_publisher = True
+                    end += 1
+                # Keep the original assertion separate from the foreign replies.
+                if end == len(clauses):
+                    return parts + [previous]
+                clauses[index:end] = [""] * (end - index)
+                continue
+            if target == subject and not foreign_actor:
+                # The object has been bound. Keep the speaker and predicate
+                # together for the subsequent polarity check.
+                clause = prefix.removesuffix(target) + clause[match.start():]
+                clauses[index] = clause
+                match = predicate.search(clause)
+            if not clause.startswith(subject):
+                # An omitted actor inherits only the most recent institution.
+                # A new publisher or a different action ends that scope.
+                actors = list(ENTITY_PATTERN.finditer(previous))
+                if not actors or not actors[-1].group().endswith(subject):
+                    continue
+                if not re.fullmatch(
+                    r"(?:校方|院方)?(?:随后|明确|表示|称|已|并未|没有|否认)+", clause[:match.start()]
+                ):
+                    continue
+                clauses[index] = subject + clause
+            # A direct denial by the same speaker retracts its adjacent
+            # assertion. A separate status or an explicit return after an
+            # intervening institution is handled by the scoped rules above.
+            if clauses[index - 1] and not report and re.fullmatch(rf"(?:{re.escape(subject)}|校方|院方)否认", prefix):
+                continue
+            # An explicit denial of the report qualifies its original mention.
+            if not re.search(rf"(?:否认|辟谣).*{_REPORT_HEAD}", clause):
+                parts.append(previous)
+            start = index
+        return parts + ["，".join(clauses[start:])]
 
     @staticmethod
     def _bind_operation_replies(text: str) -> str:
@@ -2507,6 +2650,10 @@ class VerdictEngine:
             segments = _school_closure_clauses(segment_text, anchor_context_norm, school_closure)
         else:
             segments = [(text, anchor_context_norm) for text in re.split(r"[。！？!?；;\n]", segment_text)]
+        if event and subject_anchors:
+            subject = subject_anchors[0].lower()
+            segments = [(part, context) for text, context in segments
+                        for part in self._event_assertions(text, subject, event, event_pattern)]
         previous_unconfirmed = False
         for segment, anchor_context_norm in segments:
             follows_unconfirmed = previous_unconfirmed
@@ -2527,7 +2674,7 @@ class VerdictEngine:
                     continue
             if event and subject_anchors:
                 subject = subject_anchors[0].lower()
-                if subject not in segment and subject not in anchor_context_norm and ENTITY_PATTERN.search(segment):
+                if subject not in segment and ENTITY_PATTERN.search(segment):
                     continue
                 if event_pattern:
                     # A later explicit confirmation can resolve an adjacent
@@ -2626,6 +2773,10 @@ class VerdictEngine:
                 evidence_is_negative = bool(_PAID_ADMISSION_EVIDENCE.search(haystack))
             if not evidence_is_negative and self._is_context_only_segment(haystack):
                 continue
+            if event and not evidence_is_negative and re.search(r"网传|据传|传言|传闻", haystack):
+                # A verb such as 恢复 inside a rumor is not its confirmation.
+                if not re.search(r"确认|证实", haystack):
+                    continue
             if claim_is_negative and not evidence_is_negative:
                 exact_event = event and (overlap == claim_terms or event in haystack.replace("了", ""))
                 if not exact_event and not self._has_negative_claim_refutation_overlap(overlap):
@@ -2671,6 +2822,42 @@ class VerdictEngine:
 
     def _has_negative_claim_refutation_overlap(self, overlap: list[str]) -> bool:
         return any(len(term) >= 3 or self._is_strong_numeric_term(term) for term in overlap)
+
+    @staticmethod
+    def _unique_evidence(items: list[EvidenceItem]) -> list[EvidenceItem]:
+        # Keep the first URL's position, but never let a weaker duplicate
+        # mask a stronger record for the same stance.
+        selected: dict[str | int, EvidenceItem] = {}
+        for item in items:
+            key = item.url or id(item)
+            current = selected.get(key)
+            if current is None or TIER_PRIORITY[item.source_tier] < TIER_PRIORITY[current.source_tier]:
+                selected[key] = item
+        return list(selected.values())
+
+    @staticmethod
+    def _conflict_citations(
+        opposing: list[EvidenceItem], supporting: list[EvidenceItem], *, prefer_recency: bool = False,
+    ) -> list[EvidenceItem]:
+        # Choose the two stances together. Replacing either record by the
+        # strongest record at its URL afterwards can erase the other stance.
+        def rank(item: EvidenceItem) -> tuple[int, str]:
+            return TIER_PRIORITY[item.source_tier], item.url
+
+        if not prefer_recency:
+            opposing = sorted(opposing, key=rank)
+            supporting = sorted(supporting, key=rank)
+        pairs = ((left, right) for left in opposing for right in supporting if left.url != right.url)
+        pair = next(pairs, None) if prefer_recency else min(
+            pairs, key=lambda pair: sorted(TIER_PRIORITY[item.source_tier] for item in pair), default=None,
+        )
+        if pair is None:
+            return [min(opposing + supporting, key=rank)]
+        left, right = pair
+        # Preserve the lead URL when both sides initially point to it.
+        if opposing[0].url == supporting[0].url == right.url:
+            return [right, left]
+        return [left, right]
 
     def _confidence_from_high_trust_hits(self, items: list[EvidenceItem]) -> str:
         if len(items) >= 2 or any(item.source_tier == DECISIVE_HIGH_CONFIDENCE_TIER for item in items):
@@ -2819,6 +3006,53 @@ class VerdictEngine:
             return confirmed, self._confidence_from_high_trust_hits(high_support), "高可信来源确认该时点的受伤总人数。", high_support[:2]
         return "insufficient", "low", "缺少足以确认该时点和统计范围内受伤总人数的材料。", (supporting + denials + differing)[:2]
 
+    @staticmethod
+    def _direct_quantity_contradiction(
+        expected: _Measurement, item: EvidenceItem, same: list[_Measurement], different: list[_Measurement],
+    ) -> bool:
+        if expected.denied or not different:
+            return False
+        if any(m.denied for m in same):
+            return True
+        if expected.attribute == "recruitment":
+            # A count can be a component of a total, even if the additional
+            # hires or the total lack an explicit company name.
+            counts = [m for m in _measurements(item.snippet) if m.unit == expected.unit]
+            if len(counts) != 1 or counts[0] != different[0]:
+                return False
+            return any(_measurements(clause) == counts for clause in re.split(r"[，,。；;]", item.snippet))
+        if expected.attribute == "price" and re.search(
+            rf"{re.escape(expected.context)}票价(?:仍|继续)?(?:维持|保持)", item.title,
+        ):
+            # A bare ceiling inherits the immediately preceding service only.
+            # Another fare between the two clauses ends that attribution.
+            sentences = re.split(r"[。！？!?；;]", item.snippet)
+            for sentence_index, sentence in enumerate(sentences):
+                clauses = re.split(r"[，,]", sentence)
+                for index, clause in enumerate(clauses):
+                    ceiling = clause.removeprefix(expected.context)
+                    if not re.fullmatch(rf"全程(?:最高|最多|不超过){_MEASUREMENT.pattern}", ceiling):
+                        continue
+                    if clause == ceiling:
+                        previous = clauses[index - 1] if index else ""
+                        if not re.fullmatch(
+                            rf"{re.escape(expected.context)}(?:执行|票价(?:维持|保持|为)?){_MEASUREMENT.pattern}(?:起步价?)?",
+                            previous,
+                        ):
+                            continue
+                    following = clauses[index + 1] if index + 1 < len(clauses) else ""
+                    if not following and sentence_index + 1 < len(sentences):
+                        following = re.split(r"[，,]", sentences[sentence_index + 1], maxsplit=1)[0]
+                    # Only an adjacent reference to this ceiling can qualify it.
+                    reference = re.sub(r"^(?:但是?|不过|然而)", "", following)
+                    reference = re.sub(rf"^(?:{_REPORT_REFERENCE.pattern}|(?:该|上述|此)(?:上限|价格|票价))", "", reference)
+                    reference = reference.removeprefix("仍")
+                    if _REPORT_QUALIFIER.match(reference) or re.match(r"(?:不实|不属实|有误|待定)", reference):
+                        continue
+                    if any(m.unit == expected.unit and m.value < expected.value for m in _measurements(ceiling)):
+                        return True
+        return False
+
     def _detect_quantitative_conflict(
         self,
         *,
@@ -2846,6 +3080,7 @@ class VerdictEngine:
         matching: list[EvidenceItem] = []
         differing: list[EvidenceItem] = []
         corrections: list[EvidenceItem] = []
+        contradictions: list[EvidenceItem] = []
         corrected_matches: list[EvidenceItem] = []
         aligned: set[int] = set()
         uncertain = False
@@ -2868,12 +3103,17 @@ class VerdictEngine:
                     if expected.denied:
                         continue
                     corrections.append(item)
+                    contradictions.append(item)
                     differing.append(item)
                     continue
-                if same and item not in matching:
+                if any(not measurement.denied for measurement in same) and item not in matching:
                     matching.append(item)
                 if different and item not in differing:
                     differing.append(item)
+                if len(claim_measurements) == 1 and self._direct_quantity_contradiction(
+                    expected, item, same, different,
+                ):
+                    contradictions.append(item)
                 if any(measurement.corrected for measurement in different) and item not in corrections:
                     corrections.append(item)
                 if any(measurement.corrected and not measurement.denied for measurement in same) and item not in corrected_matches:
@@ -2886,12 +3126,16 @@ class VerdictEngine:
                 evidence_pool[:2],
             )
         if not differing:
-            high_trust_matches = [item for item in corrected_matches if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+            high_trust_matches = self._unique_evidence(
+                [item for item in corrected_matches if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+            )
             if high_trust_matches and not self._contains_claim_negation(claim_text):
                 return ("supported", self._confidence_from_high_trust_hits(high_trust_matches),
                         "高可信来源明确更正为与该说法一致的数量，旧值不作为反向证据。", high_trust_matches[:2])
             return None
-        high_trust_corrections = [item for item in corrections if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+        high_trust_corrections = self._unique_evidence(
+            [item for item in corrections if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+        )
         # A directly scoped correction may quote the original number as well.
         # Preserve that useful case instead of suppressing all multi-number text.
         if high_trust_corrections:
@@ -2902,17 +3146,24 @@ class VerdictEngine:
                 "高可信来源针对同一事项明确给出了不同数量并纠正原说法，当前按不成立处理。",
                 selected,
             )
+        if not matching and contradictions and not self._contains_claim_negation(claim_text):
+            sources = self._unique_evidence(contradictions)
+            trusted = [item for item in sources if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+            if trusted:
+                return ("refuted", self._confidence_from_high_trust_hits(trusted),
+                        "高可信来源给出的同一事项数量与该说法不符。", trusted[:2])
+            return "insufficient", "low", "数量存在差异，但来源可信度不足以判定。", sources[:2]
         # For unresolved disagreement show both values when both are available;
         # sorting all hits by tier first can hide one side behind duplicate hits.
-        selected = sorted(differing, key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))[:1]
-        opposite = next((item for item in matching if item not in selected), None)
-        if opposite is not None:
-            selected.append(opposite)
+        if matching:
+            selected = self._conflict_citations(differing, matching)
         else:
-            selected.extend(item for item in differing if item not in selected and len(selected) < 2)
+            differing.sort(key=lambda item: TIER_PRIORITY[item.source_tier])
+            selected = self._unique_evidence(differing)[:2]
+        confidence = "medium" if any(item.source_tier in HIGH_TRUST_SOURCE_TIERS for item in selected) else "low"
         return (
             "conflicting",
-            "medium",
+            confidence,
             "关联来源对同一事项、可比较单位的具体数量存在差异，当前应保持冲突态。",
             selected,
         )

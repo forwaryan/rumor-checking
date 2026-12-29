@@ -13,7 +13,9 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime
+from itertools import permutations
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -68,6 +70,187 @@ def _replay_one(snapshot) -> list[dict]:
         }
         for cr in claim_results
     ]
+
+
+@pytest.mark.parametrize(('sources', 'verdict', 'confidence', 'cited'), [
+    ([(1, 'B', True), (1, 'A', True)], 'supported', 'medium', [(1, 'A')]),
+    ([(1, 'B', False), (1, 'A', False)], 'refuted', 'medium', [(1, 'A')]),
+    ([(1, 'A', True), (1, 'S', True)], 'supported', 'high', [(1, 'S')]),
+    ([(1, 'A', False), (1, 'S', False)], 'refuted', 'high', [(1, 'S')]),
+    ([(1, 'B', True), (1, 'A', True), (1, 'S', True)], 'supported', 'high', [(1, 'S')]),
+    ([(1, 'B', False), (1, 'A', False), (2, 'A', False)], 'refuted', 'high', [(1, 'A'), (2, 'A')]),
+    ([(1, 'B', False), (1, 'A', False), (1, 'S', False)], 'refuted', 'high', [(1, 'S')]),
+    ([(1, 'B', True), (1, 'C', True)], 'insufficient', 'low', [(1, 'B')]),
+    ([(1, 'A', True), (1, 'B', False)], 'supported', 'medium', [(1, 'A')]),
+    ([(1, 'B', True), (1, 'A', False)], 'refuted', 'medium', [(1, 'A')]),
+    ([(1, 'A', True), (1, 'S', False)], 'conflicting', 'medium', [(1, 'S')]),
+    ([(1, 'S', True), (1, 'A', False)], 'conflicting', 'medium', [(1, 'S')]),
+    ([(1, 'B', True), (1, 'B', False)], 'conflicting', 'low', [(1, 'B')]),
+    ([(1, 'B', True), (1, 'A', True), (2, 'A', True)], 'supported', 'high', [(1, 'A'), (2, 'A')]),
+    ([(1, 'S', True), (1, 'A', False), (2, 'A', False)], 'conflicting', 'medium', [(1, 'S'), (2, 'A')]),
+    ([(1, 'B', True), (2, 'A', False)], 'refuted', 'medium', [(2, 'A'), (1, 'B')]),
+    ([(1, 'S', True), (1, 'A', False), (2, 'A', True)], 'conflicting', 'medium', [(1, 'A'), (2, 'A')]),
+    ([(1, 'S', False), (1, 'A', True), (2, 'A', False)], 'conflicting', 'medium', [(1, 'A'), (2, 'A')]),
+    ([(1, 'B', True), (1, 'B', False), (2, 'C', True)], 'conflicting', 'low', [(1, 'B'), (2, 'C')]),
+])
+def test_url_tier_selection_matches_replay(sources, verdict, confidence, cited):
+    _check_citations(sources, verdict, confidence, cited, '青松大学停课', '青松大学并未停课')
+
+
+@pytest.mark.parametrize(('sources', 'confidence', 'cited'), [
+    ([(1, 'B', True), (2, 'B', False), (3, 'A', True)], 'medium', [(2, 'B'), (3, 'A')]),
+    ([(1, 'B', True), (2, 'B', False), (3, 'A', False)], 'medium', [(3, 'A'), (1, 'B')]),
+    ([(1, 'B', True), (2, 'B', False), (3, 'C', True)], 'low', [(2, 'B'), (1, 'B')]),
+    ([(1, 'S', True), (1, 'A', False), (2, 'A', True)], 'medium', [(1, 'A'), (2, 'A')]),
+    ([(1, 'S', False), (1, 'A', True), (2, 'A', False)], 'medium', [(1, 'A'), (2, 'A')]),
+])
+def test_quantity_selection_matches_replay(sources, confidence, cited):
+    _check_citations(sources, 'conflicting', confidence, cited, '青松公司招聘400人', '青松公司招聘100人')
+
+
+@pytest.mark.parametrize(('tiers', 'cited'), [
+    ('ABA', [(1, 'A'), (3, 'A')]),
+    ('BAA', [(2, 'A'), (3, 'A')]),
+    ('BAS', [(3, 'S'), (2, 'A')]),
+    ('BBA', [(3, 'A'), (1, 'B')]),
+    ('BCA', [(3, 'A'), (1, 'B')]),
+])
+@pytest.mark.parametrize('positive', [True, False])
+def test_same_stance_selection_matches_replay(tiers, cited, positive):
+    sources = [(number, tier, positive) for number, tier in enumerate(tiers, 1)]
+    confidence = 'high' if tiers.count('A') >= 2 or 'S' in tiers else 'medium'
+    _check_citations(sources, 'supported' if positive else 'refuted', confidence, cited,
+                     '青松大学停课', '青松大学并未停课')
+    if positive:
+        _check_citations(sources, 'supported', confidence, cited, '青松公司招聘400人', '青松公司招聘100人')
+
+
+@pytest.mark.parametrize(('target', 'expected'), [
+    ('白石大学', 'supported'),
+    ('他校', 'supported'),
+    ('外校', 'supported'),
+    ('青松大学附属医院', 'supported'),
+    ('该院', 'supported'),
+    ('青松大学', 'refuted'),
+    ('该校', 'refuted'),
+    ('本校', 'refuted'),
+])
+@pytest.mark.parametrize('speaker', ['校方', '青松大学'])
+def test_report_object_survives_speaker_change(target, expected, speaker):
+    prefix = f'青松大学停课，青松大学附属医院否认停课，{speaker}否认{target}停课的消息'
+    for suffix in ('', '，随后青松大学也否认该消息', f'，随后青松大学也否认{target}停课的消息'):
+        _check_institution_reply(prefix + suffix + '。', expected)
+
+
+@pytest.mark.parametrize('speaker', ['青松大学', '白石大学', '青松大学附属医院', '院方'])
+@pytest.mark.parametrize('target', ['青松大学', '白石大学', '青松大学附属医院'])
+@pytest.mark.parametrize('intervening', ['', '青松大学附属医院否认停课，'])
+def test_named_reply_preserves_report_target(speaker, target, intervening):
+    prefix = f'青松大学停课，{intervening}{speaker}否认{target}停课的消息，随后青松大学也否认'
+    expected = 'refuted' if target == '青松大学' else 'supported'
+    for reference in ('该消息', f'{target}停课的消息'):
+        _check_institution_reply(prefix + reference + '。', expected)
+    if target == '青松大学':
+        _check_institution_reply(prefix + '该校停课的消息。', expected)
+
+
+@pytest.mark.parametrize(('snippet', 'expected'), [
+    ('青松大学停课，校方否认青松大学停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学否认青松大学停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认青松大学停课的消息。', 'supported'),
+    ('青松大学停课，院方否认停课，随后青松大学也否认该消息。', 'refuted'),
+    ('青松大学停课，院方否认停课的消息，随后青松大学也否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学否认停课的消息，随后青松大学也否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学否认本校停课的消息，随后青松大学也否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，院方否认青松大学停课的消息，随后青松大学否认白石大学停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学否认白石大学停课的消息，随后青松大学否认青松大学停课的消息。', 'refuted'),
+    ('青松大学停课，白石大学否认青松大学停课的消息。', 'supported'),
+    ('青松大学停课，校方否认白石大学停课的消息，随后青松大学也否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课的消息，随后青松大学也否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认白石大学停课的消息，随后青松大学并未停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认白石大学停课的消息，随后青松大学否认青松大学停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，校方否认停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，随后青松大学并未停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认该院停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认该校停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认该医院停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认白石大学停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认青松大学附属医院停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，校方否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，青松大学否认该消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，随后青松大学明确否认停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，随后青松大学明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，随后校方明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，随后青松大学附属医院否认停课，校方否认该消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认该院停课的消息，校方否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，校方否认该校停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，校方否认停课，随后青松大学并未停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，随后青松大学否认该院停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，青松大学发布公告，校方否认停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，青松大学附属医院发布公告，院方否认该消息。', 'supported'),
+    ('青松医院开设夜诊，校方否认开设夜诊，院方否认该校开设夜诊的消息。', 'supported'),
+    ('青松医院开设夜诊，校方否认开设夜诊，校方否认该消息。', 'supported'),
+    ('青松医院开设夜诊，校方否认开设夜诊，院方否认该消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，院方否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，院方明确否认停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认该消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，校方明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，青松大学否认该消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，青松大学附属医院否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认收费。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课。院方否认该消息。', 'supported'),
+    ('青松大学停课。青松大学附属医院否认停课，院方否认该消息。', 'supported'),
+    ('青松大学停课。青松大学附属医院否认停课。青松大学明确否认停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，院方否认该消息，校方否认停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，院方否认该消息，校方否认停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，院方否认该消息。', 'supported'),
+    ('青松大学停课，院方否认停课，校方否认该消息。', 'refuted'),
+    ('青松大学停课，白石医院否认停课，院方否认该消息。', 'supported'),
+])
+def test_institution_reply_matches_replay(snippet, expected):
+    _check_institution_reply(snippet, expected)
+
+
+def _check_institution_reply(snippet, expected):
+    claim = snippet.split('，', 1)[0].split('。', 1)[0]
+    row = dict(url='https://example.org/1', source_tier='A', title='公告', source_name='公开报道',
+               published_at='2026-01-02', result_id='r1', snippet=snippet)
+    snapshot = SimpleNamespace(raw_input=claim, expected_claims=[dict(claim=claim)], retrieval_results=[row])
+    for actual in _direct_and_replay(snapshot):
+        assert (actual['verdict'], actual['confidence']) == (expected, 'medium')
+        assert [item['snippet'] for item in actual['evidence']] == [snippet]
+
+
+def _direct_and_replay(snapshot):
+    claim = snapshot.raw_input
+    bundle = bundle_from_snapshot(snapshot)
+    items = [item.to_evidence(relevance_reason='原文') for item in bundle.canonical_results]
+    result = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=items),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )[0][0]
+    return result.model_dump(), _replay_one(snapshot)[0]
+
+
+def _check_citations(sources, verdict, confidence, cited, claim, denial):
+    rows = [dict(url=f'https://example.org/{number}', source_tier=tier, title='公告',
+                 source_name='公开报道', published_at='2026-01-02', result_id=f'r{index}',
+                 snippet=claim if positive else denial)
+            for index, (number, tier, positive) in enumerate(sources)]
+    for order in permutations(rows):
+        snapshot = SimpleNamespace(raw_input=claim, expected_claims=[dict(claim=claim)], retrieval_results=order)
+        for actual in _direct_and_replay(snapshot):
+            assert (actual['verdict'], actual['confidence']) == (verdict, confidence)
+            assert [(e['url'], e['source_tier']) for e in actual['evidence']] == [
+                (f'https://example.org/{number}', tier) for number, tier in cited
+            ]
+            for entry in actual['evidence']:
+                assert any(all(entry[key] == row[key] for key in ('url', 'source_tier', 'snippet')) for row in rows)
+            if verdict == 'conflicting' and len(cited) == 2:
+                assert {e['snippet'] for e in actual['evidence']} == {denial, claim}
 
 
 @pytest.fixture(scope="module")
@@ -226,10 +409,10 @@ def test_source_tier_diagnostics_match_curated_claims_and_exclude_other_failures
         if case["case_id"] in marked:
             assert "wrong_label" in case["scoring_failure_reasons"]
     assert report.total_claims == 56
-    assert report.label_accuracy == report.fever_score == 29 / 56
+    assert report.label_accuracy == report.fever_score == 32 / 56
     assert report.evidence_accuracy == 1.0
     assert report.confidence_scored_claims == 24
-    assert report.confidence_accuracy == 22 / 24
+    assert report.confidence_accuracy == 24 / 24
 
 
 def test_behavior_fixtures_are_explicitly_marked_synthetic(snapshots):
