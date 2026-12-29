@@ -539,6 +539,38 @@ def test_denied_report_distinguishes_completed_events_from_plans(tier, subject, 
             _check_institution_claim(claim, confirmed + snippet, tier, 'refuted' if negative else 'supported')
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, event, role', [
+    ('清河医院', '开通夜诊', '院方'),
+    ('清河大学', '开放琴房', '校方'),
+    ('清河诊所', '开通夜诊', '诊所方'),
+])
+def test_claim_and_denied_report_share_event_modifiers(tier, subject, event, role):
+    confirmed = f'{subject}{event}，随后{subject}确认{event}的事实，'
+    for prefix in ('已', '已经', '现已', '确已', '业已', '正式', '已正式', '目前已', '目前尚未'):
+        claim = subject + prefix + event
+        negative = prefix == '目前尚未'
+        for ending in ('不实', f'，随后{role}否认该消息'):
+            for marker in ('并未', '已经'):
+                snippet = f'{subject}{marker}{event}的消息{ending}'
+                expected = 'supported' if negative != (marker == '并未') else 'refuted'
+                _check_institution_claim(claim, snippet, tier, expected)
+                _check_institution_claim(claim, confirmed + snippet, tier, expected if marker == '并未' else 'conflicting')
+            for marker in ('计划', '正在筹备', '已计划'):
+                snippet = f'{subject}{marker}{event}的消息{ending}'
+                _check_institution_claim(claim, snippet, tier, 'insufficient', cited=False)
+                _check_institution_claim(claim, confirmed + snippet, tier, 'refuted' if negative else 'supported')
+
+
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+def test_denied_completed_event_does_not_refute_a_plan(tier):
+    for marker in ('计划', '正在筹备', '已计划'):
+        claim = f'清河医院{marker}开通夜诊'
+        for reported in ('已开通夜诊', '并未开通夜诊'):
+            _check_institution_claim(claim, f'清河医院{reported}的消息不实', tier, 'insufficient', cited=False)
+        _check_institution_claim(claim, f'{claim}的消息不实', tier, 'refuted')
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)

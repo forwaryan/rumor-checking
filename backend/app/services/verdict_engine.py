@@ -896,6 +896,9 @@ _COMPOUND_CLAIM = re.compile(r"[，,；;、]|和|与|及|" + CONNECTOR_SPLIT_PAT
 _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
 # Only recognize 未 directly before the matched predicate, never inside a noun.
 _EVENT_NEGATION = r"(?:(?:并|尚|仍|暂)?未(?!来|成年)(?:曾)?|没有)"
+_EVENT_MODIFIERS = (
+    rf"(?:目前|现在|当前|现)?(?:已经|已|确已|业已)?(?P<negative>{_EVENT_NEGATION})?(?:正式)?"
+)
 _EVENT_DENIAL = re.compile(rf"{_EVENT_NEGATION}$")
 _EVENT_UNCERTAIN = re.compile(r"(?:未来|未(?:获|得到)?(?:证实|核实|确认)|未经证实)$")
 _ORDERED_DENIAL = re.compile(rf"(前者|后者)的?{_REPORT_HEAD}?{_DENIAL_SUFFIX}")
@@ -1793,7 +1796,13 @@ class VerdictEngine:
                 ENTITY_PATTERN.fullmatch(anchor) or _LOCAL_INSTITUTION.fullmatch(anchor)
             ):
                 rest = normalized_claim[len(anchor):].strip()
-                rest = re.sub(rf"^(?:{_EVENT_NEGATION}|否认|辟谣)", "", rest)
+                # Only strip modifiers immediately before a complete action.
+                # A plan or a preparation remains part of the claimed event.
+                predicate = re.match(rf"{_EVENT_MODIFIERS}(?P<event>.+)$", rest)
+                if predicate and _OBJECT_ACTION.match(predicate['event']):
+                    rest = predicate['event']
+                else:
+                    rest = re.sub(rf"^(?:{_EVENT_NEGATION}|否认|辟谣)", "", rest)
                 event_terms = self._extract_terms(rest)
                 if event_terms and not _COMPOUND_CLAIM.search(rest) and not _CONDITION.search(rest):
                     event = rest
@@ -2686,8 +2695,7 @@ class VerdictEngine:
             speaker = rf"(?:{speaker}|{role}|{actor})"
         reply = rf"{when}(?P<speaker>{speaker})?(?:明确|正式)?(?:否认|辟谣)了?{reference}"
         report = re.compile(
-            rf"{when}(?P<actor>{actor})(?:目前|现在|当前|现)?(?:已经|已|确已|业已)?"
-            rf"(?P<negative>{_EVENT_NEGATION})?(?:正式)?(?P<event>.+?)的?{_REPORT_HEAD}"
+            rf"{when}(?P<actor>{actor}){_EVENT_MODIFIERS}(?P<event>.+?)的?{_REPORT_HEAD}"
             rf"(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
         )
         followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
@@ -3177,7 +3185,10 @@ class VerdictEngine:
                             else:
                                 selected += "，消息不实"
                         segment = selected if subject in selected else subject + selected
-                strict_object = _OBJECT_ACTION.match(event) and not generic_event
+                # A denial of the completed action cannot refute a claim
+                # about a plan for that action through shared terms alone.
+                planned_report = _PLANNED.search(event) and _REPORT_REFERENCE.search(segment)
+                strict_object = (_OBJECT_ACTION.match(event) or planned_report) and not generic_event
                 if strict_object:
                     segment = segment.replace("了", "")
                 assertion = self._direct_event_segment(segment, subject, event, event_pattern)
