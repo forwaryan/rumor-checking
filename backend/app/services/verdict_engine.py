@@ -1698,6 +1698,12 @@ class VerdictEngine:
         generic_event = None
         event = ""
         event_pattern = None
+        # Action-prefix extraction can also return the institution plus a
+        # negation (e.g. 大学并未) as a second anchor for the same predicate.
+        if len(subject_anchors) == 2 and subject_anchors[1] in (
+            subject_anchors[0] + marker for marker in CLAIM_NEGATION_MARKERS
+        ):
+            subject_anchors = subject_anchors[:1]
         if len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
             anchor = subject_anchors[0].lower()
             if normalized_claim.startswith(anchor) and ENTITY_PATTERN.fullmatch(anchor):
@@ -1741,8 +1747,16 @@ class VerdictEngine:
             ):
                 if not (item.source_tier in HIGH_TRUST_SOURCE_TIERS and self._contains_evidence_refutation(haystack)):
                     continue
+            title = item.title
+            if not event and item.snippet and self._contains_evidence_refutation(item.snippet):
+                # A headline naming the subject of a denial does not assert the
+                # disputed predicate. Keep the full headline for the identity gate.
+                overlap = self._overlap_terms(claim_terms, self._normalize_claim(title))
+                names = [*self._anchor_cores(subject_anchors), item.source_name]
+                if overlap and all(any(term in name for name in names) for term in overlap):
+                    title = ""
             matched_segment, segment_supports, segment_refutes = self._segment_evidence_alignment(
-                segment_text=f"{item.title}。{item.snippet}" if item.snippet else item.title or item_text,
+                segment_text=f"{title}。{item.snippet}" if item.snippet else title or item_text,
                 claim_terms=claim_terms,
                 claim_is_negative=claim_is_negative,
                 full_scope_claim=full_scope_claim,
@@ -1830,10 +1844,10 @@ class VerdictEngine:
                 confidence = self._confidence_from_high_trust_hits(refuting_high_trust)
                 return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", (refuting + supporting)[:2]
             confidence = "medium" if (supporting_high_trust or refuting_high_trust) else "low"
-            if bare_layoff:
-                # A single item may describe both an announcement and a denial of execution.
-                supporting = [item for item in supporting if item not in refuting]
-            return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", (refuting + supporting)[:2]
+            # Show one source from each side. A mixed source can represent
+            # both sides, but must not consume both citation slots.
+            selected = self._unique_evidence([refuting[0], supporting[0], *refuting, *supporting])
+            return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", selected[:2]
         if refuting:
             high_trust_hits = [item for item in refuting if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
             if self._has_any_high_trust_hit(high_trust_hits):
@@ -2107,6 +2121,9 @@ class VerdictEngine:
         # is explicitly shared. Never infer a new actor from an adverb.
         if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
             return ""
+        if (subject.endswith(("大学", "学校")) and "院方" in between
+                or subject.endswith("医院") and "校方" in between):
+            return ""
         # Resolve the scope of the assertion before discarding another action.
         action, _, rest = tail.replace(",", "，").partition("，")
         if _REPORT_QUALIFIER.search(action) or _REPORT_CHECK.search(action):
@@ -2235,7 +2252,8 @@ class VerdictEngine:
             )
             if len(event) > 2 and event[2:] in followup:
                 other_denial = False
-            other_event = other_action or event[:2] in followup or other_denial
+            other_event = (other_action or event[:2] in followup or other_denial
+                           or re.search(r"(?:其他|另[一有])(?:消息|公告|通知|报道)", followup))
             if ENTITY_PATTERN.search(followup) or (event not in followup and other_event):
                 segment = before + direct
         if re.search(r"(?:并未|没有|未曾)[^，,]+[，,]\s*$", between):
@@ -2245,6 +2263,44 @@ class VerdictEngine:
         if subject in prefix and event not in tail and not prefix.rstrip("，, ").endswith(("否认", "辟谣")):
             return subject + segment.rpartition(subject)[2]
         return segment
+
+    @staticmethod
+    def _event_assertions(
+        text: str, subject: str, event: str, event_pattern: re.Pattern[str] | None,
+    ) -> list[str]:
+        # A repeated explicit predicate can carry its own polarity. Keep
+        # report references, conditions and bare denials with their antecedent.
+        predicate = event_pattern or re.compile(re.escape(event))
+        clauses = re.split(r"[，,]", text)
+        first = predicate.search(clauses[0])
+        if _CONDITION.search(text) or (first and _is_followup_activity_name(clauses[0][first.end():])):
+            return [text]
+        parts = []
+        start = 0
+        for index, clause in enumerate(clauses[1:], 1):
+            clause = clause.strip()
+            match = predicate.search(clause)
+            if not match:
+                continue
+            previous = "，".join(clauses[start:index])
+            if not predicate.search(previous) or _REPORT_REFERENCE.search(previous):
+                continue
+            if not clause.startswith(subject):
+                # An omitted actor inherits only the most recent institution.
+                # A new publisher or a different action ends that scope.
+                actors = list(ENTITY_PATTERN.finditer(previous))
+                if not actors or not actors[-1].group().endswith(subject):
+                    continue
+                if not re.fullmatch(
+                    r"(?:校方|院方)?(?:随后|明确|表示|称|已|并未|没有|否认)+", clause[:match.start()]
+                ):
+                    continue
+                clauses[index] = subject + clause
+            # An explicit denial of the report qualifies its original mention.
+            if not re.search(rf"(?:否认|辟谣).*{_REPORT_HEAD}", clause):
+                parts.append(previous)
+            start = index
+        return parts + ["，".join(clauses[start:])]
 
     def _segment_evidence_alignment(
         self,
@@ -2279,6 +2335,10 @@ class VerdictEngine:
             segments = _school_closure_clauses(segment_text, anchor_context_norm, school_closure)
         else:
             segments = [(text, anchor_context_norm) for text in re.split(r"[。！？!?；;\n]", segment_text)]
+        if event and subject_anchors:
+            subject = subject_anchors[0].lower()
+            segments = [(part, context) for text, context in segments
+                        for part in self._event_assertions(text, subject, event, event_pattern)]
         previous_unconfirmed = False
         for segment, anchor_context_norm in segments:
             follows_unconfirmed = previous_unconfirmed
@@ -2295,7 +2355,7 @@ class VerdictEngine:
                 segment = "，".join(clauses)
             if event and subject_anchors:
                 subject = subject_anchors[0].lower()
-                if subject not in segment and subject not in anchor_context_norm and ENTITY_PATTERN.search(segment):
+                if subject not in segment and ENTITY_PATTERN.search(segment):
                     continue
                 if event_pattern:
                     # A later explicit confirmation can resolve an adjacent
@@ -2360,6 +2420,10 @@ class VerdictEngine:
                 evidence_is_negative = bool(_PAID_ADMISSION_EVIDENCE.search(haystack))
             if not evidence_is_negative and self._is_context_only_segment(haystack):
                 continue
+            if event and not evidence_is_negative and re.search(r"网传|据传|传言|传闻", haystack):
+                # A verb such as 恢复 inside a rumor is not its confirmation.
+                if not re.search(r"确认|证实", haystack):
+                    continue
             if claim_is_negative and not evidence_is_negative:
                 exact_event = event and (overlap == claim_terms or event in haystack.replace("了", ""))
                 if not exact_event and not self._has_negative_claim_refutation_overlap(overlap):
@@ -2405,6 +2469,17 @@ class VerdictEngine:
 
     def _has_negative_claim_refutation_overlap(self, overlap: list[str]) -> bool:
         return any(len(term) >= 3 or self._is_strong_numeric_term(term) for term in overlap)
+
+    @staticmethod
+    def _unique_evidence(items: list[EvidenceItem]) -> list[EvidenceItem]:
+        seen = set()
+        selected = []
+        for item in items:
+            key = item.url or id(item)
+            if key not in seen:
+                selected.append(item)
+                seen.add(key)
+        return selected
 
     def _confidence_from_high_trust_hits(self, items: list[EvidenceItem]) -> str:
         if len(items) >= 2 or any(item.source_tier == DECISIVE_HIGH_CONFIDENCE_TIER for item in items):
@@ -2553,6 +2628,33 @@ class VerdictEngine:
             return confirmed, self._confidence_from_high_trust_hits(high_support), "高可信来源确认该时点的受伤总人数。", high_support[:2]
         return "insufficient", "low", "缺少足以确认该时点和统计范围内受伤总人数的材料。", (supporting + denials + differing)[:2]
 
+    @staticmethod
+    def _direct_quantity_contradiction(
+        expected: _Measurement, item: EvidenceItem, same: list[_Measurement], different: list[_Measurement],
+    ) -> bool:
+        if expected.denied or not different:
+            return False
+        if any(m.denied for m in same):
+            return True
+        if expected.attribute == "recruitment":
+            # An independently stated headcount can stand on its own. A
+            # compound clause containing several figures stays ambiguous.
+            if len({m.value for m in different}) != 1:
+                return False
+            for clause in re.split(r"[，,。；;]", item.snippet):
+                if _measurements(clause) == different[:1]:
+                    return True
+        if expected.attribute == "price" and re.search(r"票价(?:仍|继续)?(?:维持|保持)", item.title):
+            # A starting fare alone cannot disprove a higher fare. Require
+            # an unqualified ceiling in the same statement about the service.
+            for sentence in re.split(r"[。！？!?；;]", item.snippet):
+                if expected.context not in sentence or not re.search(r"[，,]全程(?:最高|最多|不超过)", sentence):
+                    continue
+                return any(m.context == "全程" and m.bounded and not m.denied
+                           and m.unit == expected.unit and m.value < expected.value
+                           for m in _measurements(sentence))
+        return False
+
     def _detect_quantitative_conflict(
         self,
         *,
@@ -2580,6 +2682,7 @@ class VerdictEngine:
         matching: list[EvidenceItem] = []
         differing: list[EvidenceItem] = []
         corrections: list[EvidenceItem] = []
+        contradictions: list[EvidenceItem] = []
         corrected_matches: list[EvidenceItem] = []
         aligned: set[int] = set()
         uncertain = False
@@ -2596,10 +2699,14 @@ class VerdictEngine:
                 same = [measurement for measurement in precise if measurement.value == expected.value]
                 different = [measurement for measurement in precise
                              if measurement.value != expected.value and not measurement.denied]
-                if same and item not in matching:
+                if any(not measurement.denied for measurement in same) and item not in matching:
                     matching.append(item)
                 if different and item not in differing:
                     differing.append(item)
+                if len(claim_measurements) == 1 and self._direct_quantity_contradiction(
+                    expected, item, same, different,
+                ):
+                    contradictions.append(item)
                 if any(measurement.corrected for measurement in different) and item not in corrections:
                     corrections.append(item)
                 if any(measurement.corrected and not measurement.denied for measurement in same) and item not in corrected_matches:
@@ -2628,6 +2735,13 @@ class VerdictEngine:
                 "高可信来源针对同一事项明确给出了不同数量并纠正原说法，当前按不成立处理。",
                 selected,
             )
+        if not matching and contradictions and not self._contains_claim_negation(claim_text):
+            sources = self._unique_evidence(contradictions)
+            trusted = [item for item in sources if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
+            if trusted:
+                return ("refuted", self._confidence_from_high_trust_hits(trusted),
+                        "高可信来源给出的同一事项数量与该说法不符。", trusted[:2])
+            return "insufficient", "low", "数量存在差异，但来源可信度不足以判定。", sources[:2]
         # For unresolved disagreement show both values when both are available;
         # sorting all hits by tier first can hide one side behind duplicate hits.
         selected = sorted(differing, key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))[:1]

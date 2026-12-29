@@ -38,6 +38,36 @@ def test_scoped_correction_can_include_original_and_unrelated_quantities(text):
     assert result is not None and result[0] == 'refuted'
 
 
+@pytest.mark.parametrize(('claim', 'text'), [
+    ('青松公司招聘400人', '青松公司招聘100人，工资并非6000元。'),
+    ('青松公司招聘400人', '青松公司招聘100人，并非招聘400人。'),
+])
+def test_single_source_contradicts_exact_quantity(claim, text):
+    item = evidence(text)
+    engine = VerdictEngine()
+    for tier, expected in [('S', 'refuted'), ('B', 'insufficient')]:
+        source = item.model_copy(update={'source_tier': tier})
+        verdict, _, _, selected = engine._evaluate_fact_claim(
+            claim_text=claim, evidence_pool=[source], subject_anchors=['青松公司'])
+        assert verdict == expected
+        assert selected == [source]
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('城际列车执行3元起步价，全程最高8元，价格保持不变。', 'refuted'),
+    ('城际列车执行3元起步价，全程最高15元。', 'conflicting'),
+    ('城际列车执行3元起步价。', 'conflicting'),
+    ('城际列车执行3元起步价，另一线路全程最高8元。', 'conflicting'),
+    ('城际列车执行3元起步价，市内公交全程最高8元。', 'conflicting'),
+])
+def test_fare_ceiling_must_apply_to_the_same_service(text, expected):
+    item = evidence(text).model_copy(update={'title': '城际列车票价维持3元起步'})
+    result = VerdictEngine()._detect_quantitative_conflict(
+        claim_text='城际列车票价上涨到10元', evidence_pool=[item])
+    assert result is not None and result[0] == expected
+    assert result[3] == [item]
+
+
 def test_conflicting_sources_keep_both_sides_in_selected_evidence():
     supported = evidence('星河公司招聘6000人。', url='https://example.com/a')
     repeated = evidence('星河公司招聘6000人。', url='https://example.com/b')
