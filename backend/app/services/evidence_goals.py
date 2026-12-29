@@ -28,11 +28,12 @@ _NO_FLIGHTS = re.compile(
 _DIRECT_FLIGHT = re.compile(
     r"(?:的|目前|现已|已经|已)?(?:每天|每日)?(?:都|均)?(?:有|开通|开设|提供)?(?:直飞|直达|不经停)航班了?"
 )
+_CANCELLATION_CAUSE = re.compile(r"(?:因为?|由于)(?:恶劣天气|天气|大雾|大风|暴雨|雷雨|台风|暴雪)(?:原因|影响)?")
 _ALL_FLIGHTS_CANCELLED = re.compile(
     rf"的?(?:"
-    rf"(?:全部|所有){_FLIGHT}(?:均|都|全部)?(?:已|已经)?取消"
-    rf"|{_FLIGHT}(?:已|已经)?(?:全部|全都|均|都)取消"
-    rf"|{_FLIGHT}(?:全部|全都|均|都)(?:已|已经)取消"
+    rf"(?:全部|所有){_FLIGHT}(?:已|已经)?取消"
+    rf"|(?:全部|所有)?{_FLIGHT}(?:已|已经)?(?:全部|全都|均|都)取消"
+    rf"|(?:全部|所有)?{_FLIGHT}(?:全部|全都|均|都)(?:已|已经)取消"
     rf"|(?:已|已经)?取消(?:全部|所有){_FLIGHT}"
     r")了?"
 )
@@ -191,10 +192,22 @@ def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
         if not match:
             continue
         predicate = clause[match.end():].strip()
-        if _ALL_FLIGHTS_CANCELLED.fullmatch(predicate) or _NO_FLIGHTS.fullmatch(predicate):
+        if "取消" in predicate or _CANCELLATION_CAUSE.search(predicate):
+            # An operator or another route before the origin can narrow the scope of "all".
+            prefix = clause[:match.start()].strip()
+            if not re.fullmatch(r"(?:目前|当前|现在)?从?", prefix) and not _CANCELLATION_CAUSE.fullmatch(prefix):
+                continue
+            # Only a recognized cause may be omitted within this route's predicate.
+            cancellation = _CANCELLATION_CAUSE.sub("", predicate, count=1)
+            if _ALL_FLIGHTS_CANCELLED.fullmatch(cancellation):
+                denied = True
+        elif _NO_FLIGHTS.fullmatch(predicate):
             denied = True
-        elif "取消" in predicate or re.search(r"(?:没有|无|未)(?:开通|开设)", predicate):
+        elif re.search(r"(?:没有|无|未)(?:开通|开设)", predicate):
             # A qualified or unconfirmed denial cannot count as a positive route mention.
+            continue
+        elif re.fullmatch(rf"的?(?:全部|所有){_FLIGHT}", predicate):
+            # An isolated subject cannot borrow a cancellation from the next sentence.
             continue
         elif _DIRECT_FLIGHT.fullmatch(predicate):
             affirmed = True
