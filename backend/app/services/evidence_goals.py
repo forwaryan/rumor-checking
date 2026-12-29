@@ -20,16 +20,21 @@ _FARE_CONTENT = re.compile(
 _ANCILLARY_PRICE = re.compile(r"停车|讲解|咨询|饮水|寄存|购物|游乐|餐饮|wifi", re.IGNORECASE)
 _ROUTE_CLAIM = re.compile(r"直飞|直达航班|不经停航班")
 _ROUTE_CONTENT = re.compile(r"直飞|直达航班|不经停|无经停|转机|经停")
+_FLIGHT = r"(?:直飞|直达|不经停)?航班"
 _NO_FLIGHTS = re.compile(
     r"(?:的|目前|现已|仍然|仍)?(?:没有|无|暂无|不存在|尚未|未)(?:开通|开设)?"
-    r"(?:任何)?(?:直飞|直达|不经停)?航班了?"
+    r"(?:任何)?(?:直飞|直达|不经停)?(?:航班|航线)了?"
 )
 _DIRECT_FLIGHT = re.compile(
     r"(?:的|目前|现已|已经|已)?(?:每天|每日)?(?:都|均)?(?:有|开通|开设|提供)?(?:直飞|直达|不经停)航班了?"
 )
 _ALL_FLIGHTS_CANCELLED = re.compile(
-    r"的?(?:(?:全部|所有)(?:直飞|直达|不经停)?航班(?:均|都|全部)?"
-    r"|(?:直飞|直达|不经停)?航班(?:全部|全都|均|都))(?:已|已经)?取消了?"
+    rf"的?(?:"
+    rf"(?:全部|所有){_FLIGHT}(?:均|都|全部)?(?:已|已经)?取消"
+    rf"|{_FLIGHT}(?:已|已经)?(?:全部|全都|均|都)取消"
+    rf"|{_FLIGHT}(?:全部|全都|均|都)(?:已|已经)取消"
+    rf"|(?:已|已经)?取消(?:全部|所有){_FLIGHT}"
+    r")了?"
 )
 _ROUTE_TIME = re.compile(r"今天|今日|昨天|昨日|明天|明日|本周|本月|(?:\d{4}年)?\d{1,2}月\d{1,2}日")
 _CLAIM_KEY = re.compile(r"[\s，。！？?!；;:：]")
@@ -188,7 +193,8 @@ def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
         predicate = clause[match.end():].strip()
         if _ALL_FLIGHTS_CANCELLED.fullmatch(predicate) or _NO_FLIGHTS.fullmatch(predicate):
             denied = True
-        elif "取消" in predicate:
+        elif "取消" in predicate or re.search(r"(?:没有|无|未)(?:开通|开设)", predicate):
+            # A qualified or unconfirmed denial cannot count as a positive route mention.
             continue
         elif _DIRECT_FLIGHT.fullmatch(predicate):
             affirmed = True

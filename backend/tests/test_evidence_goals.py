@@ -323,8 +323,17 @@ def test_direct_flight_polarity_is_local_to_direction(claim, forward, backward, 
 @pytest.mark.parametrize("negative", [False, True])
 @pytest.mark.parametrize("snippet", [
     "北京至上海航班全部取消", "北京至上海直飞航班全部取消", "北京至上海所有航班均已取消",
+    "北京至上海直飞航班已全部取消", "北京至上海直飞航班全部已取消",
+    "北京至上海航班已经全部取消", "北京至上海航班全部已经取消",
+    "北京至上海所有直飞航班已取消", "北京至上海全部直飞航班均已取消",
+    "北京至上海直飞航班已全部取消了", "北京至上海航班已全部取消",
+    "北京至上海已取消全部航班", "北京至上海已经取消所有直飞航班",
+    "北京至上海没有开通航线", "北京至上海没有开通任何航线",
+    "北京至上海没有开通直飞航线", "北京至上海未开通任何直飞航线",
+    "北京至上海尚未开通航线", "北京至上海尚未开通任何航班",
+    "北京至上海未开通直飞航班", "北京至上海没有开通任何直飞航班",
 ])
-def test_all_flights_cancelled_respects_claim_polarity_and_tier(tier, confidence, negative, snippet):
+def test_flight_denials_respect_claim_polarity_and_tier(tier, confidence, negative, snippet):
     claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
     verdict = "supported" if negative else "refuted"
     _assert_route_verdict(claim, snippet, tier, verdict if confidence != "low" else "insufficient", confidence, True)
@@ -336,6 +345,13 @@ def test_all_flights_cancelled_respects_claim_polarity_and_tier(tier, confidence
     "北京至上海直飞航班取消", "北京至上海今天航班全部取消", "北京至上海昨日航班全部取消",
     "北京至上海航班全部取消的消息尚未核实", "北京至上海部分航班全部取消",
     "北京至上海航班请咨询客服，北京至广州航班全部取消", "上海至北京航班全部取消",
+    "北京至上海直飞航班已部分取消", "北京至上海已取消部分直飞航班",
+    "北京至上海航班尚未全部取消", "北京至上海直飞航班将全部取消",
+    "北京至上海直飞航班已取消", "北京至上海直飞航班已全部取消的消息待核实",
+    "北京至上海没有开通经停航线", "北京至上海没有开通部分直飞航线",
+    "北京至上海没有开通航线的消息不实", "北京至上海未开通新的直飞航线",
+    "北京至上海明天直飞航班已全部取消", "北京至上海今日没有开通航线",
+    "上海至北京没有开通航线", "上海至北京直飞航班已全部取消",
 ])
 def test_cancelled_flights_need_matching_scope_and_time(claim, snippet):
     _assert_route_verdict(claim, snippet, "S", "insufficient", "low", False)
@@ -347,6 +363,8 @@ def test_cancelled_flights_need_matching_scope_and_time(claim, snippet):
     ("上海至北京没有航班", False), ("上海至北京航班全部取消", False),
     ("北京至上海直飞航班部分取消", False), ("北京至上海航班取消", False),
     ("北京至上海没有航班", True), ("北京至上海航班全部取消", True),
+    ("上海至北京直飞航班已全部取消", False), ("上海至北京没有开通航线", False),
+    ("北京至上海直飞航班已全部取消", True), ("北京至上海没有开通航线", True),
 ])
 def test_flights_compare_only_aligned_sources(reverse, negative, other, conflict):
     claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
@@ -363,6 +381,10 @@ def test_flights_compare_only_aligned_sources(reverse, negative, other, conflict
 @pytest.mark.parametrize("claim,snippet,verdict", [
     ("北京至上海今天有直飞航班", "北京至上海今天航班全部取消", "refuted"),
     ("北京至上海今天没有直飞航班", "今天北京至上海航班全部取消", "supported"),
+    ("北京至上海今天有直飞航班", "今天北京至上海直飞航班已全部取消", "refuted"),
+    ("北京至上海今天没有直飞航班", "北京至上海今天没有开通航线", "supported"),
+    ("北京至上海今天有直飞航班", "北京至上海没有开通航线", "insufficient"),
+    ("北京至上海今天有直飞航班", "北京至上海明天直飞航班已全部取消", "insufficient"),
     ("北京至上海今天有直飞航班", "北京至上海航班全部取消", "insufficient"),
     ("北京至上海今天有直飞航班", "北京至上海明天航班全部取消", "insufficient"),
     ("北京至上海有直飞航班", "上海至北京没有航班，北京至上海航班全部取消", "refuted"),
