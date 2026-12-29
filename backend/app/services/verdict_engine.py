@@ -2667,6 +2667,35 @@ class VerdictEngine:
                 or subject.endswith("医院") and any(role in text for role in ("校方", "该校", "该学校")))
 
     @staticmethod
+    def _bind_event_report_denials(clauses: list[str], subject: str, event: str, verb: str) -> None:
+        # Resolve the whole proposition before testing for independent stances.
+        # In 并未开通夜诊的消息不实 the denial applies to the negative report.
+        when = r"(?:随后|此后|之后|接着)?"
+        actor = rf"(?:{ENTITY_PATTERN.pattern}|{_LOCAL_INSTITUTION.pattern})"
+        reference = rf"(?:这一{_REPORT_HEAD}|{_REPORT_REFERENCE.pattern})"
+        reply = rf"{when}(?:{re.escape(subject)})?(?:明确|正式)?(?:否认|辟谣)了?{reference}"
+        report = re.compile(
+            rf"{when}(?P<actor>{actor})(?P<negative>{_EVENT_NEGATION})?"
+            rf"(?P<event>{verb}.+?)的?{_REPORT_HEAD}(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
+        )
+        followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
+        for index, clause in enumerate(clauses):
+            proposition = report.fullmatch(clause.strip())
+            if not proposition:
+                continue
+            if not proposition['denial']:
+                if index + 1 == len(clauses):
+                    continue
+                following = clauses[index + 1].strip()
+                if not followup.fullmatch(following):
+                    continue
+                clauses[index + 1] = ""
+            if proposition['actor'] != subject or not _has_event_object(proposition['event'].replace("了", ""), event):
+                clauses[index] = ""
+                continue
+            clauses[index] = subject + ("" if proposition['negative'] else "并未") + event
+
+    @staticmethod
     def _event_assertions(
         text: str, subject: str, event: str, event_pattern: re.Pattern[str] | None,
     ) -> list[str]:
@@ -2698,6 +2727,8 @@ class VerdictEngine:
         parts = []
         start = 0
         action = _OBJECT_ACTION.match(event)
+        if action and _REPORT_REFERENCE.search(text):
+            VerdictEngine._bind_event_report_denials(clauses, subject, event, action[1])
         confirmation = re.compile(
             rf"(?:随后|此后|之后|接着)?{re.escape(subject)}(?:随后|此后|之后|接着)?"
             r"(?:再次|重新|明确)?(?:确认|证实)(?:已|已经)?"
@@ -2735,7 +2766,7 @@ class VerdictEngine:
                 # assertion still has its own polarity, including after 随后.
                 named_assertion = re.fullmatch(rf"{re.escape(subject)}(?:{_EVENT_NEGATION}|已|已经)?", prefix)
                 denial_after_confirmation = confirmation.match(clauses[index - 1]) and re.fullmatch(
-                    rf"{re.escape(subject)}(?:否认|辟谣)了?(?:{re.escape(subject)})?", prefix
+                    rf"{re.escape(subject)}(?:明确|正式)?(?:否认|辟谣)了?(?:{re.escape(subject)})?", prefix
                 )
                 if named_assertion or denial_after_confirmation:
                     parts.append(previous)

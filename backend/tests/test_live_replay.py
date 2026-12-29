@@ -400,6 +400,37 @@ def test_event_reference_and_independent_statements(tier, subject, event, other,
             _check_institution_claim(claim, snippet, tier, expected)
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other', [('清河医院', '南山诊所'), ('南山诊所', '清河医院')])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('negated_report', [False, True])
+@pytest.mark.parametrize('suffix', ['的消息', '的说法', '的传闻', '的报道'])
+def test_denied_report_preserves_proposition_polarity(tier, subject, other, negative, negated_report, suffix):
+    claim = subject + ('并未' if negative else '') + '开通夜诊'
+    confirmed = f'{subject}开通夜诊，随后{subject}确认开通夜诊的事实'
+    negation = '并未' if negated_report else ''
+    for target, visit in ((subject, '夜诊'), (other, '夜诊'), (subject, '午诊')):
+        proposition = f'{target}{negation}开通{visit}{suffix}'
+        expected = 'refuted' if negative else 'supported'
+        if target == subject and visit == '夜诊' and not negated_report:
+            expected = 'conflicting'
+        for separator in ('，随后', '，', '。'):
+            for ending in ('不实', '不属实', '，随后明确否认该消息', '并明确否认该消息', '，消息不实'):
+                snippet = confirmed + separator + proposition + ending
+                _check_institution_claim(claim, snippet, tier, expected)
+
+
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('ending', ['的消息不实', '的说法不属实', '的传闻，随后否认这一传闻'])
+def test_denied_report_without_prior_confirmation(tier, negative, ending):
+    claim = '清河医院' + ('并未' if negative else '') + '开通夜诊'
+    for negated in (False, True):
+        snippet = '清河医院' + ('并未' if negated else '') + '开通夜诊' + ending
+        expected = 'supported' if negative != negated else 'refuted'
+        _check_institution_claim(claim, snippet, tier, expected)
+
+
 def _check_institution_claim(claim, snippet, tier, expected):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
