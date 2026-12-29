@@ -142,10 +142,28 @@ def test_report_object_survives_speaker_change(target, expected, speaker):
         _check_institution_reply(prefix + suffix + '。', expected)
 
 
+@pytest.mark.parametrize('speaker', ['青松大学', '白石大学', '青松大学附属医院', '院方'])
+@pytest.mark.parametrize('target', ['青松大学', '白石大学', '青松大学附属医院'])
+@pytest.mark.parametrize('intervening', ['', '青松大学附属医院否认停课，'])
+def test_named_reply_preserves_report_target(speaker, target, intervening):
+    prefix = f'青松大学停课，{intervening}{speaker}否认{target}停课的消息，随后青松大学也否认'
+    expected = 'refuted' if target == '青松大学' else 'supported'
+    for reference in ('该消息', f'{target}停课的消息'):
+        _check_institution_reply(prefix + reference + '。', expected)
+    if target == '青松大学':
+        _check_institution_reply(prefix + '该校停课的消息。', expected)
+
+
 @pytest.mark.parametrize(('snippet', 'expected'), [
     ('青松大学停课，校方否认青松大学停课的消息。', 'refuted'),
     ('青松大学停课，青松大学否认青松大学停课的消息。', 'refuted'),
     ('青松大学停课，院方否认青松大学停课的消息。', 'supported'),
+    ('青松大学停课，院方否认停课，随后青松大学也否认该消息。', 'refuted'),
+    ('青松大学停课，院方否认停课的消息，随后青松大学也否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学否认停课的消息，随后青松大学也否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学否认本校停课的消息，随后青松大学也否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，院方否认青松大学停课的消息，随后青松大学否认白石大学停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学否认白石大学停课的消息，随后青松大学否认青松大学停课的消息。', 'refuted'),
     ('青松大学停课，白石大学否认青松大学停课的消息。', 'supported'),
     ('青松大学停课，校方否认白石大学停课的消息，随后青松大学也否认该消息。', 'supported'),
     ('青松大学停课，青松大学附属医院否认停课的消息，随后青松大学也否认该消息。', 'supported'),

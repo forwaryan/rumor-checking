@@ -2320,13 +2320,19 @@ class VerdictEngine:
             prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
             actor, target = reply_parts(prefix)
             # A longer institution name may start with the original subject.
-            nested_actor = actor.startswith(subject) and foreign_institution(actor)
-            if nested_actor or VerdictEngine._different_institution_role(subject, actor) or foreign_institution(target):
+            foreign_actor = foreign_institution(actor)
+            foreign_target = foreign_institution(target)
+            report = _REPORT_REFERENCE.search(clause)
+            if foreign_target or (foreign_actor and (report or actor.startswith(subject))) or (
+                VerdictEngine._different_institution_role(subject, actor)
+            ):
                 # Resolve ownership on the original clauses before filtering.
                 # A new school announcement binds its own subsequent 校方 reply.
                 end = index + 1
                 other_publisher = False
-                foreign_report = bool(_REPORT_REFERENCE.search(clause))
+                # An explicit message object takes precedence over the speaker.
+                # Only an omitted object inherits the speaker's institution.
+                foreign_report = bool(report and target != subject)
                 while end < len(clauses):
                     following = re.sub(r"^(?:随后|此后|之后|接着)", "", clauses[end].strip())
                     repeated = predicate.search(following)
@@ -2340,7 +2346,9 @@ class VerdictEngine:
                     # can resume the original assertion. An explicit object wins.
                     reference = _REPORT_REFERENCE.search(following)
                     if reference and repeated:
-                        foreign_report = bool(foreign_target or foreign_actor or (role and other_publisher))
+                        foreign_report = target != subject and (
+                            foreign_target or foreign_actor or (role and other_publisher)
+                        )
                     if not (foreign_actor or foreign_target or (reference and foreign_report)):
                         if named or (role and not other_publisher):
                             clauses[end] = following
@@ -2353,7 +2361,7 @@ class VerdictEngine:
                     return parts + [previous]
                 clauses[index:end] = [""] * (end - index)
                 continue
-            if target == subject and not foreign_institution(actor):
+            if target == subject and not foreign_actor:
                 # The object has been bound. Keep the speaker and predicate
                 # together for the subsequent polarity check.
                 clause = prefix.removesuffix(target) + clause[match.start():]
