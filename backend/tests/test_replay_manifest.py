@@ -8,6 +8,18 @@ from backend.app.services.eval_recorder import EvalSnapshot
 from backend.scripts.replay_eval import build_run_manifest
 
 
+def test_seed_cli_reports_dateless_evidence_as_diagnostic_only(monkeypatch, capsys):
+    from backend.scripts import replay_eval
+
+    seed_dir = Path(__file__).resolve().parents[2] / "evals/live_replay/seed"
+    monkeypatch.setattr(replay_eval.sys, "argv", ["replay_eval.py", "--dir", str(seed_dir)])
+    assert replay_eval.main() == 0
+    output = capsys.readouterr().out
+    assert "Source-tier-limited insufficient: 0" in output
+    assert "[PASS] seed_015_dateless_evidence: fever=1/1 label=1/1 failures=-" in output
+    assert "diagnostics=undated_evidence,stale_evidence" in output
+
+
 def test_run_manifest_fingerprints_corpus_code_and_configuration(tmp_path: Path, monkeypatch):
     snapshot_path = tmp_path / "case-1.json"
     snapshot_path.write_text('{"case_id":"case-1"}\n', encoding="utf-8")
