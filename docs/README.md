@@ -19,7 +19,7 @@
 - `evals/live_replay/cfever_curated/`: 24 traceable public cases, eight per label, with disjoint development/holdout topics.
 - `evals/live_replay/covid19_health_rumor_curated/`: eight traceable Simplified Chinese historical health-rumor cases.
 - `evals/live_replay/context_challenge/`: eight synthetic coverage cases including nonempty but insufficient evidence.
-- [Dataset quality](dataset-quality.md): source review, strict URL-group scoring, audit and partition rules.
+- [Dataset quality](dataset-quality.md): source review, strict URL-group scoring, audit and partition rules, and the B-tier conservative source policy.
 - [Evidence goals](evidence-goals.md): structured gaps, scoped supplementation and conservative stopping.
 - [Evidence flow and targeted checks](evidence-context.md#从检索候选到报告引文) trace a source from retrieval through prompt visibility to report evidence.
 - [Evidence snapshots](evidence-snapshots.md): captured source text, exact citation anchors and scoped source-text changes.

@@ -337,7 +337,7 @@ python backend/scripts/replay_eval.py --dir evals/live_replay/hard --engine llm 
   --compare-to /tmp/hard_rule.json
 ```
 
-报告给出标签、完整 URL 组、联合分数、引用精度及来源/日期诊断，并显示观测数；不适用的置信度、独立来源或新鲜度指标显示 N/A。来源独立性优先按 `origin_id`，记者转述同一机构不会变成两个独立信源。坏语料直接报错；隔离样本的 ID、原因和排除数量明确输出，全部隔离时返回非零。细节见 [数据质量与评测协议](./docs/dataset-quality.md)。
+报告给出标签、完整 URL 组、联合分数、引用精度及来源/日期诊断，并显示观测数；不适用的置信度、独立来源或新鲜度指标显示 N/A。来源独立性优先按 `origin_id`，记者转述同一机构不会变成两个独立信源。坏语料直接报错；隔离样本的 ID、原因和排除数量明确输出，全部隔离时返回非零。计分失败（`scoring_failure_reasons`）与非计分诊断（`diagnostics`）分开输出；符合低等级来源保守策略的标签偏差记为 `source_tier_limited_insufficient` 并在汇总中计数，不影响通过/失败判定。细节见 [数据质量与评测协议](./docs/dataset-quality.md)。
 
 每份 JSON 报告还包含可复现实验清单：Git SHA/工作区状态、Python 与平台版本、语料目录与 SHA-256、case ID、规则实现 SHA-256，以及脱敏后的确定性配置。CI 会保存该报告为 `replay-eval-<commit>` artifact，便于比较规则变化而不是只看单次总分。
 
