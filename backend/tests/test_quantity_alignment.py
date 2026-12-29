@@ -68,6 +68,10 @@ def test_single_source_contradicts_exact_quantity(claim, text):
     ('城际列车执行3元起步价，全程最高8元，尚未证实。', 'conflicting'),
     ('城际列车执行3元起步价，全程最高8元，该上限不实。', 'conflicting'),
     ('城际列车执行3元起步价，全程最高8元，消息不实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元。该上限尚未证实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元。上述说法不实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元。该价格已获证实。', 'refuted'),
+    ('城际列车执行3元起步价，全程最高8元。接驳公交的票价尚未证实。', 'refuted'),
     ('城际列车执行3元起步价，城际列车全程最高8元。', 'refuted'),
 ])
 def test_fare_ceiling_must_apply_to_the_same_service(text, expected):

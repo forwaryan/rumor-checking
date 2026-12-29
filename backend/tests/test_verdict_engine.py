@@ -374,6 +374,32 @@ def test_title_and_body_cite_one_url(claim, title, body, publisher, expected):
     assert [e.url for e in results[0].evidence] == [item.url]
 
 
+@pytest.mark.parametrize(('snippet', 'expected'), [
+    ('青松大学停课，院方否认停课，校方明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，院方否认停课，校方明确否认停课的消息。', 'refuted'),
+    ('院方否认停课，青松大学停课，校方明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，校方明确否认停课的消息，院方否认停课。', 'refuted'),
+    ('青松大学停课，院方否认停课，青松大学明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，校方否认了该消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，校方明确否认停课。', 'conflicting'),
+    ('青松大学停课，校方明确否认停课的消息，院方否认停课。', 'refuted'),
+    ('青松大学停课，院方否认停课，院方明确否认停课的消息。', 'supported'),
+    ('青松大学停课，院方否认停课，校方否认收费。', 'supported'),
+    ('青松大学停课，院方否认停课，白石大学明确否认停课的消息。', 'supported'),
+    ('青松大学停课，院方否认停课，否认停课的消息。', 'supported'),
+])
+def test_intervening_speaker_keeps_named_qualification(snippet, expected):
+    claim = '青松大学停课'
+    item = EvidenceItem(title='公告', snippet=snippet, source_name='公开报道', source_tier='A',
+                        url='https://example.org/notice', published_at='2026-01-02', relevance_reason='原文')
+    result = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[item]),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )[0][0]
+    assert (result.verdict, result.confidence, result.evidence) == (expected, 'medium', [item])
+
+
 @pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
     ('北川市教育局', '网传全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
     ('北川市教育局', '网传全面停课一个月消息不实，北川市所有中学下周正常上课。', 'insufficient'),

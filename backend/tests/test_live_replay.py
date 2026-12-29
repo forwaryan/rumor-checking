@@ -13,7 +13,9 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime
+from itertools import permutations
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -68,6 +70,46 @@ def _replay_one(snapshot) -> list[dict]:
         }
         for cr in claim_results
     ]
+
+
+@pytest.mark.parametrize(('sources', 'verdict', 'confidence', 'cited'), [
+    ([(1, 'B', True), (1, 'A', True)], 'supported', 'medium', [(1, 'A')]),
+    ([(1, 'B', False), (1, 'A', False)], 'refuted', 'medium', [(1, 'A')]),
+    ([(1, 'A', True), (1, 'S', True)], 'supported', 'high', [(1, 'S')]),
+    ([(1, 'A', False), (1, 'S', False)], 'refuted', 'high', [(1, 'S')]),
+    ([(1, 'B', True), (1, 'A', True), (1, 'S', True)], 'supported', 'high', [(1, 'S')]),
+    ([(1, 'B', False), (1, 'A', False), (2, 'A', False)], 'refuted', 'high', [(1, 'A'), (2, 'A')]),
+    ([(1, 'B', False), (1, 'A', False), (1, 'S', False)], 'refuted', 'high', [(1, 'S')]),
+    ([(1, 'B', True), (1, 'C', True)], 'insufficient', 'low', [(1, 'B')]),
+    ([(1, 'A', True), (1, 'B', False)], 'supported', 'medium', [(1, 'A')]),
+    ([(1, 'B', True), (1, 'A', False)], 'refuted', 'medium', [(1, 'A')]),
+    ([(1, 'A', True), (1, 'S', False)], 'conflicting', 'medium', [(1, 'S')]),
+    ([(1, 'S', True), (1, 'A', False)], 'conflicting', 'medium', [(1, 'S')]),
+    ([(1, 'B', True), (1, 'B', False)], 'conflicting', 'low', [(1, 'B')]),
+    ([(1, 'B', True), (1, 'A', True), (2, 'A', True)], 'supported', 'high', [(1, 'A'), (2, 'A')]),
+    ([(1, 'S', True), (1, 'A', False), (2, 'A', False)], 'conflicting', 'medium', [(1, 'S'), (2, 'A')]),
+    ([(1, 'B', True), (2, 'A', False)], 'refuted', 'medium', [(2, 'A'), (1, 'B')]),
+])
+def test_url_tier_selection_matches_replay(sources, verdict, confidence, cited):
+    claim = '青松大学停课'
+    rows = [dict(url=f'https://example.org/{number}', source_tier=tier, title='公告',
+                 source_name='公开报道', published_at='2026-01-02', result_id=f'r{index}',
+                 snippet=claim if positive else '青松大学并未停课')
+            for index, (number, tier, positive) in enumerate(sources)]
+    for order in permutations(rows):
+        snapshot = SimpleNamespace(raw_input=claim, expected_claims=[dict(claim=claim)], retrieval_results=order)
+        bundle = bundle_from_snapshot(snapshot)
+        items = [item.to_evidence(relevance_reason='原文') for item in bundle.canonical_results]
+        result = VerdictEngine().evaluate(
+            request=AnalyzeRequest(raw_input=claim, mock_evidence=items),
+            event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+            claims=[ClaimItem(claim=claim, claim_type='fact')],
+        )[0][0]
+        for actual in (result.model_dump(), _replay_one(snapshot)[0]):
+            assert (actual['verdict'], actual['confidence']) == (verdict, confidence)
+            assert [(e['url'], e['source_tier']) for e in actual['evidence']] == [
+                (f'https://example.org/{number}', tier) for number, tier in cited
+            ]
 
 
 @pytest.fixture(scope="module")

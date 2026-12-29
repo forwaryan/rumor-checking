@@ -1788,7 +1788,8 @@ class VerdictEngine:
         # For claims asserting a *current* state ("最新/近日/已经宣布"…), recency is
         # a tiebreaker within the same source tier when choosing which evidence to
         # show. Source authority remains primary and verdict logic is unchanged.
-        if self._is_time_sensitive_claim(claim_text, normalized_claim):
+        time_sensitive = self._is_time_sensitive_claim(claim_text, normalized_claim)
+        if time_sensitive:
             def _recency_key(item: EvidenceItem) -> tuple[int, float]:
                 dt = _evidence_published_dt(item) or _DATELESS_SENTINEL
                 return (TIER_PRIORITY.get(item.source_tier, 99), -dt.timestamp())
@@ -1818,9 +1819,16 @@ class VerdictEngine:
             supporting.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
             refuting.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
 
-        # Preserve recency and tier ordering before choosing one citation per URL.
+        # A repeated URL may have records with different tiers. Rank the
+        # surviving records independently of the order of those duplicates.
+        records = supporting + refuting
         supporting = self._unique_evidence(supporting)
         refuting = self._unique_evidence(refuting)
+        if not time_sensitive:
+            strongest = {item.url: TIER_PRIORITY[item.source_tier] for item in self._unique_evidence(records)}
+            if any(TIER_PRIORITY[item.source_tier] != strongest[item.url] for item in records):
+                for side in (supporting, refuting):
+                    side.sort(key=lambda item: (strongest[item.url], item.url))
         # Only weigh a quantitative conflict against evidence we've already
         # deemed on-topic for this claim (subject-anchor + term overlap). Scanning
         # the raw pool let an unrelated source's number masquerade as a conflict —
@@ -1842,10 +1850,12 @@ class VerdictEngine:
             refuting_decisive = self._has_any_high_trust_hit(refuting_high_trust)
             if supporting_decisive and not refuting_decisive:
                 confidence = self._confidence_from_high_trust_hits(supporting_high_trust)
-                return "supported", confidence, "高可信来源主要支持该说法，反向线索仍停留在低可信传播节点，当前先按支持处理。", (supporting + refuting)[:2]
+                selected = self._unique_evidence(supporting + refuting)
+                return "supported", confidence, "高可信来源主要支持该说法，反向线索仍停留在低可信传播节点，当前先按支持处理。", selected[:2]
             if refuting_decisive and not supporting_decisive:
                 confidence = self._confidence_from_high_trust_hits(refuting_high_trust)
-                return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", (refuting + supporting)[:2]
+                selected = self._unique_evidence(refuting + supporting)
+                return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", selected[:2]
             confidence = "medium" if (supporting_high_trust or refuting_high_trust) else "low"
             # Show one source from each side. A mixed source can represent
             # both sides, but must not consume both citation slots.
@@ -2293,9 +2303,14 @@ class VerdictEngine:
             if not predicate.search(previous) or _REPORT_REFERENCE.search(previous):
                 continue
             if VerdictEngine._different_institution_role(subject, clause[:match.start()]):
-                # A different speaker cannot qualify the earlier assertion.
-                parts.append(previous)
-                start = index + 1
+                # A named return to the original speaker can still qualify
+                # the original report. A bare reply belongs to the intervening speaker.
+                following = clauses[index + 1].strip() if index + 1 < len(clauses) else ""
+                if following.startswith((subject, "校方", "院方")):
+                    clauses[index] = ""
+                else:
+                    parts.append(previous)
+                    start = index + 1
                 continue
             if not clause.startswith(subject):
                 # An omitted actor inherits only the most recent institution.
@@ -2484,14 +2499,15 @@ class VerdictEngine:
 
     @staticmethod
     def _unique_evidence(items: list[EvidenceItem]) -> list[EvidenceItem]:
-        seen = set()
-        selected = []
+        # Keep the first URL's position, but never let a weaker duplicate
+        # mask a stronger record for the same stance.
+        selected: dict[str | int, EvidenceItem] = {}
         for item in items:
             key = item.url or id(item)
-            if key not in seen:
-                selected.append(item)
-                seen.add(key)
-        return selected
+            current = selected.get(key)
+            if current is None or TIER_PRIORITY[item.source_tier] < TIER_PRIORITY[current.source_tier]:
+                selected[key] = item
+        return list(selected.values())
 
     def _confidence_from_high_trust_hits(self, items: list[EvidenceItem]) -> str:
         if len(items) >= 2 or any(item.source_tier == DECISIVE_HIGH_CONFIDENCE_TIER for item in items):
@@ -2660,7 +2676,8 @@ class VerdictEngine:
         ):
             # A bare ceiling inherits the immediately preceding service only.
             # Another fare between the two clauses ends that attribution.
-            for sentence in re.split(r"[。！？!?；;]", item.snippet):
+            sentences = re.split(r"[。！？!?；;]", item.snippet)
+            for sentence_index, sentence in enumerate(sentences):
                 clauses = re.split(r"[，,]", sentence)
                 for index, clause in enumerate(clauses):
                     ceiling = clause.removeprefix(expected.context)
@@ -2674,8 +2691,11 @@ class VerdictEngine:
                         ):
                             continue
                     following = clauses[index + 1] if index + 1 < len(clauses) else ""
-                    if (_REPORT_QUALIFIER.search(following) or _REPORT_CHECK.search(following)
-                            or re.match(rf"(?:{_REPORT_REFERENCE.pattern}|该上限|该价格)?(?:不实|不属实|有误|待定)", following)):
+                    if not following and sentence_index + 1 < len(sentences):
+                        following = re.split(r"[，,]", sentences[sentence_index + 1], maxsplit=1)[0]
+                    # Only an adjacent reference to this ceiling can qualify it.
+                    reference = re.sub(rf"^(?:{_REPORT_REFERENCE.pattern}|(?:该|上述|此)(?:上限|价格|票价))", "", following)
+                    if _REPORT_QUALIFIER.match(reference) or re.match(r"(?:不实|不属实|有误|待定)", reference):
                         continue
                     if any(m.unit == expected.unit and m.value < expected.value for m in _measurements(ceiling)):
                         return True
