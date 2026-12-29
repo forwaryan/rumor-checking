@@ -39,14 +39,15 @@ _ALL_FLIGHTS_CANCELLED = re.compile(
 )
 _ROUTE_TIME = re.compile(r"今天|今日|昨天|昨日|明天|明日|本周|本月|(?:\d{4}年)?\d{1,2}月\d{1,2}日")
 _ROUTE_REFERENCE = r"(?:该|此|上述|这条|这则|这一|相关|网传)?(?:消息|说法|传闻|信息|报道|传言|内容|情况|此事)?"
+_ROUTE_PENDING = (
+    r"(?:尚|还|仍|暂)?(?:未经|未|待|有待|需)(?:进一步)?(?:核实|证实|确认|查证)|"
+    r"(?:仍然|仍|尚|还|正|目前)?在(?:进一步)?(?:核实|查证|确认)中?|"
+    r"(?:仍|尚|还|正)?(?:核实|查证|确认)中"
+)
 _ROUTE_DISPUTE = re.compile(
     r"(?:但是?|不过|然而|却|只是)?\s*"
     r"(?:[^，。；:：]{1,16}(?:表示|回应|澄清|指出|称)[:：]?\s*)?"
-    rf"{_ROUTE_REFERENCE}(?:"
-    r"(?:系|为|是|并|目前)?(?:不实|不属实|并非事实|谣言|虚假)|"
-    r"(?:尚|还|仍|暂)?(?:未经|未|待|有待|需)(?:进一步)?(?:核实|证实|确认|查证)|"
-    r"(?:仍然|仍|尚|还|正|目前)?在(?:进一步)?(?:核实|查证|确认)中?|"
-    r"(?:仍|尚|还|正)?(?:核实|查证|确认)中)"
+    rf"{_ROUTE_REFERENCE}(?:(?:系|为|是|并|目前)?(?:不实|不属实|并非事实|谣言|虚假)|{_ROUTE_PENDING})"
 )
 _ROUTE_RETRACTION = re.compile(
     r"(?:但是?|不过|然而|却|只是)?\s*"
@@ -54,7 +55,12 @@ _ROUTE_RETRACTION = re.compile(
     r"(?P<subject>.*?)(?:已经|已|正式|明确)?(?:[被由][^，。；:：]{0,12})?"
     r"(?:辟谣|否认)[了过]?\s*(?P<object>.*)"
 )
-_ROUTE_AGENCY = re.compile(r"(?:[\w]{0,12}(?:机场|公司|航司|部门|官方|管理局|民航局|中心))")
+_ROUTE_AGENCY = re.compile(r"(?:[\w]{0,12}?(?:机场|公司|航司|部门|官方|管理局|民航局|中心))")
+_ROUTE_CHECK = re.compile(
+    r"(?:但是?|不过|然而|却|只是)?\s*"
+    rf"(?:{_ROUTE_AGENCY.pattern}(?:表示|回应|澄清|指出|称)?[:：]?\s*)?"
+    rf"(?:对|针对)?(?P<before>.*?)(?:{_ROUTE_PENDING})(?P<after>.*)"
+)
 _ROUTE_QUOTE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’')
 _ROUTE_HEADER_LIMIT = re.compile(r"网传|传闻|疑似|辟谣|否认|假设|如果|仅|部分|执飞|转接|航班取消")
 _ROUTE_HEADER_SCOPE = re.compile(r"(?:航班|航线)$|(?:航司|航空|的|所有|全部).*?(?:航班|航线)")
@@ -202,16 +208,25 @@ def _route_operation(prefix: str, predicate: str) -> str | None:
 
 
 def _disputes_previous_route(previous: str, clarification: str, pair: str) -> bool:
+    # A verification report may name its object on either side of the status.
+    # Match the object before considering a bare reference to the last answer.
+    check = _ROUTE_CHECK.fullmatch(clarification)
+    if check:
+        before, after = (part.strip() for part in check.group("before", "after"))
+        if before and after:
+            return False
+        target = re.sub(r"(?:是否属实|的(?:真实性|真伪))$", "", before or after).strip().removeprefix("关于")
+        if re.fullmatch(rf"{_ROUTE_REFERENCE}|(?:这|该|此)(?:件事|答复|回答|回应)", target):
+            return True
+        # An open check on the existence of direct flights qualifies either
+        # answer, while a quoted assertion must match the answer's polarity.
+        if re.fullmatch(rf"{pair}(?:是否有|有没有)(?:直飞|直达|不经停)航班", _ROUTE_TIME.sub("", target)):
+            return _ROUTE_TIME.findall(previous) == _ROUTE_TIME.findall(target)
+        return _same_route_operation(previous, target, pair)
+    if _ROUTE_QUESTION.search(clarification):
+        return False
     if _ROUTE_DISPUTE.match(clarification):
         return True
-    # A verifier can precede a status directly, without a reporting verb.
-    # Keep any explicit subject after the agency for the usual scope check.
-    agency = _ROUTE_AGENCY.match(clarification)
-    if agency:
-        status = clarification[agency.end():].strip().removeprefix("对")
-        pending = _ROUTE_DISPUTE.match(status)
-        if pending and re.fullmatch(_ROUTE_REFERENCE, status[pending.end():].strip()):
-            return True
     retraction = _ROUTE_RETRACTION.fullmatch(clarification)
     if not retraction:
         return False
@@ -224,10 +239,14 @@ def _disputes_previous_route(previous: str, clarification: str, pair: str) -> bo
         target = subject
     else:
         return False
+    return _same_route_operation(previous, target, pair)
+
+
+def _same_route_operation(previous: str, target: str, pair: str) -> bool:
     # An explicit target must agree on direction, time and the actual operation.
     if _ROUTE_TIME.findall(previous) != _ROUTE_TIME.findall(target):
         return False
-    target = re.sub(r"(?:的)?(?:消息|说法|传闻|报道)$", "", target)
+    target = re.sub(r"(?:的)?(?:消息|说法|传闻|报道|一事|情况|信息)$", "", target)
     operations = []
     for event in (previous, target):
         event = _ROUTE_TIME.sub("", event)
@@ -305,7 +324,8 @@ def _route_events(text: str, pair: str) -> list[str]:
     text = _ROUTE_QUOTE.sub(lambda match: match.group()[1:-1], text)
     # A trailing verification question qualifies the preceding proposition.
     text = re.sub(
-        rf"[，,]\s*(?:这|{_ROUTE_REFERENCE})(?:(?:是|对|属实|是真的|真的)(?:吗|么)|真的|是否属实)\s*(?:[？?]|$)",
+        rf"[，,]\s*(?:(?:这|{_ROUTE_REFERENCE})(?:(?:是|对|属实|是真的|真的)(?:吗|么)|真的|是否属实)"
+        r"|(?:真|确|是否)?有(?:这|那|此)(?:回事|件事|事)(?:吗|么|呢)?)\s*(?:[？?]|$)",
         "？", text,
     )
     parts = re.split(r"([，,。！？!?；;\n]+)", text)
@@ -336,9 +356,9 @@ def _route_events(text: str, pair: str) -> list[str]:
             clarification = clauses[following].strip()
             if questioned:
                 clarification = clarification.removeprefix("随后").strip()
-            if not _ROUTE_QUESTION.search(clarification + boundaries[following]) and _disputes_previous_route(
-                event, clarification, pair
-            ):
+            # A question mark qualifies the entire report. An embedded question
+            # can instead be the object of a declared verification in progress.
+            if not re.search(r"[？?]", boundaries[following]) and _disputes_previous_route(event, clarification, pair):
                 continue
         events.append(event)
     return events

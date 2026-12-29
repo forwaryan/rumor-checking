@@ -899,6 +899,10 @@ def test_route_reply_does_not_affect_independent_sources(reverse, claim, snippet
     ("北京至上海有直飞航班，消息属实吗？上海至北京没有直飞航班", None),
 ])
 def test_route_tail_and_verification_status(tier, confidence, negative, repeat_title, snippet, direct):
+    _assert_route_response(tier, confidence, negative, repeat_title, snippet, direct)
+
+
+def _assert_route_response(tier, confidence, negative, repeat_title, snippet, direct):
     claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
     source = replace(_result(snippet, snippet if repeat_title else "航班公告"), source_tier=tier, source_name="机场")
     result = _evaluate_route(claim, [source])
@@ -910,6 +914,49 @@ def test_route_tail_and_verification_status(tier, confidence, negative, repeat_t
         assert (result.verdict, result.confidence) == (verdict, confidence)
         assert [item.url for item in result.evidence] == [source.url]
         assert not result.evidence_gaps
+
+
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("repeat_title", [False, True])
+@pytest.mark.parametrize("snippet,direct", [
+    ("北京至上海有直飞航班？机场回应：没有，机场仍在核实该消息是否属实", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场仍在核实北京至上海没有直飞航班的消息", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场表示仍在核实上海至北京的航班情况", False),
+    ("北京至上海有直飞航班，有这回事吗？机场回应：没有", False),
+    ("北京至上海没有直飞航班,有这回事吗?机场回应:有", True),
+    ("北京至上海有直飞航班，有这回事吗？", None),
+    ("北京至上海没有直飞航班，真有此事吗？消息不实", True),
+    ("北京至上海有直飞航班，是否有这回事？机场回应：没有", False),
+    ("北京至上海有直飞航班，确有此事吗？机场回应：没有", False),
+    ("北京至上海有直飞航班，有这回事吗？机场回应：尚未核实", None),
+    ("北京至上海有直飞航班？机场回应：有，机场表示仍在核实该消息是否属实", None),
+    ("北京至上海没有直飞航班？机场回应：有，机场仍在核实北京至上海有直飞航班的说法", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场表示正在核实北京至上海没有直飞航班的消息是否属实", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场对北京至上海没有直飞航班的消息仍在核实", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场表示仍在核实北京至广州没有直飞航班的消息", False),
+    ("北京至上海有直飞航班？机场回应：没有，机场仍在核实上海至北京没有直飞航班的消息", False),
+    ("北京至上海有直飞航班？机场回应：没有，机场表示仍在核实机场关闭的消息", False),
+    ("北京至上海有直飞航班？机场回应：没有，机场表示仍在核实北京至上海有直飞航班的消息", False),
+    ("北京至上海有直飞航班？机场回应：没有，机场仍在核实今天北京至上海没有直飞航班的消息", False),
+    ("北京至上海有直飞航班？机场回应：有，机场表示仍在核实上海至北京的航班情况", True),
+    ("北京至上海有直飞航班？机场回应：没有，机场表示已经核实该消息", False),
+    ("北京至上海有直飞航班？机场回应：没有，机场仍在核实该消息是否属实。机场澄清：北京至上海有直飞航班", True),
+    ("北京至上海有直飞航班？机场回应：有，机场仍在核实该消息。机场公告：北京至上海没有直飞航班", False),
+    ("北京至上海有直飞航班？机场回应：没有，机场仍在核实该消息？", False),
+    ("北京至上海有直飞航班？机场回应：没有，机场仍在核实这件事", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场表示仍在核实该答复是否属实", None),
+    ("北京至上海有直飞航班？机场回应：有，机场正在核实上述消息的真实性", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场仍在核实北京至上海没有直飞航班一事", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场表示正在核实北京至上海是否有直飞航班", None),
+    ("北京至上海有直飞航班？机场回应：有，机场正在核实北京至上海有没有直飞航班", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场表示正在核实上海至北京是否有直飞航班", False),
+    ("北京至上海有直飞航班？机场回应：没有，机场正在核实关于上海至北京没有直飞航班的消息", False),
+    ("北京至上海有直飞航班？机场回应：没有，机场正在核实关于北京至上海没有直飞航班的消息", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场正在核实北京至上海没有直飞航班的消息。机场回应：北京至上海有直飞航班", True),
+])
+def test_route_verification_target_and_question_scope(tier, confidence, negative, repeat_title, snippet, direct):
+    _assert_route_response(tier, confidence, negative, repeat_title, snippet, direct)
 
 
 def test_explicit_mock_evidence_is_checked_against_its_own_raw_content():
