@@ -204,6 +204,14 @@ def _route_operation(prefix: str, predicate: str) -> str | None:
 def _disputes_previous_route(previous: str, clarification: str, pair: str) -> bool:
     if _ROUTE_DISPUTE.match(clarification):
         return True
+    # A verifier can precede a status directly, without a reporting verb.
+    # Keep any explicit subject after the agency for the usual scope check.
+    agency = _ROUTE_AGENCY.match(clarification)
+    if agency:
+        status = clarification[agency.end():].strip().removeprefix("对")
+        pending = _ROUTE_DISPUTE.match(status)
+        if pending and re.fullmatch(_ROUTE_REFERENCE, status[pending.end():].strip()):
+            return True
     retraction = _ROUTE_RETRACTION.fullmatch(clarification)
     if not retraction:
         return False
@@ -296,7 +304,10 @@ def _route_events(text: str, pair: str) -> list[str]:
     # Retain the boundary so an unanswered question never becomes a statement.
     text = _ROUTE_QUOTE.sub(lambda match: match.group()[1:-1], text)
     # A trailing verification question qualifies the preceding proposition.
-    text = re.sub(r"[，,]\s*(?:这)?(?:是真的(?:吗|么)|真的(?:吗|么)?|属实(?:吗|么)|是否属实)\s*([？?])", r"\1", text)
+    text = re.sub(
+        rf"[，,]\s*(?:这|{_ROUTE_REFERENCE})(?:(?:是|对|属实|是真的|真的)(?:吗|么)|真的|是否属实)\s*(?:[？?]|$)",
+        "？", text,
+    )
     parts = re.split(r"([，,。！？!?；;\n]+)", text)
     clauses = parts[::2]
     boundaries = parts[1::2] + [""]

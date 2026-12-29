@@ -864,6 +864,54 @@ def test_route_reply_does_not_affect_independent_sources(reverse, claim, snippet
     assert not result.evidence_gaps
 
 
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("repeat_title", [False, True])
+@pytest.mark.parametrize("snippet,direct", [
+    ("北京至上海有直飞航班，是吗？机场回应：没有", False),
+    ("北京至上海有直飞航班，消息属实吗？机场回应：没有", False),
+    ("北京至上海没有直飞航班,是吗?机场回应:有", True),
+    ("北京至上海没有直飞航班，消息属实吗？机场回应：属实", False),
+    ("北京至上海有直飞航班，这是真的吗？机场回应：是的", True),
+    ("北京至上海有直飞航班，这是真的吗？机场回应：没有", False),
+    ("北京至上海有直飞航班，这是真的吗？机场回应：没有，机场仍在核实", None),
+    ("北京至上海有直飞航班，该消息是否属实？消息不实", False),
+    ("北京至上海没有直飞航班，传闻是真的吗？不是", True),
+    ("北京至上海有直飞航班,对吗?答:有", True),
+    ("北京至上海没有直飞航班，是真的吗？机场回应：没有，机场已核实", False),
+    ("北京至上海有直飞航班？机场回应：有，机场已经核实", True),
+    ("北京至上海有直飞航班？机场回应：没有，机场已核实", False),
+    ("北京至上海有直飞航班？机场回应：没有，广州机场关闭的消息仍在核实", False),
+    ("北京至上海有直飞航班？机场回应：没有，机场仍在核实上海至北京的航班情况", False),
+    ("北京至上海有直飞航班？机场回应：有，机场正在核实航站楼关闭的消息", True),
+    ("北京至上海有直飞航班？机场回应：有，机场正在核实该消息", None),
+    ("北京至上海有直飞航班，消息属实吗", None),
+    ("北京至上海有直飞航班，是吗", None),
+    ("北京至上海有直飞航班，消息属实吗？", None),
+    ("北京至上海没有直飞航班，是吗？", None),
+    ("北京至上海有直飞航班，真的吗？机场回应：尚未核实", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场仍在核实", None),
+    ("北京至上海没有直飞航班?机场回应:有,机场仍在核实", None),
+    ("北京至上海有直飞航班，是吗？机场回应：有，机场正在核实中", None),
+    ("北京至上海有直飞航班，消息属实吗？机场回应：没有，机场尚未核实", None),
+    ("北京至上海有直飞航班？答：有，民航局仍在进一步核实", None),
+    ("北京至上海有直飞航班？机场回应：没有，机场对该消息仍在核实", None),
+    ("北京至上海有直飞航班，消息属实吗？上海至北京没有直飞航班", None),
+])
+def test_route_tail_and_verification_status(tier, confidence, negative, repeat_title, snippet, direct):
+    claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
+    source = replace(_result(snippet, snippet if repeat_title else "航班公告"), source_tier=tier, source_name="机场")
+    result = _evaluate_route(claim, [source])
+    if direct is None:
+        assert (result.verdict, result.confidence, result.evidence) == ("insufficient", "low", [])
+        assert [gap.dimension for gap in result.evidence_gaps] == ["route"]
+    else:
+        verdict = "insufficient" if confidence == "low" else ("refuted" if negative == direct else "supported")
+        assert (result.verdict, result.confidence) == (verdict, confidence)
+        assert [item.url for item in result.evidence] == [source.url]
+        assert not result.evidence_gaps
+
+
 def test_explicit_mock_evidence_is_checked_against_its_own_raw_content():
     evidence = _result("周三免费开放。")
     original = _claim("市立博物馆周三免费参观", evidence)
