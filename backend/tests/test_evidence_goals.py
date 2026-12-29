@@ -36,18 +36,24 @@ def _claim(text, evidence, verdict="supported"):
     ("北京至上海有直飞航班", "航班公告", "北京至广州已开通直飞航班。", "route"),
     ("北京至上海有直飞航班", "航班公告", "北京至上海航线航班问题请咨询客服。", "route"),
     ("北京直飞上海的航班", "航班公告", "北京至广州已开通直飞航班。", "route"),
+    ("北京至上海有直飞航班", "航班公告", "北京至上海航线请咨询客服。北京至广州已开通直飞航班。", "route"),
 ])
 @pytest.mark.parametrize("verdict", ["supported", "refuted", "conflicting"])
-def test_missing_property_only_annotates_gap(claim, title, snippet, dimension, verdict):
+def test_missing_property_records_gap_and_guards_direct_flights(claim, title, snippet, dimension, verdict):
     evidence = _result(snippet, title)
     original = _claim(claim, evidence, verdict)
     checked = apply_evidence_goals([original], RetrievalBundle(query=claim, canonical_results=(evidence,)))[0]
-    # A pattern miss flags a missing proof; it never re-adjudicates the claim.
-    assert checked.verdict == original.verdict
-    assert checked.confidence == original.confidence
-    assert checked.truth_probability == original.truth_probability
-    assert checked.correction == original.correction
-    assert checked.evidence == original.evidence
+    if dimension == "route":
+        assert (checked.verdict, checked.confidence, checked.evidence) == ("insufficient", "low", [])
+        assert checked.truth_probability is None and checked.probability_basis is None
+        assert checked.correction is None
+        assert original.notes not in checked.notes
+    else:
+        assert checked.verdict == original.verdict
+        assert checked.confidence == original.confidence
+        assert checked.truth_probability == original.truth_probability
+        assert checked.correction == original.correction
+        assert checked.evidence == original.evidence
     assert checked.evidence_gaps[0].dimension == dimension
     assert checked.evidence_gaps[0].suggested_queries
     ClaimResult.model_validate(checked.model_dump())
@@ -269,7 +275,7 @@ def test_route_grammar_is_excluded_from_city_endpoints(destination, expected_gap
     checked = apply_evidence_goals([_claim(claim, evidence)],
                                    RetrievalBundle(query=claim, canonical_results=(evidence,)),
                                    {"e1": f"远桥市机场开通至{destination}的直飞航线。"})[0]
-    assert checked.verdict == "supported"
+    assert checked.verdict == ("insufficient" if expected_gap else "supported")
     assert bool(checked.evidence_gaps) == expected_gap
 
 

@@ -1128,6 +1128,15 @@ def test_context_challenges_cover_all_labels_and_nonempty_uncertainty():
     assert all(snapshot.metadata["annotation_rationale"] for snapshot in snapshots)
 
 
+def test_terminal_opening_cannot_establish_a_direct_flight():
+    snapshot = next(s for s in iter_snapshots(CONTEXT_CHALLENGE_DIR)
+                    if s.case_id == "context_006_nonempty_unknown_route")
+    result, = _replay_one(snapshot)
+    assert (result["verdict"], result["confidence"], result["evidence"]) == ("insufficient", "low", [])
+    assert "缺少对应起讫地点" in result["notes"]
+    assert "判定为成立" not in result["notes"]
+
+
 def test_context_challenge_development_baseline():
     selected = [snapshot for snapshot in iter_snapshots(CONTEXT_CHALLENGE_DIR) if snapshot.metadata["evaluation_split"] == "development"]
     report = evaluate_batch(selected, [_replay_one(snapshot) for snapshot in selected])

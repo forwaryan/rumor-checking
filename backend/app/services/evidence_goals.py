@@ -143,9 +143,13 @@ def _content_covers(claim: str, dimension: str, result: SearchResult, body: str)
     route_claim = re.sub(r"(?:已经|现已|已|正式)?(?:开通|开设|新增)|已经|目前|(?:国际)?机场", "", claim)
     route = re.search(r"([\u4e00-\u9fffA-Za-z]{2,12})(?:至|到|飞往|[-—])([\u4e00-\u9fffA-Za-z]{2,12}?)(?=的|有|已|开|直飞|航|每|$)", route_claim)
     route = route or re.search(r"([\u4e00-\u9fffA-Za-z]{2,12}?)(?:有|可以)?直飞([\u4e00-\u9fffA-Za-z]{2,12}?)(?=的|航班|每|$)", route_claim)
-    if route and not all(endpoint.removeprefix("从") in text for endpoint in route.groups()):
-        return False
-    return bool(_ROUTE_CONTENT.search(text))
+    if not route:
+        return bool(_ROUTE_CONTENT.search(text))
+    endpoints = tuple(endpoint.removeprefix("从") for endpoint in route.groups())
+    return any(
+        _ROUTE_CONTENT.search(sentence) and all(endpoint in sentence for endpoint in endpoints)
+        for sentence in re.split(r"[。！？!?；;\n]", text)
+    )
 
 
 def evidence_gaps_for_claim(claim: str, results: list[SearchResult], bodies: dict[str, str] | None = None) -> list[EvidenceGap]:
@@ -162,18 +166,7 @@ def apply_evidence_goals(
     claims: list[ClaimResult], bundle: RetrievalBundle | None, bodies: dict[str, str] | None = None,
     raw_evidence: list[EvidenceItem] | None = None,
 ) -> list[ClaimResult]:
-    """Annotate missing evidence dimensions; never adjudicate.
-
-    The dimension detectors below are keyword/regex probes over a handful of
-    domains (admission prices, transit fares, direct flight routes). They are
-    good enough to *flag* that the cited evidence never speaks to a property the
-    claim asserts, and to seed a follow-up query for it — but a pattern miss is
-    not proof of a missing proof. So a gap only ever adds ``evidence_gaps`` plus
-    a note; the verdict, correction and probability stay exactly as the rule or
-    LLM judge left them. ``refine_evidence_gaps`` keys off the annotation, so the
-    gap-driven re-retrieval loop still runs, and the judge gets another look with
-    better evidence instead of being overridden by a regex.
-    """
+    """Flag missing attributes and require route evidence for direct-flight verdicts."""
     available = list(bundle.canonical_results) if bundle else []
     if raw_evidence is not None:
         available = [SearchResult(case_id="request_mock", query="", result_id=f"request-{index}",
@@ -190,6 +183,13 @@ def apply_evidence_goals(
         gaps = evidence_gaps_for_claim(claim.claim, selected, bodies)
         updates: dict = {"evidence_gaps": gaps}
         if gaps:
-            updates["notes"] = f"{claim.notes} 证据缺口：{' '.join(gap.description for gap in gaps)}"
+            notes = claim.notes
+            if claim.evidence and any(gap.dimension == "route" for gap in gaps):
+                # A terminal notice can match the airport without establishing the route.
+                # Discard the original rationale along with its unsupported citations.
+                updates.update(verdict="insufficient", confidence="low", evidence=[], correction=None,
+                               truth_probability=None, probability_basis=None)
+                notes = "现有材料不足以核实该航线。"
+            updates["notes"] = f"{notes} 证据缺口：{' '.join(gap.description for gap in gaps)}"
         guarded.append(claim.model_copy(update=updates))
     return guarded
