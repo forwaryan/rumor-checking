@@ -1505,6 +1505,13 @@ def _undated_injury_total(
             "均含轻微伤。声明未给出截止时间，需核实两份通报的原始出处。", [a, b])
 
 
+def _is_planned_action(event: str) -> bool:
+    # A planning word in an object name does not make the action a plan.
+    return not _OBJECT_ACTION.match(event) and any(
+        _OBJECT_ACTION.match(event[marker.end():]) for marker in _PLANNED.finditer(event)
+    )
+
+
 def _has_event_object(text: str, event: str) -> bool:
     return bool(re.search(
         rf"{re.escape(event)}(?:业务|服务)?(?=$|[，,：:、\s]|并|和|或|{_REPLY_JOIN}|{_EVENT_NOUN_SUFFIX})", text
@@ -2676,7 +2683,7 @@ class VerdictEngine:
                 or subject.endswith("医院") and any(role in text for role in ("校方", "该校", "该学校")))
 
     @staticmethod
-    def _bind_event_report_denials(clauses: list[str], subject: str, event: str, verb: str) -> None:
+    def _bind_event_report_denials(clauses: list[str], subject: str, event: str, *, planned: bool) -> None:
         # Resolve the whole proposition before testing for independent stances.
         # In 并未开通夜诊的消息不实 the denial applies to the negative report.
         when = r"(?:随后|此后|之后|接着)?"
@@ -2694,8 +2701,11 @@ class VerdictEngine:
         if role:
             speaker = rf"(?:{speaker}|{role}|{actor})"
         reply = rf"{when}(?P<speaker>{speaker})?(?:明确|正式)?(?:否认|辟谣)了?{reference}"
+        # A plan is itself the proposition. Keep its wording (including 已
+        # in 已计划) and separate only the negation that applies to it.
+        modifiers = rf"(?P<negative>{_EVENT_NEGATION})?" if planned else _EVENT_MODIFIERS
         report = re.compile(
-            rf"{when}(?P<actor>{actor}){_EVENT_MODIFIERS}(?P<event>.+?)的?{_REPORT_HEAD}"
+            rf"{when}(?P<actor>{actor}){modifiers}(?P<event>.+?)的?{_REPORT_HEAD}"
             rf"(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
         )
         followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
@@ -2728,10 +2738,11 @@ class VerdictEngine:
                 antecedents.add(name)
             # The report and its speaker are antecedents even for a different
             # action. Only the claimed action and object can supply a stance.
+            reported = proposition['event'].replace("了", "")
             relevant = (
                 proposition['actor'] == subject
-                and proposition['event'].startswith(verb)
-                and _has_event_object(proposition['event'].replace("了", ""), event)
+                and reported.startswith(event)
+                and _has_event_object(reported, event)
             )
             if relevant and name and not is_role and name != subject:
                 continue
@@ -2774,8 +2785,9 @@ class VerdictEngine:
         parts = []
         start = 0
         action = _OBJECT_ACTION.match(event)
-        if action and _REPORT_REFERENCE.search(text):
-            VerdictEngine._bind_event_report_denials(clauses, subject, event, action[1])
+        planned = _is_planned_action(event)
+        if (action or planned) and _REPORT_REFERENCE.search(text):
+            VerdictEngine._bind_event_report_denials(clauses, subject, event, planned=planned)
         confirmation = re.compile(
             rf"(?:随后|此后|之后|接着)?{re.escape(subject)}(?:随后|此后|之后|接着)?"
             r"(?:再次|重新|明确)?(?:确认|证实)(?:已|已经)?"
@@ -3185,10 +3197,9 @@ class VerdictEngine:
                             else:
                                 selected += "，消息不实"
                         segment = selected if subject in selected else subject + selected
-                # A denial of the completed action cannot refute a claim
-                # about a plan for that action through shared terms alone.
-                planned_report = _PLANNED.search(event) and _REPORT_REFERENCE.search(segment)
-                strict_object = (_OBJECT_ACTION.match(event) or planned_report) and not generic_event
+                # A plan needs the full predicate even after the report and
+                # its denial have been reduced to an independent assertion.
+                strict_object = (_OBJECT_ACTION.match(event) or _is_planned_action(event)) and not generic_event
                 if strict_object:
                     segment = segment.replace("了", "")
                 assertion = self._direct_event_segment(segment, subject, event, event_pattern)

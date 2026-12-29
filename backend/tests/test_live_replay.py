@@ -571,6 +571,26 @@ def test_denied_completed_event_does_not_refute_a_plan(tier):
         _check_institution_claim(claim, f'{claim}的消息不实', tier, 'refuted')
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, event, role', [
+    ('清河医院', '开通夜诊', '院方'),
+    ('清河大学', '开放琴房', '校方'),
+    ('清河诊所', '开通夜诊', '诊所方'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+def test_denied_plan_preserves_proposition_polarity(tier, subject, event, role, negative):
+    for plan in ('计划', '正在筹备', '已计划'):
+        predicate = plan + event
+        claim = subject + ('没有' if negative else '') + predicate
+        confirmed = f'{subject}{predicate}，随后{subject}确认{predicate}的事实，'
+        for marker in ('', '没有', '并未'):
+            expected = 'supported' if negative != bool(marker) else 'refuted'
+            for ending in ('不实', f'并且{subject}否认该消息', f'，随后{role}否认该消息', '，随后否认该消息'):
+                snippet = f'{subject}{marker}{predicate}的消息{ending}'
+                _check_institution_claim(claim, snippet, tier, expected)
+                _check_institution_claim(claim, confirmed + snippet, tier, expected if marker else 'conflicting')
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
