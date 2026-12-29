@@ -2690,6 +2690,9 @@ class VerdictEngine:
             rf"(?P<event>{verb}.+?)的?{_REPORT_HEAD}(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
         )
         followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
+        # A resolved report may disappear from the stance text, but its actor
+        # remains an antecedent for later replies in the same sentence.
+        original = tuple(clauses)
         for index, clause in enumerate(clauses):
             proposition = report.fullmatch(clause.strip())
             if not proposition:
@@ -2703,9 +2706,13 @@ class VerdictEngine:
                     continue
                 clauses[index + 1] = ""
             if role and re.search(role, denial):
-                # The reply itself may contain an institution suffix, as in 该医院.
-                # Count only antecedents, keeping the current report's actor separate.
-                mentions = re.finditer(rf"{when}({actor})", "，".join(clauses[:index]))
+                # Remove role replies before matching names. The institution
+                # pattern can otherwise match only the 诊所 part of 诊所方.
+                prior = "，".join(original[:index])
+                prior = re.sub(
+                    rf"(^|，|{_REPLY_JOIN}){when}(?:{role})(?=(?:明确|正式)?(?:否认|辟谣))", r"\1", prior
+                )
+                mentions = re.finditer(rf"{when}({actor})", prior)
                 if any(m[1].endswith(endings) and m[1] != proposition['actor'] for m in mentions):
                     # Neither the disputed report nor an ambiguous reply supplies a stance.
                     clauses[index] = ""

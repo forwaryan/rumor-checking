@@ -464,6 +464,48 @@ def test_institution_role_denies_adjacent_report(
                 _check_institution_claim(claim, notice + snippet, tier, reversed_report)
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other, foreign, event, alternative, role, alias', [
+    ('清河医院', '南山医院', '南山诊所', '开通夜诊', '开通午诊', '院方', '该医院'),
+    ('清河大学', '南山大学', '南山医院', '开放琴房', '开放教室', '校方', '该学校'),
+    ('清河诊所', '南山诊所', '南山医院', '开通夜诊', '开通午诊', '该诊所', '本诊所'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('negated_report', [False, True])
+def test_resolved_reports_preserve_institution_antecedents(
+    tier, subject, other, foreign, event, alternative, role, alias, negative, negated_report,
+):
+    claim = subject + ('并未' if negative else '') + event
+    confirmed = f'{subject}{event}，随后{subject}确认{event}的事实，'
+    report = subject + ('并未' if negated_report else '') + event + '的消息，随后'
+    initial = 'refuted' if negative else 'supported'
+    reversed_report = 'supported' if negative != negated_report else 'refuted'
+    for prior in (
+        f'{other}{alternative}的消息不实',
+        f'{other}{alternative}的说法，随后否认该说法',
+        f'{other}{alternative}的传闻不实，随后{subject}{alternative}的消息不实',
+    ):
+        for speaker in (role, subject, ''):
+            snippet = f'{prior}，随后{report}{speaker}否认该消息'
+            if speaker == role:
+                _check_institution_claim(claim, snippet, tier, 'insufficient', cited=False)
+                _check_institution_claim(claim, confirmed + snippet, tier, initial)
+            else:
+                _check_institution_claim(claim, snippet, tier, reversed_report)
+
+    for prior in (
+        f'{foreign}{alternative}的消息不实',
+        f'{subject}{alternative}的消息不实',
+        f'{subject}{alternative}的消息，随后{alias}否认该消息',
+        f'{subject}{alternative}的消息并且{alias}否认该消息',
+        f'{subject}{alternative}的消息，随后{role}否认该消息',
+        f'{subject}{alternative}的消息并且{role}否认该消息',
+    ):
+        snippet = f'{prior}，随后{report}{role}否认该消息'
+        _check_institution_claim(claim, snippet, tier, reversed_report)
+        _check_institution_claim(claim, confirmed + snippet, tier, initial if negated_report else 'conflicting')
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
