@@ -205,6 +205,32 @@ def test_curated_covid19_health_rumor_replay_meets_initial_baseline(
     assert report.fever_score >= 0.125
 
 
+def test_source_tier_diagnostics_match_curated_claims_and_exclude_other_failures(
+    snapshots, cfever_snapshots, covid19_health_rumor_snapshots,
+):
+    cases = [
+        *snapshots, *iter_snapshots(HARD_DIR), *iter_snapshots(CONTEXT_CHALLENGE_DIR),
+        *cfever_snapshots, *covid19_health_rumor_snapshots,
+    ]
+    report = evaluate_batch(cases, [_replay_one(case) for case in cases])
+    diagnostic = "source_tier_limited_insufficient"
+    marked = {case["case_id"] for case in report.per_case if diagnostic in case["diagnostics"]}
+    for corpus, count in [(cfever_snapshots, 16), (covid19_health_rumor_snapshots, 7)]:
+        expected = {case.case_id for case in corpus if case.expected_claims[0]["verdict"] != "insufficient"}
+        assert len(expected) == count
+        assert marked.intersection(case.case_id for case in corpus) == expected
+    assert len(marked) == report.source_tier_limited_insufficient_count == 23
+    for case in report.per_case:
+        assert diagnostic not in case["failure_reasons"]
+        assert diagnostic not in case["scoring_failure_reasons"]
+        if case["case_id"] in marked:
+            assert "wrong_label" in case["scoring_failure_reasons"]
+    assert report.total_claims == 56
+    assert report.label_accuracy == report.fever_score == 0.5
+    assert report.evidence_accuracy == 1.0
+    assert report.confidence_accuracy == 0.875
+
+
 def test_behavior_fixtures_are_explicitly_marked_synthetic(snapshots):
     hard_snapshots = iter_snapshots(HARD_DIR)
     assert len(hard_snapshots) == 8
