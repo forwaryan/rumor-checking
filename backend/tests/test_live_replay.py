@@ -635,8 +635,16 @@ def test_aliases_preserve_plan_and_report_scope(tier, subject, other, verbs, obj
             statement = subject + predicate
             _check_institution_claim(claim, statement, tier, positive)
             _check_institution_claim(claim, statement + '以方便群众使用', tier, positive)
-            other_denial = f'，随后{subject}否认{plan}关闭{obj}的消息'
-            _check_institution_claim(claim, statement + other_denial, tier, positive)
+            targets = [
+                plan + '关闭' + obj, plan + '暂停' + obj, '计划关闭' + obj,
+                '正在筹备调整' + obj, '已安排' + obj,
+                subject + '暂停' + obj, other + '暂停' + obj, other + predicate,
+            ]
+            targets.extend(prefix + right + obj for prefix in ('计划', '正在筹备', '') if prefix != plan)
+            for target in targets:
+                _check_institution_claim(claim, statement + f'，随后{subject}否认{target}的消息', tier, positive)
+            for target in (predicate, subject + predicate):
+                _check_institution_claim(claim, statement + f'，随后{subject}否认{target}的消息', tier, denial)
             for unrelated in (other + predicate, statement + '服务平台', subject + plan + '关闭' + obj):
                 _check_institution_claim(claim, unrelated, tier, 'insufficient', cited=False)
             for ending in ('不实', f'，随后{subject}否认该消息'):

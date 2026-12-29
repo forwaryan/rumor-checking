@@ -1509,15 +1509,28 @@ _EVENT_PURPOSE = r"(?:以便|以方便|为方便|以利于|以满足)(?=.+)"
 _PLAN_ARRANGEMENT = r"的安排(?:属实|确实存在)?(?=$|[，,：:、\s]|并|且)"
 
 
+def _has_event_action(event: str) -> bool:
+    return bool(_OBJECT_ACTION.match(event)) or any(
+        event.startswith(verb) and len(event) > len(verb) for pair in _EVENT_ALIASES for verb in pair
+    )
+
+
+def _has_denied_action(target: str) -> bool:
+    # The broader follow-up vocabulary also takes plan and preparation prefixes.
+    if _has_event_action(target) or _OTHER_ACTION_WITH_OBJECT.fullmatch(target):
+        return True
+    return any(
+        _has_event_action(target[marker.end():]) or _OTHER_ACTION_WITH_OBJECT.fullmatch(target[marker.end():])
+        for marker in _PLANNED.finditer(target)
+    )
+
+
 def _plan_prefix(event: str) -> str:
     # A planning word in an object name does not make the action a plan.
-    if _OBJECT_ACTION.match(event) or any(event.startswith(pair) for pair in _EVENT_ALIASES):
+    if _has_event_action(event):
         return ""
     for marker in _PLANNED.finditer(event):
-        action = event[marker.end():]
-        if _OBJECT_ACTION.match(action) or any(
-            action.startswith(verb) and len(action) > len(verb) for pair in _EVENT_ALIASES for verb in pair
-        ):
+        if _has_event_action(event[marker.end():]):
             return event[:marker.end()]
     return ""
 
@@ -2814,7 +2827,7 @@ class VerdictEngine:
         start = 0
         action = _OBJECT_ACTION.match(event)
         planned = bool(_plan_prefix(event))
-        if (action or planned or any(event.startswith(pair) for pair in _EVENT_ALIASES)) and _REPORT_REFERENCE.search(text):
+        if (planned or _has_event_action(event)) and _REPORT_REFERENCE.search(text):
             VerdictEngine._bind_event_report_denials(clauses, subject, event, predicate, planned=planned)
         confirmation = re.compile(
             rf"(?:随后|此后|之后|接着)?{re.escape(subject)}(?:随后|此后|之后|接着)?"
@@ -2825,14 +2838,19 @@ class VerdictEngine:
             match = predicate.search(clause)
             # A denial of another object cannot qualify the preceding event,
             # even when it repeats the verb or names the notice publisher.
-            if (action or event_pattern) and (denied := re.search(r"(?:否认|辟谣)(.+)", clause)):
+            if (action or planned or event_pattern) and (denied := re.search(r"(?:否认|辟谣)(.+)", clause)):
                 obj = denied[1].replace("了", "")
                 if action and action[1] in obj and not _has_event_object(obj, event):
                     clauses[index] = ""
                     continue
-                # Sharing an object does not make a different action a denial
-                # of the preceding event (e.g. 设立门诊 versus 关闭门诊).
-                if event_pattern and not match and _OTHER_ACTION_WITH_OBJECT.fullmatch(obj):
+                # Match the whole denied predicate from its start. A shared
+                # object or an action inside a plan cannot retract the prior event.
+                actor = _LOCAL_INSTITUTION.match(obj) or ENTITY_PATTERN.match(obj)
+                target = obj[actor.end():] if actor else obj
+                target = re.sub(rf"^{_EVENT_MODIFIERS}", "", target)
+                if _has_denied_action(target) and (
+                    not predicate.match(target) or (not event_pattern and not _has_event_object(target, event))
+                ):
                     clauses[index] = ""
                     continue
             if not match:
