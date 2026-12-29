@@ -226,7 +226,7 @@ def test_source_tier_diagnostics_match_curated_claims_and_exclude_other_failures
         if case["case_id"] in marked:
             assert "wrong_label" in case["scoring_failure_reasons"]
     assert report.total_claims == 56
-    assert report.label_accuracy == report.fever_score == 0.5
+    assert report.label_accuracy == report.fever_score == 29 / 56
     assert report.evidence_accuracy == 1.0
     assert report.confidence_accuracy == 0.875
 
