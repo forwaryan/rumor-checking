@@ -38,7 +38,9 @@ _ALL_FLIGHTS_CANCELLED = re.compile(
     r")了?"
 )
 _ROUTE_TIME = re.compile(r"今天|今日|昨天|昨日|明天|明日|本周|本月|(?:\d{4}年)?\d{1,2}月\d{1,2}日")
-_ROUTE_REFERENCE = r"(?:该|此|上述|这条|这则|这一|相关|网传)?(?:消息|说法|传闻|信息|报道|传言|内容|情况|此事)?"
+_ROUTE_REPORT = r"(?:消息|说法|传闻|信息|报道|传言|内容|情况|答复|回答|回应)"
+_ROUTE_REFERENCE = rf"(?:该|此|上述|这条|这则|这一|相关|网传|这)?(?:{_ROUTE_REPORT}|此事|件事)?"
+_ROUTE_REPORT_SUFFIX = re.compile(rf"的?(?:{_ROUTE_REPORT}|一事)$")
 _ROUTE_PENDING = (
     r"(?:尚|还|仍|暂)?(?:未经|未|待|有待|需)(?:进一步)?(?:核实|证实|确认|查证)|"
     r"(?:仍然|仍|尚|还|正|目前)?在(?:进一步)?(?:核实|查证|确认)中?|"
@@ -216,13 +218,9 @@ def _disputes_previous_route(previous: str, clarification: str, pair: str) -> bo
         if before and after:
             return False
         target = re.sub(r"(?:是否属实|的(?:真实性|真伪))$", "", before or after).strip().removeprefix("关于")
-        if re.fullmatch(rf"{_ROUTE_REFERENCE}|(?:这|该|此)(?:件事|答复|回答|回应)", target):
+        if re.fullmatch(_ROUTE_REFERENCE, target):
             return True
-        # An open check on the existence of direct flights qualifies either
-        # answer, while a quoted assertion must match the answer's polarity.
-        if re.fullmatch(rf"{pair}(?:是否有|有没有)(?:直飞|直达|不经停)航班", _ROUTE_TIME.sub("", target)):
-            return _ROUTE_TIME.findall(previous) == _ROUTE_TIME.findall(target)
-        return _same_route_operation(previous, target, pair)
+        return _same_route_operation(previous, target, pair, allow_open_question=True)
     if _ROUTE_QUESTION.search(clarification):
         return False
     if _ROUTE_DISPUTE.match(clarification):
@@ -242,11 +240,13 @@ def _disputes_previous_route(previous: str, clarification: str, pair: str) -> bo
     return _same_route_operation(previous, target, pair)
 
 
-def _same_route_operation(previous: str, target: str, pair: str) -> bool:
-    # An explicit target must agree on direction, time and the actual operation.
+def _same_route_operation(previous: str, target: str, pair: str, *, allow_open_question: bool = False) -> bool:
+    # Normalize report labels before matching either an open question or an assertion.
     if _ROUTE_TIME.findall(previous) != _ROUTE_TIME.findall(target):
         return False
-    target = re.sub(r"(?:的)?(?:消息|说法|传闻|报道|一事|情况|信息)$", "", target)
+    target = _ROUTE_REPORT_SUFFIX.sub("", target).strip()
+    if allow_open_question and re.fullmatch(rf"{pair}(?:是否有|有没有)(?:直飞|直达|不经停)航班", _ROUTE_TIME.sub("", target)):
+        return True
     operations = []
     for event in (previous, target):
         event = _ROUTE_TIME.sub("", event)

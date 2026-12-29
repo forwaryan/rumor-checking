@@ -959,6 +959,37 @@ def test_route_verification_target_and_question_scope(tier, confidence, negative
     _assert_route_response(tier, confidence, negative, repeat_title, snippet, direct)
 
 
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("repeat_title", [False, True])
+@pytest.mark.parametrize("target,applies", [
+    ("北京至上海没有直飞航班的传言", True), ("北京至上海没有直飞航班的传闻", True),
+    ("北京至上海没有直飞航班的消息", True), ("北京至上海没有直飞航班的说法", True),
+    ("北京至上海没有直飞航班的报道", True), ("北京至上海没有直飞航班的答复", True),
+    ("上述答复", True), ("上述回应", True), ("上述回答", True), ("这条答复是否属实", True),
+    ("该传言", True), ("上述说法", True), ("北京至上海是否有直飞航班的消息", True),
+    ("北京至上海有没有直飞航班的传言", True), ("北京至上海是否有直飞航班的说法是否属实", True),
+    ("上海至北京是否有直飞航班的消息", False), ("上海至北京没有直飞航班的传言", False),
+    ("北京至广州没有直飞航班的传闻", False), ("机场关闭的传言", False),
+    ("北京至上海有直飞航班的传言", False), ("明天北京至上海是否有直飞航班的消息", False),
+])
+@pytest.mark.parametrize("clarified", [False, True])
+def test_route_verification_reference_and_report_scope(tier, confidence, negative, repeat_title, target, applies, clarified):
+    snippet = f"北京至上海有直飞航班？机场回应：没有，机场表示仍在核实{target}"
+    if clarified:
+        snippet += "。机场澄清：北京至上海有直飞航班"
+    if applies or not clarified:
+        direct = True if clarified else None if applies else False
+        _assert_route_response(tier, confidence, negative, repeat_title, snippet, direct)
+    else:
+        claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
+        source = replace(_result(snippet, snippet if repeat_title else "航班公告"), source_tier=tier, source_name="机场")
+        result = _evaluate_route(claim, [source])
+        assert (result.verdict, result.confidence) == ("conflicting", "low" if confidence == "low" else "medium")
+        assert [item.url for item in result.evidence] == [source.url]
+        assert not result.evidence_gaps
+
+
 def test_explicit_mock_evidence_is_checked_against_its_own_raw_content():
     evidence = _result("周三免费开放。")
     original = _claim("市立博物馆周三免费参观", evidence)
