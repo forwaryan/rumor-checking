@@ -2358,16 +2358,16 @@ class VerdictEngine:
         assertions = []
         replies: dict[int, set[bool | None]] = {}
         addressed = set()
-        answering = False
+        separate_reply = False
         for index in range(0, len(parts), 2):
             clause = parts[index].strip()
             if not clause:
                 continue
             state = _OPERATION_PREDICATE.search(clause)
             if state:
-                if answering:
+                if separate_reply:
                     assertions.clear()
-                    answering = False
+                    separate_reply = False
                 assertions.append(index)
                 # A report attached to the predicate belongs to this assertion,
                 # just like a reply separated by a comma or a full stop.
@@ -2388,7 +2388,9 @@ class VerdictEngine:
             if not (denied or uncertain or _REPORT_CONFIRMATION.fullmatch(reply)):
                 assertions.clear()
                 continue
-            answering = True
+            # An embedded reply qualifies its own assertion without ending
+            # the sequence of antecedents available to 前者 and 后者.
+            separate_reply = state is None
             if state:
                 antecedent = index
             elif reference and len(assertions) >= 2:
