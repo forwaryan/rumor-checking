@@ -797,6 +797,73 @@ def test_route_question_title_only_provides_context_when_repeated_in_body(snippe
     assert bool(result.evidence_gaps) != cited
 
 
+@pytest.mark.parametrize("tier", ["S", "A", "B", "C"])
+@pytest.mark.parametrize("claim", ["北京至上海有直飞航班", "北京至上海没有直飞航班"])
+@pytest.mark.parametrize("snippet", [
+    "北京至上海没有航班？机场回应：有", "北京至上海没有航班?机场回应:有",
+    "北京至上海航班全部取消？机场回应：没有", "北京至上海航班全部取消?机场回应:没有",
+    "北京至上海直飞航班全部取消？机场回应：没有", "北京至上海所有航班已取消？有。",
+    "北京至上海有直飞航班，是真的吗？", "北京至上海没有直飞航班,是真的吗?",
+    "北京至上海航班全部取消，属实吗？", "北京至上海有直飞航班，真的？",
+    "北京至上海有直飞航班？机场回应：没有，随后机场否认北京至上海没有直飞航班",
+    "北京至上海没有直飞航班?机场回应:有,随后机场否认北京至上海有直飞航班",
+    "北京至上海有直飞航班？消息不实，随后机场否认北京至上海没有直飞航班",
+    "北京至上海没有直飞航班？消息不实，随后机场否认北京至上海有直飞航班",
+    "北京至上海有直飞航班？机场回应：没有航班，随后机场否认北京至上海没有航班",
+    "北京至上海没有航班？机场回应：没有，随后机场否认北京至上海没有航班",
+    "北京至上海有直飞航班，是真的吗？机场回应：尚未核实。",
+    "北京至上海有直飞航班，是真的吗？上海至北京有直飞航班。",
+    "北京至上海有直飞航班，是真的吗？机场回应：没有，随后机场否认北京至上海没有直飞航班",
+])
+def test_route_reply_scope_or_withdrawal_leaves_gap(tier, claim, snippet):
+    _assert_route_verdict(claim, snippet, tier, "insufficient", "low", False)
+
+
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("snippet,direct", [
+    ("北京至上海没有航班？机场回应：没有", False),
+    ("北京至上海航班全部取消？机场回应：属实", False),
+    ("北京至上海没有航班？机场回应：有直飞航班", True),
+    ("北京至上海有直飞航班，是真的吗？机场回应：没有", False),
+    ("北京至上海没有直飞航班,是真的吗?机场回应:有", True),
+    ("北京至上海有直飞航班？机场回应：没有，随后机场否认北京至上海有直飞航班", False),
+    ("北京至上海没有直飞航班？有，随后机场否认北京至上海没有直飞航班", True),
+    ("北京至上海有直飞航班？没有，随后机场否认上海至北京没有直飞航班", False),
+    ("北京至上海有直飞航班？没有，随后机场否认北京至广州没有直飞航班", False),
+    ("北京至上海有直飞航班？没有，随后机场否认今天北京至上海没有直飞航班", False),
+    ("北京至上海有直飞航班？没有，随后机场否认北京至上海没有航班", False),
+    ("北京至上海没有航班？没有，随后机场否认北京至上海没有直飞航班", False),
+])
+def test_route_reply_retains_confirmed_operation(tier, confidence, negative, snippet, direct):
+    claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
+    verdict = "insufficient" if confidence == "low" else ("refuted" if negative == direct else "supported")
+    _assert_route_verdict(claim, snippet, tier, verdict, confidence, True)
+
+
+@pytest.mark.parametrize("question", ["北京至上海有直飞航班，是真的吗？", "北京至上海没有直飞航班,是真的吗?"])
+@pytest.mark.parametrize("claim", ["北京至上海有直飞航班", "北京至上海没有直飞航班"])
+def test_route_reply_repeated_title_still_needs_answer(question, claim):
+    result = _evaluate_route(claim, [_result(question, question)])
+    assert (result.verdict, result.confidence, result.evidence) == ("insufficient", "low", [])
+    assert [gap.dimension for gap in result.evidence_gaps] == ["route"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("claim", ["北京至上海有直飞航班", "北京至上海没有直飞航班"])
+@pytest.mark.parametrize("snippet", [
+    "北京至上海没有航班？机场回应：有", "北京至上海航班全部取消?机场回应:没有",
+    "北京至上海有直飞航班，是真的吗？", "北京至上海有直飞航班？没有，随后机场否认北京至上海没有直飞航班",
+])
+def test_route_reply_does_not_affect_independent_sources(reverse, claim, snippet):
+    question = _result(snippet, snippet)
+    statement = replace(_result("北京至上海有直飞航班。", "航班公告"), result_id="e2", url="https://airport.example/notice")
+    result = _evaluate_route(claim, [statement, question] if reverse else [question, statement])
+    assert (result.verdict, result.confidence) == ("refuted" if "没有" in claim else "supported", "high")
+    assert [item.url for item in result.evidence] == [statement.url]
+    assert not result.evidence_gaps
+
+
 def test_explicit_mock_evidence_is_checked_against_its_own_raw_content():
     evidence = _result("周三免费开放。")
     original = _claim("市立博物馆周三免费参观", evidence)
