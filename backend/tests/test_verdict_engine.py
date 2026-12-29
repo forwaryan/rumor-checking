@@ -388,6 +388,50 @@ def test_followup_scope_after_another_object_or_actor(claim, snippet, tier, expe
     assert [e.url for e in results[0].evidence] == [item.url]
 
 
+@pytest.mark.parametrize(('claim', 'title', 'snippet', 'expected'), [
+    ('林海地铁正常运行', '公开信息', '林海地铁无法正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁未能正常运行。', 'refuted'),
+    ('林海地铁正常运行', '公开信息', '林海地铁不能正常运行。', 'refuted'),
+    ('林海地铁运行正常', '公开信息', '林海地铁运行正常。', 'supported'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '消息不实。', 'supported'),
+    ('北湾大学未开放琴房', '北湾大学未开放琴房？', '消息不实。', 'refuted'),
+    ('北湾大学开放琴房', '北湾大学开放琴房？', '消息不实。', 'refuted'),
+    ('北湾大学开放琴房', '北湾大学未开放琴房？', '消息尚未核实。', 'insufficient'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学未开放琴房预约系统。', 'insufficient'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学未开放琴房。', 'refuted'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学开放琴房，松江大学开放教室，前者消息不实。', 'refuted'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学开放琴房，松江大学开放教室，后者消息不实。', 'supported'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学开放琴房，松江大学开放琴房，前者消息不实。', 'refuted'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学未开放琴房，关闭教室，前者消息不实。', 'supported'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学未开放琴房，关闭教室，后者消息不实。', 'refuted'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学与松江大学分别未开放教室、琴房。', 'insufficient'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学与松江大学分别未开放琴房、教室。', 'refuted'),
+    ('北湾大学开放琴房', '公开信息', '北湾大学与松江大学分别开放教室、琴房。', 'insufficient'),
+    ('松江大学开放琴房', '公开信息', '北湾大学与松江大学分别未开放教室、琴房。', 'refuted'),
+    ('星岭公司没有招聘90人', '公开信息', '星岭公司招聘80人，并非招聘90人。', 'supported'),
+    ('星岭公司没有招聘90人', '公开信息', '星岭公司没有招聘90人，实际招聘80人。', 'supported'),
+    ('星岭公司招聘90人', '公开信息', '星岭公司招聘80人，并非招聘90人。', 'refuted'),
+    ('星岭公司招聘80人', '公开信息', '星岭公司招聘80人，东岭公司并非招聘90人。', 'supported'),
+    ('星岭公司招聘90人', '公开信息', '星岭公司招聘80人，东岭公司并非招聘90人。', 'conflicting'),
+    ('星岭公司招聘90人', '公开信息', '星岭公司招聘90人，东岭公司并非招聘90人。', 'supported'),
+    ('星岭公司招聘90人', '公开信息', '星岭公司并未招聘90人，东岭公司招聘90人。', 'refuted'),
+    ('星岭公司没有招聘90人', '公开信息', '星岭公司招聘90人，东岭公司并非招聘90人。', 'refuted'),
+])
+def test_polarity_review_boundaries(claim, title, snippet, expected):
+    item = EvidenceItem(
+        title=title, snippet=snippet, source_name='公开报道', source_tier='A',
+        url='https://example.com/notice', published_at='2026-01-02', relevance_reason='公开信息',
+    )
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[item]),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert results[0].verdict == expected
+    if expected != 'insufficient':
+        assert [e.url for e in results[0].evidence] == [item.url]
+
+
 @pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
     ('北川市教育局', '网传全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
     ('北川市教育局', '网传全面停课一个月消息不实，北川市所有中学下周正常上课。', 'insufficient'),

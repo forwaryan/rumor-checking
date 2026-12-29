@@ -1775,9 +1775,9 @@ class VerdictEngine:
                         )
                     elif expected.attribute == "recruitment":
                         # A denial of a different count cannot reverse the asserted count.
-                        counts = [m for m in _item_measurements(item)
-                                  if _same_measurement_relation(expected, m) and not m.bounded]
-                        if any(m.denied for m in counts):
+                        measurements = _item_measurements(item)
+                        counts = [m for m in measurements if _same_measurement_relation(expected, m) and not m.bounded]
+                        if any(m.denied for m in measurements if m.attribute == expected.attribute):
                             same = [m for m in counts if m.value == expected.value]
                             if not same and all(m.denied for m in counts):
                                 continue
@@ -2147,6 +2147,11 @@ class VerdictEngine:
         if _EVENT_UNCERTAIN.search(between):
             return ""
         if _EVENT_DENIAL.search(between):
+            # A longer object following a negated opening is a different predicate.
+            if event.startswith("开放") and re.match(r"[\u4e00-\u9fff]", tail) and not tail.startswith(
+                ("了", "的消息", "的说法", "的报道", "的传闻", "并", "后", "也", "和", "或")
+            ):
+                return ""
             before = _EVENT_DENIAL.sub("并未", before)
         # Resolve the scope of the assertion before discarding another action.
         action, _, rest = tail.replace(",", "，").partition("，")
@@ -2326,8 +2331,13 @@ class VerdictEngine:
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
         if event:
+            # Denying a negative question reverses its predicate, not the report's polarity.
+            segment_text = re.sub(
+                rf"{_EVENT_NEGATION}{re.escape(event)}[？?]。?\s*{_REPORT_REFERENCE.pattern}(?:不实|不属实)",
+                lambda _: event, segment_text,
+            )
             # A question can introduce a report denial, but cannot assert the event.
-            segment_text = re.sub(rf"[？?]。?(?={_REPORT_REFERENCE.pattern})", "，", segment_text)
+            segment_text = re.sub(rf"[？?]。?\s*(?={_REPORT_REFERENCE.pattern})", "，", segment_text)
             segment_text = re.sub(r"[^。！？!?；;\n]*[？?]", "", segment_text)
             # Keep a directly adjacent report reference with the assertion.
             segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
@@ -2382,16 +2392,35 @@ class VerdictEngine:
                             for pair in _EVENT_ALIASES if event[:2] in pair for action in pair
                         ):
                             continue
-                # Resolve an ordered reference against the two adjacent propositions.
+                # 分别 assigns each object to one actor, unlike a shared 均未.
+                if "分别" in segment and event.startswith("开放"):
+                    names, _, predicates = segment.partition("分别")
+                    actors = re.split(r"和|与|及|、", names)
+                    opening = re.fullmatch(rf"(?P<neg>{_EVENT_NEGATION})?开放(?P<objects>[^，,]+)", predicates)
+                    if opening and subject in actors and len(actors) > 1:
+                        objects = opening["objects"].split("、")
+                        if len(actors) != len(objects) or objects[actors.index(subject)] != event[2:]:
+                            continue
+                        segment = subject + (opening["neg"] or "") + event
+                # Resolve an ordered reference before a change of actor ends the scope.
                 parts = re.split(r"[，,]", segment)
                 if len(parts) == 3 and (reference := _ORDERED_DENIAL.fullmatch(parts[2].strip())):
                     first, second = parts[:2]
-                    if (event in first) != (event in second):
-                        if (event in first) == (reference[1] == "前者"):
-                            parts[2] = "消息不实"
+                    first_match = subject in first and event in first
+                    second_match = event in second and (subject in second or (
+                        subject in first and not ENTITY_PATTERN.search(second.partition(event)[0])
+                    ))
+                    if first_match != second_match:
+                        if first_match == (reference[1] == "前者"):
+                            selected = first if first_match else second
+                            prefix, _, suffix = selected.partition(event)
+                            if _EVENT_DENIAL.search(prefix):
+                                selected = _EVENT_DENIAL.sub("", prefix) + event + suffix
+                            else:
+                                selected += "，消息不实"
+                            segment = selected if subject in selected else subject + selected
                         else:
-                            parts.pop()
-                        segment = "，".join(parts)
+                            segment = "，".join(parts[:2])
                 assertion = self._direct_event_segment(segment, subject, event, event_pattern)
                 if not assertion:
                     previous_unconfirmed = subject in segment and event in segment and bool(
@@ -2422,7 +2451,7 @@ class VerdictEngine:
             polarity_text = haystack
             if _OPERATION_STATUS.search(haystack) and any(_OPERATION_STATUS.fullmatch(term) for term in claim_terms):
                 polarity_text = _OPERATION_STATUS.sub("", haystack)
-                if re.search(rf"{_EVENT_NEGATION}{_OPERATION_STATUS.pattern}", haystack):
+                if re.search(rf"(?:{_EVENT_NEGATION}|未能|无法|不能|不再){_OPERATION_STATUS.pattern}", haystack):
                     polarity_text += "并未"
             evidence_is_negative = self._contains_evidence_refutation(polarity_text)
             if free_price_claim:
@@ -2669,7 +2698,9 @@ class VerdictEngine:
                              if measurement.value != expected.value and not measurement.denied]
                 if (expected.attribute == "recruitment" and same and all(m.denied for m in same)
                         and len(claim_measurements) == 1 and different):
-                    # An explicit denial and its replacement agree on the rejected count.
+                    # A denied count supports the corresponding negative claim.
+                    if expected.denied:
+                        continue
                     corrections.append(item)
                     differing.append(item)
                     continue
