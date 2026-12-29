@@ -280,6 +280,48 @@ def _scoring_snapshot(claims):
     )
 
 
+@pytest.mark.parametrize("tiers, verdict, confidence, marked", [
+    (["B"], "insufficient", "low", True),
+    (["B", "C"], "conflicting", "low", True),
+    (["C"], "insufficient", "low", True),
+    (["B", "A"], "insufficient", "low", False),
+    (["S"], "insufficient", "low", False),
+    (["B"], "insufficient", "medium", False),
+    (["B"], "refuted", "low", False),
+    ([], "insufficient", "low", False),
+    ([None], "insufficient", "low", False),
+    (["B", "S"], "insufficient", "low", False),
+])
+def test_tier_diagnostic_requires_known_low_tier_citations(tiers, verdict, confidence, marked):
+    evidence = [{"url": f"https://example.org/{index}"} for index in range(len(tiers))]
+    expected = {"claim": "A", "verdict": "supported", "evidence": evidence}
+    snapshot = _scoring_snapshot([expected])
+    snapshot.retrieval_results = [
+        dict(item, source_tier=tier) if tier else item
+        for item, tier in zip(evidence, tiers, strict=True)
+    ]
+    actual = dict(expected, verdict=verdict, confidence=confidence)
+    report = evaluate_batch([snapshot], [[actual]])
+    assert report.source_tier_limited_insufficient_count == int(marked)
+    assert ("source_tier_limited_insufficient" in report.per_case[0]["diagnostics"]) == marked
+
+
+def test_tier_diagnostic_ignores_ambiguous_citations_and_counts_claims_once_each():
+    evidence = [{"url": "https://example.org/news"}]
+    claims = [{"claim": name, "verdict": "refuted", "evidence": evidence} for name in ("A", "B")]
+    snapshot = _scoring_snapshot(claims)
+    snapshot.retrieval_results = [dict(evidence[0], source_tier="B")]
+    actuals = [dict(claim, verdict="insufficient", confidence="low") for claim in claims]
+    report = evaluate_batch([snapshot], [actuals])
+    assert report.source_tier_limited_insufficient_count == 2
+    assert report.per_case[0]["diagnostics"] == ["source_tier_limited_insufficient"]
+
+    snapshot.retrieval_results.append(dict(evidence[0], source_tier="S"))
+    report = evaluate_batch([snapshot], [actuals])
+    assert report.source_tier_limited_insufficient_count == 0
+    assert report.per_case[0]["diagnostics"] == []
+
+
 def _snapshot_with_copied_url(reverse, *, shared_origin):
     fixture = Path(__file__).resolve().parents[2] / "evals/live_replay/context_challenge"
     snapshot = load_snapshot(fixture / "context_007_same_scope_quantity.json")

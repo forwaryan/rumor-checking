@@ -395,6 +395,10 @@ def main() -> int:
         print(f"  High-trust evidence:{report.high_trust_evidence_rate:>6.2%}")
         print(f"  Dated evidence:    {report.dated_evidence_rate:.2%}")
         print(f"  Fresh evidence:    {freshness}")
+        print(
+            f"  Source-tier-limited insufficient: "
+            f"{report.source_tier_limited_insufficient_count} (non-scoring diagnostic)"
+        )
         vp = report_payload["verdict_path"]
         print(
             f"  Rule-fallback rate:{vp['rule_fallback_rate']:>7.2%} "
@@ -417,12 +421,17 @@ def main() -> int:
                 print(f"  {category}: {deltas['fever_score']:+.2%}")
         print("Per-case breakdown:")
         for case in report.per_case:
-            marker = "PASS" if not case["failure_reasons"] else "FAIL"
+            scoring_failures = case["scoring_failure_reasons"]
+            marker = "PASS" if not scoring_failures else "FAIL"
+            diagnostics = (
+                f" diagnostics={','.join(case['diagnostics'])}"
+                if case["diagnostics"] else ""
+            )
             print(
                 f"  [{marker}] {case['case_id']}: "
                 f"fever={case['fever_pass']}/{case['claims']} "
                 f"label={case['label_correct']}/{case['claims']} "
-                f"failures={','.join(case['failure_reasons']) or '-'}"
+                f"failures={','.join(scoring_failures) or '-'}{diagnostics}"
             )
 
     if not report.scored_snapshot_count:

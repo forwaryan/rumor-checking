@@ -33,6 +33,10 @@ EVIDENCE_GRANULARITY = "url"
 EVALUATION_PROTOCOL = "gold_claims_supplied_evidence"
 SOURCE_INDEPENDENCE_BASIS = "retrieval_origin_id_else_source_name"
 
+DECISIVE_VERDICTS = frozenset({"supported", "refuted", "conflicting"})
+SOURCE_TIER_LIMITED_INSUFFICIENT = "source_tier_limited_insufficient"
+NON_SCORING_DIAGNOSTIC_REASONS = frozenset({"no_high_trust_evidence", "undated_evidence", "stale_evidence"})
+
 COMPARABLE_METRICS = (
     "label_accuracy",
     "evidence_accuracy",
@@ -246,6 +250,7 @@ class EvalReport:
     source_independence_scored_claims: int = 0
     freshness_scored_evidence: int = 0
     unexpected_claim_count: int = 0
+    source_tier_limited_insufficient_count: int = 0
 
 
 def _ratio(values: list[bool | float]) -> float:
@@ -318,6 +323,8 @@ def _evidence_details(snapshot: EvalSnapshot, actual: dict) -> list[dict]:
         detail = {**item, **recorded}
         detail["origin_id"] = recorded.get("origin_id", "")
         detail["source_name"] = recorded.get("source_name", "")
+        # Only an explicit, uniquely matched tier can support the policy diagnostic.
+        detail["recorded_source_tier"] = recorded.get("source_tier")
         detail["source_tier"] = recorded.get("source_tier", "C")
         detail["published_at"] = recorded.get("published_at", "")
         details.append(detail)
@@ -338,6 +345,24 @@ def _category_report(scores: list[FeverScore]) -> dict[str, float | int]:
     }
 
 
+def _is_source_tier_limited_insufficient(
+    *,
+    expected_verdict: str,
+    actual_verdict: str,
+    actual_confidence: object,
+    evidence_details: list[dict],
+) -> bool:
+    """Flag a policy-compatible miss without inferring its sole cause."""
+    return (
+        expected_verdict in DECISIVE_VERDICTS
+        and actual_verdict != expected_verdict
+        and actual_verdict in {"insufficient", "conflicting"}
+        and actual_confidence == "low"
+        and bool(evidence_details)
+        and all(item["recorded_source_tier"] in ("B", "C") for item in evidence_details)
+    )
+
+
 def evaluate_batch(snapshots: list[EvalSnapshot], actual_results: list[list[dict]]) -> EvalReport:
     """Evaluate a batch of replayed snapshots against their expected outputs.
 
@@ -356,6 +381,7 @@ def evaluate_batch(snapshots: list[EvalSnapshot], actual_results: list[list[dict
     fresh_scores: list[bool] = []
     scores_by_category: dict[str, list[FeverScore]] = {}
     unexpected_claim_count = 0
+    source_tier_limited_count = 0
 
     for snapshot_index, snapshot in enumerate(snapshots):
         if is_quarantined(snapshot):
@@ -366,6 +392,7 @@ def evaluate_batch(snapshots: list[EvalSnapshot], actual_results: list[list[dict
             actuals_by_claim[_claim_key(actual)].append(actual)
         case_scores: list[FeverScore] = []
         failure_reasons: list[str] = []
+        claim_diagnostics: list[str] = []
         for expected in snapshot.expected_claims:
             matching_actuals = actuals_by_claim[_claim_key(expected)]
             if not matching_actuals:
@@ -428,6 +455,14 @@ def evaluate_batch(snapshots: list[EvalSnapshot], actual_results: list[list[dict
                 citation_precisions.append(1.0 if not expected_urls else 0.0)
 
             evidence_details = _evidence_details(snapshot, actual)
+            if _is_source_tier_limited_insufficient(
+                expected_verdict=expected.get("verdict", ""),
+                actual_verdict=actual.get("verdict", ""),
+                actual_confidence=actual.get("confidence", ""),
+                evidence_details=evidence_details,
+            ):
+                claim_diagnostics.append(SOURCE_TIER_LIMITED_INSUFFICIENT)
+                source_tier_limited_count += 1
             minimum_sources = int(evaluation.get("min_independent_sources", 0) or 0)
             if minimum_sources:
                 source_ids = set()
@@ -480,13 +515,22 @@ def evaluate_batch(snapshots: list[EvalSnapshot], actual_results: list[list[dict
         unexpected_claim_count += len(unexpected_claims)
         if unexpected_claims:
             failure_reasons.append("unexpected_claim")
+        deduped_failure_reasons = list(dict.fromkeys(failure_reasons))
+        diagnostics = [
+            reason for reason in deduped_failure_reasons if reason in NON_SCORING_DIAGNOSTIC_REASONS
+        ]
         per_case.append({
             "case_id": snapshot.case_id,
             "categories": _categories(snapshot),
             "claims": len(case_scores),
             "fever_pass": sum(1 for s in case_scores if s.fever_pass),
             "label_correct": sum(1 for s in case_scores if s.label_correct),
-            "failure_reasons": list(dict.fromkeys(failure_reasons)),
+            "failure_reasons": deduped_failure_reasons,
+            "scoring_failure_reasons": [
+                reason for reason in deduped_failure_reasons
+                if reason not in NON_SCORING_DIAGNOSTIC_REASONS
+            ],
+            "diagnostics": list(dict.fromkeys(diagnostics + claim_diagnostics)),
             "unexpected_claims": unexpected_claims,
         })
 
@@ -528,5 +572,6 @@ def evaluate_batch(snapshots: list[EvalSnapshot], actual_results: list[list[dict
         source_independence_scored_claims=len(source_independence_scores),
         freshness_scored_evidence=len(fresh_scores),
         unexpected_claim_count=unexpected_claim_count,
+        source_tier_limited_insufficient_count=source_tier_limited_count,
         **corpus_summary(snapshots),
     )
