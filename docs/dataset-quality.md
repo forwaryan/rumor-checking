@@ -59,13 +59,24 @@ CFEVER 转换器验证固定 dev 摘要，使用固定 seed 和主题轮转抽�
 
 ### 回放报告字段
 
-- `per_case[].failure_reasons` 保留原有计分失败和来源、日期诊断，供旧版报告读取。
-- `per_case[].scoring_failure_reasons` 记录标签、证据、置信度、独立来源及声明缺失或多出的验收失败。CLI 按此字段显示 `PASS` 或 `FAIL`。
+- `per_case[].failure_reasons` 包含计分失败和来源、日期诊断，供旧版报告读取。
+- `per_case[].scoring_failure_reasons` 记录标签、证据、置信度、独立来源、声明缺失或多出以及禁引命中等验收失败。CLI 按此字段显示 `PASS` 或 `FAIL`。
 - `per_case[].diagnostics` 展示 `no_high_trust_evidence`、`undated_evidence`、`stale_evidence` 和新增的 `source_tier_limited_insufficient`。例如 `seed_015_dateless_evidence` 显示 `[PASS]`，仍列出 `undated_evidence,stale_evidence`。
 
 当预期标签为 `supported`、`refuted` 或 `conflicting`，实际标签与预期不同且为 `insufficient/low` 或 `conflicting/low` 时，检查实际引用。至少有一条引用且每条都能唯一匹配到明确标为 B 或 C 的记录，才会标记 `source_tier_limited_insufficient`。缺失等级、无法绑定、无引用或混有 S/A 时均跳过。
 
 新增标记只出现在 `diagnostics` 中，每例去重。报告顶层 `source_tier_limited_insufficient_count` 按声明计数。原有 `wrong_label` 等计分失败照常保留，标签、证据、联合分数和置信度的计算方式保持原样。
+
+### 逐声明禁引 URL
+
+每条预期声明可在 `evaluation.forbidden_evidence_urls` 中列出该声明禁止引用的页面。旧快照可省略此字段，空数组也表示没有禁引限制。同一页面仍可用于其他声明。
+
+- 标注必须是数组。每项都必须是无首尾空白的有效 HTTP(S) URL，且与 `retrieval_results` 中的 URL 完全一致。同一页面身份不能重复标注，也不能与 `evidence` 或 `evidence_sets` 中任一允许证据组的页面重叠。非法标注会导致快照加载失败，回放 CLI 报出文件和字段并退出 2。
+- 校验重复、检查重叠和匹配实际引用时，都使用 [页面身份规则](../backend/app/services/retrieval_url.py)。规则统一协议和主机名大小写，忽略默认端口、`utm_*` 等跟踪参数和普通锚点，保留路径大小写、业务参数及其顺序和路由片段。
+- 对齐声明后，任一实际引用命中禁引页面，`failure_reasons` 和 `scoring_failure_reasons` 都会记录 `forbidden_citation`，该例显示 `FAIL`。禁引命中不计入 `diagnostics`。联合评分（`fever_score`）仍按标签和完整 URL 组计算，额外引用可能降低引用精度。
+- 任意正数 `--pass-threshold` 下，只要有一例命中禁引，CLI 就会列出对应样本 ID 并退出 1，即使联合评分达到门槛。默认阈值 0 只报告命中，正常完成回放时退出 0。
+
+在 [seed_013_subject_mismatch](../evals/live_replay/seed/seed_013_subject_mismatch.json) 中，星河科技的回应是允许证据，星海科技的裁员报道是禁引页面。若正确判为 `refuted` 并同时引用两篇报道，该例联合评分仍为 1/1，但会因主体错配触发 `forbidden_citation`。
 
 ## 命令
 

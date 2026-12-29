@@ -299,7 +299,8 @@ def main() -> int:
         "--pass-threshold",
         type=float,
         default=0.0,
-        help="Positive thresholds require this label-plus-URL-group score and no unexpected claims (default 0 = diagnostic)",
+        help="Positive thresholds require this label-plus-URL-group score, no unexpected claims, "
+             "and no forbidden citations (default 0 = diagnostic)",
     )
     args = parser.parse_args()
 
@@ -437,9 +438,16 @@ def main() -> int:
     if not report.scored_snapshot_count:
         print("no scoreable snapshots: all corpus snapshots are quarantined", file=sys.stderr)
         return 2
-    if args.pass_threshold > 0 and report.unexpected_claim_count:
-        print(f"acceptance failed: {report.unexpected_claim_count} unexpected claims", file=sys.stderr)
-        return 1
+    if args.pass_threshold > 0:
+        forbidden_cases = [
+            case["case_id"] for case in report.per_case if "forbidden_citation" in case["scoring_failure_reasons"]
+        ]
+        if forbidden_cases:
+            print(f"acceptance failed: forbidden_citation in {', '.join(forbidden_cases)}", file=sys.stderr)
+            return 1
+        if report.unexpected_claim_count:
+            print(f"acceptance failed: {report.unexpected_claim_count} unexpected claims", file=sys.stderr)
+            return 1
     if args.pass_threshold and report.fever_score < args.pass_threshold:
         print(
             f"FEVER {report.fever_score:.2%} below threshold {args.pass_threshold:.2%}",

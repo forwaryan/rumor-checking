@@ -52,6 +52,33 @@ def test_malformed_snapshots_fail_with_file_and_field(tmp_path, snapshot_payload
     assert str(path) in str(error.value)
 
 
+@pytest.mark.parametrize("forbidden, reason", [
+    ("https://bad.example/article", "must be an array"),
+    ([{}], "nonempty URL text"),
+    (["ftp://bad.example/article"], "valid HTTP"),
+    (["https://absent.example/article"], "absent from retrieval_results"),
+    (["https://a.com"], "overlaps allowed evidence"),
+    (["https://alt.example/article#paragraph"], "overlaps allowed evidence"),
+    (["https://bad.example/article", "https://bad.example/article"], "duplicate forbidden evidence URL"),
+    (["https://bad.example/article", "https://bad.example/article?utm_source=feed"], "duplicate forbidden evidence URL"),
+])
+def test_forbidden_evidence_urls_reject_ambiguous_or_unrecorded_annotations(
+    tmp_path, snapshot_payload, forbidden, reason,
+):
+    recorded = [
+        "https://alt.example/article", "https://alt.example/article#paragraph",
+        "https://bad.example/article", "https://bad.example/article?utm_source=feed", "ftp://bad.example/article",
+    ]
+    snapshot_payload["retrieval_results"].extend(
+        {"result_id": f"extra-{index}", "url": url} for index, url in enumerate(recorded)
+    )
+    snapshot_payload["expected_claims"][0].update(
+        evidence_sets=[[{"url": recorded[0]}]], evaluation={"forbidden_evidence_urls": forbidden},
+    )
+    with pytest.raises(ValueError, match=f"forbidden_evidence_urls.*{reason}"):
+        load_snapshot(_write_snapshot(tmp_path, snapshot_payload))
+
+
 def test_bad_json_is_not_silently_dropped(tmp_path):
     path = tmp_path / "broken.json"
     path.write_text("{broken", encoding="utf-8")

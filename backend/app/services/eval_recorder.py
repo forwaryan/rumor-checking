@@ -25,6 +25,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from backend.app.services.eval_snapshot_validation import validate_snapshot
+from backend.app.services.retrieval_url import retrieval_url_identity
 
 logger = logging.getLogger(__name__)
 
@@ -443,6 +444,10 @@ def evaluate_batch(snapshots: list[EvalSnapshot], actual_results: list[list[dict
 
             expected_confidence = str(expected.get("confidence", "")).strip()
             evaluation = expected.get("evaluation", {})
+            if forbidden_urls := evaluation.get("forbidden_evidence_urls"):
+                forbidden_identities = {retrieval_url_identity(url) for url in forbidden_urls}
+                if any(retrieval_url_identity(url) in forbidden_identities for url in actual_urls):
+                    failure_reasons.append("forbidden_citation")
             if expected_confidence and evaluation.get("score_confidence", True):
                 confidence_correct = str(actual.get("confidence", "")).strip() == expected_confidence
                 confidence_scores.append(confidence_correct)

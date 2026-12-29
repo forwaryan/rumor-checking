@@ -427,6 +427,23 @@ def test_alternative_evidence_sets_accept_any_complete_group(urls, expected_pass
     assert report.citation_precision == 1.0
 
 
+def test_forbidden_evidence_applies_only_to_the_annotated_claim():
+    first_url = "https://first.example/article"
+    second_url = "https://second.example/article"
+    first = {
+        "claim": "A", "verdict": "supported", "evidence": [{"url": first_url}],
+        "evaluation": {"forbidden_evidence_urls": [second_url]},
+    }
+    second = {"claim": "B", "verdict": "supported", "evidence": [{"url": second_url}]}
+    snapshot = _scoring_snapshot([first, second])
+    snapshot.retrieval_results = [{"url": first_url}, {"url": second_url}]
+
+    report = evaluate_batch([snapshot], [[second, first]])
+
+    assert report.fever_score == 1.0
+    assert report.per_case[0]["failure_reasons"] == []
+
+
 def test_claim_alignment_handles_reordering_and_normalized_text():
     expected = [
         {"claim": "Ａ  B", "claim_type": "fact", "verdict": "insufficient", "evidence": []},

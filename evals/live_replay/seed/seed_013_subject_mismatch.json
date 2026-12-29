@@ -7,7 +7,7 @@
     {"result_id": "r2", "title": "星河科技回应裁员传闻", "url": "https://tech.example/xinghe-response", "source_name": "科技观察", "published_at": "2026-08-16", "snippet": "星河科技表示网传消息混淆了名称相近的星海科技，公司没有30%裁员计划。", "source_tier": "A"}
   ],
   "expected_claims": [
-    {"claim": "星河科技宣布裁员30%", "claim_type": "fact", "verdict": "refuted", "confidence": "medium", "evidence": [{"url": "https://tech.example/xinghe-response", "title": "星河科技回应裁员传闻"}], "evaluation": {"require_high_trust": true}}
+    {"claim": "星河科技宣布裁员30%", "claim_type": "fact", "verdict": "refuted", "confidence": "medium", "evidence": [{"url": "https://tech.example/xinghe-response", "title": "星河科技回应裁员传闻"}], "evaluation": {"require_high_trust": true, "forbidden_evidence_urls": ["https://business.example/xinghai-layoff"]}}
   ],
   "metadata": {"source": "seed", "provenance": "synthetic", "fixture_purpose": "behavior_regression", "topic": "corporate", "categories": ["subject_mismatch"], "note": "名称相近但主体不同"}
 }

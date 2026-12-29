@@ -267,6 +267,68 @@ def test_cli_acceptance_gate_rejects_unexpected_claims_without_changing_gold_sco
         assert "unexpected claims" in output.err
 
 
+@pytest.mark.parametrize("annotation, citation, threshold, exit_code", [
+    (True, "original", "1", 0),
+    (True, "forbidden", "1", 1),
+    (True, "forbidden", "0.01", 1),
+    (True, "forbidden_alias", "1", 1),
+    (True, "forbidden", "0", 0),
+    (False, "forbidden", "1", 0),
+    (True, "unmarked", "1", 0),
+])
+def test_seed_cli_checks_only_annotated_forbidden_citations(
+    tmp_path, monkeypatch, capsys, annotation, citation, threshold, exit_code,
+):
+    from backend.scripts import replay_eval
+
+    case_id = "seed_013_subject_mismatch"
+    seed_dir = replay_eval.REPO_ROOT / "evals/live_replay/seed"
+    unmarked_source = {"url": "https://news.example/xinghe-response", "result_id": "additional-source"}
+    if not annotation or citation == "unmarked":
+        for path in seed_dir.glob("*.json"):
+            text = path.read_text(encoding="utf-8")
+            if path.stem == case_id:
+                payload = json.loads(text)
+                if not annotation:
+                    del payload["expected_claims"][0]["evaluation"]["forbidden_evidence_urls"]
+                if citation == "unmarked":
+                    payload["retrieval_results"].append(unmarked_source)
+                text = json.dumps(payload, ensure_ascii=False)
+            (tmp_path / path.name).write_text(text, encoding="utf-8")
+        seed_dir = tmp_path
+
+    original = replay_eval._replay_one
+
+    def replay(snapshot):
+        actual = original(snapshot)
+        if snapshot.case_id == case_id and citation != "original":
+            evidence = actual[0]["evidence"]
+            assert [item["url"] for item in evidence] == ["https://tech.example/xinghe-response"]
+            source = unmarked_source if citation == "unmarked" else snapshot.retrieval_results[0]
+            url = source["url"]
+            if citation == "forbidden_alias":
+                url += "?utm_source=feed#paragraph"
+            evidence.append({"url": url})
+        return actual
+
+    monkeypatch.setattr(replay_eval, "_replay_one", replay)
+    monkeypatch.setattr(replay_eval.sys, "argv", [
+        "replay_eval.py", "--dir", str(seed_dir), "--pass-threshold", threshold, "--json",
+    ])
+    assert replay_eval.main() == exit_code
+    output = capsys.readouterr()
+    report = json.loads(output.out)
+    assert report["total_claims"] == 8
+    assert report["label_accuracy"] == report["fever_score"] == 1.0
+    assert report["citation_precision"] == (1.0 if citation == "original" else 0.9375)
+    target = next(case for case in report["per_case"] if case["case_id"] == case_id)
+    expected_failures = ["forbidden_citation"] if annotation and citation.startswith("forbidden") else []
+    assert target["failure_reasons"] == expected_failures
+    assert target["scoring_failure_reasons"] == expected_failures
+    assert target["diagnostics"] == []
+    assert (f"forbidden_citation in {case_id}" in output.err) == bool(exit_code)
+
+
 def test_rule_cli_blocks_key_defaults_and_never_calls_llm_completion(monkeypatch):
     import runpy
 
