@@ -22,7 +22,7 @@ from backend.app.services.entity_anchor import (
     extract_subject_anchors,
     text_contains_subject_mismatch,
 )
-from backend.app.services.evidence_goals import apply_evidence_goals
+from backend.app.services.evidence_goals import apply_evidence_goals, is_direct_flight_claim, route_evidence
 from backend.app.services.llm_verdict import llm_judge_claims
 from backend.app.services.page_fetcher import fetch_page_snippets
 from backend.app.services.production_halt import evaluate_production_halt
@@ -1768,6 +1768,7 @@ class VerdictEngine:
         supporting: list[EvidenceItem] = []
         refuting: list[EvidenceItem] = []
         relevant: list[EvidenceItem] = []
+        direct_flight = is_direct_flight_claim(claim_text)
         for item in evidence_pool:
             item_text = f"{item.title} {item.snippet} {item.source_name}"
             if text_contains_subject_mismatch(
@@ -1787,6 +1788,10 @@ class VerdictEngine:
             ):
                 if not (item.source_tier in HIGH_TRUST_SOURCE_TIERS and self._contains_evidence_refutation(haystack)):
                     continue
+            # Filter each source before aggregation so an unrelated route cannot create a conflict.
+            route_signals = route_evidence(claim_text, item.snippet) if direct_flight else None
+            if direct_flight and route_signals is None:
+                continue
             segment_text = f"{item.title}。{item.snippet}" if item.snippet else item.title or item_text
             if event and subject_anchors and item.source_tier in HIGH_TRUST_SOURCE_TIERS:
                 segment_text = self._split_returned_denial(segment_text, subject_anchors[0].lower(), event)
@@ -1805,6 +1810,9 @@ class VerdictEngine:
                 event_pattern=event_pattern,
                 operation_target=operation_target,
             )
+            if route_signals and any(route_signals):
+                matched_segment = True
+                segment_supports, segment_refutes = route_signals
             if matched_segment:
                 if len(claim_measurements) == 1:
                     expected = claim_measurements[0]
