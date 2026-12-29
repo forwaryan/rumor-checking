@@ -899,6 +899,44 @@ def test_completion_question_boundaries(snippet, expected):
     test_explicit_subject_needs_event_and_local_polarity('远山公司已经完成收购长河银行', snippet, expected)
 
 
+@pytest.mark.parametrize('punctuation', ['，是真的吗？', ',是真的吗?', '，这是真的吗?', ',是否属实？'])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize(('answer', 'positive_result', 'negative_result'), [
+    ('', 'insufficient', 'insufficient'),
+    ('消息不实', 'refuted', 'supported'),
+    ('消息属实', 'supported', 'refuted'),
+    ('消息尚未核实', 'insufficient', 'insufficient'),
+    ('海川公司否认该消息', 'insufficient', 'insufficient'),
+    ('远山公司否认已完成收购青河银行的消息', 'insufficient', 'insufficient'),
+    ('交易尚未完成', 'refuted', 'refuted'),
+    ('消息不实，远山公司已完成收购长河银行', 'conflicting', 'supported'),
+    ('消息尚未核实，远山公司尚未完成收购长河银行', 'refuted', 'refuted'),
+])
+def test_completion_followup_scope(punctuation, negative, answer, positive_result, negative_result):
+    proposition = f'远山公司{"尚未" if negative else "已"}完成收购长河银行'
+    expected = negative_result if negative else positive_result
+    test_explicit_subject_needs_event_and_local_polarity(
+        '远山公司已经完成收购长河银行', proposition + punctuation + answer, expected,
+    )
+
+
+@pytest.mark.parametrize(('title', 'snippet', 'expected'), [
+    ('远山公司已完成收购长河银行', '是真的吗？消息不实', 'refuted'),
+    ('远山公司尚未完成收购长河银行', '该消息是否属实？消息不实', 'supported'),
+    ('公开信息', '网传远山公司已完成收购长河银行，属实吗？消息不实', 'refuted'),
+    ('公开信息', '远山公司已完成收购青河银行，是真的吗？消息不实', 'insufficient'),
+    ('公开信息', '海川公司已完成收购长河银行，是真的吗？消息不实', 'insufficient'),
+    ('公开信息', '远山公司已完成收购长河银行，远山公司已完成收购青河银行，是真的吗？消息不实', 'supported'),
+    ('公开信息', '远山公司已完成收购长河银行，是真的吗？消息不实，海川公司已完成收购青河银行', 'refuted'),
+    ('公开信息', '远山公司已完成收购长河银行，是真的吗？消息不实，远山公司已完成收购青河银行，是真的吗？消息属实', 'refuted'),
+    ('公开信息', '远山公司已完成收购长河银行，是真的吗？远山公司已完成收购长河银行', 'supported'),
+    ('公开信息', '远山公司已完成收购长河银行，是真的吗？消息尚未核实。远山公司已完成收购长河银行', 'supported'),
+    ('公开信息', '远山公司已完成收购长河银行，另一笔交易属实吗？消息不实', 'supported'),
+])
+def test_completion_followup_boundaries(title, snippet, expected):
+    test_explicit_subject_needs_event_and_local_polarity('远山公司已经完成收购长河银行', snippet, expected, title)
+
+
 @pytest.mark.parametrize(('title', 'snippet', 'tier', 'expected'), [
     ('云杉学校开放食堂？', '消息不实。', 'A', 'refuted'),
     ('云杉学校开放食堂？', '消息不实。', 'B', 'insufficient'),

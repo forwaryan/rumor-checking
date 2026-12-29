@@ -2763,6 +2763,13 @@ class VerdictEngine:
         if completion:
             # Preserve the question boundary, including the title/body separator.
             segment_text = re.sub(r"[？?]。?\s*", "？", segment_text)
+            # A verification follow-up questions the immediately preceding proposition.
+            # Keep its polarity and answer on the same path as a direct question.
+            segment_text = re.sub(
+                rf"(?<={re.escape(completion['object'])})[，,。]\s*"
+                rf"(?:这|此|{_COMPLETION_REPORT})?(?:是真的吗|属实吗|是否属实)？",
+                "？", segment_text,
+            )
             speaker = self._completion_speaker(completion["actor"])
             target = self._completion_target(completion)
             # Join only after the transaction, never after an unrelated title.
