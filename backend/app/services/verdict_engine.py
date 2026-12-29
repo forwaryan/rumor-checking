@@ -878,6 +878,10 @@ _DRAFT_NOTICE = re.compile(r"^(?:的)?(?:通知|通告|公告|方案|文件|决�
 _OBJECT_ACTION = re.compile(r"^(暂停办理|停止办理|开通|暂停|增设|开放|关闭|取消|邀请|收购|投资).+$")
 _COMPLETION_CLAIM = re.compile(r"(?P<actor>.+?)(?:已经|已|业已|正式)?完成(?P<action>收购|并购|合并|转让|交割|交易|签约|接管)(?P<object>.+)")
 _COMPLETION_REPORT = rf"(?:这一{_REPORT_HEAD}|{_REPORT_REFERENCE.pattern})"
+_COMPLETION_TIME = r"(?:随后|之后|此前|近日|目前|现已|已|已经|曾|再次|随即|当日|当天|今日|昨天|昨日|刚刚)?"
+_COMPLETION_MODIFIER = r"(?:正式|明确|公开|郑重|坚决|直接|当即|严正|明确地|正式地)?(?:予以)?"
+_COMPLETION_REPLY = rf"{_COMPLETION_TIME}{_COMPLETION_MODIFIER}"
+_COMPLETION_VERB = r"(?:否认|辟谣|确认|证实)"
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
 
@@ -2116,7 +2120,7 @@ class VerdictEngine:
         # clarification in scope before choosing a stance.
         negative = r"(?:尚未|并未|未能|未|没有|否认(?:已|已经)?)完成"
         result = ""
-        if re.fullmatch(rf"(?:目前|至今|仍|还|明确|公开)*{negative}", state):
+        if re.fullmatch(rf"(?:目前|至今|仍|还)?{_COMPLETION_REPLY}{negative}", state):
             result = "并未" + claim[0]
         elif re.fullmatch(r"(?:确认|证实|宣布|目前|现|已|已经|业已|正式|顺利|成功)*完成", state):
             if not re.search(r"网传|传闻|传言|据传", segment[:match.start()]):
@@ -2139,10 +2143,10 @@ class VerdictEngine:
             # Active and passive replies share the same reference and polarity.
             # An explicit agent after 被 must be the actor of this transaction.
             reply = re.fullmatch(
-                rf"(?:对(?:此|{_COMPLETION_REPORT}))?(?:已|已经|明确|公开|予以)*(?P<active>否认|辟谣|确认|证实)"
+                rf"(?:对(?:此|{_COMPLETION_REPORT}))?{_COMPLETION_REPLY}(?P<active>{_COMPLETION_VERB})"
                 rf"(?:了?{_COMPLETION_REPORT})?"
-                rf"|{_COMPLETION_REPORT}(?:已|已经)?(?:被|遭到?)(?:{speaker})?(?:明确|公开|予以)*"
-                rf"(?P<passive>否认|辟谣|确认|证实)", clause
+                rf"|{_COMPLETION_REPORT}{_COMPLETION_TIME}(?:被|遭到?)(?:{speaker})?"
+                rf"{_COMPLETION_MODIFIER}(?P<passive>{_COMPLETION_VERB})", clause
             )
             if reply:
                 verb = reply["active"] or reply["passive"]
@@ -2156,7 +2160,7 @@ class VerdictEngine:
                 result = claim[0]
                 continue
             if re.fullmatch(rf"{reference}(?:目前|至今|仍|还)*{negative}", clause) or re.fullmatch(
-                rf"(?:明确|公开)?{negative}{re.escape(action + obj)}", clause
+                rf"{_COMPLETION_REPLY}{negative}{re.escape(action + obj)}", clause
             ):
                 return "并未" + claim[0]
             if re.fullmatch(rf"{reference}(?:目前|现)?(?:已|已经|正式|顺利)+完成", clause):
@@ -2419,7 +2423,7 @@ class VerdictEngine:
             speaker = self._completion_speaker(completion["actor"])
             segment_text = re.sub(
                 rf"[。！!；;](?={speaker}(?:对(?:此|{_COMPLETION_REPORT})|回应称|表示|称|"
-                rf"(?:明确|公开|已|已经)?(?:否认|辟谣|确认|证实)))",
+                rf"{_COMPLETION_REPLY}{_COMPLETION_VERB}))",
                 "，", segment_text
             )
         if school_closure:

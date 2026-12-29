@@ -459,6 +459,47 @@ def test_completion_reference_voice_and_scope(prefix, reference, reply, expected
     test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected)
 
 
+@pytest.mark.parametrize('prefix', ['', '网传'])
+@pytest.mark.parametrize('modifier', ['正式', '明确', '公开', '郑重', '坚决'])
+@pytest.mark.parametrize(('time', 'reference'), [('', '这一消息'), ('已', '该消息'), ('已经', '上述说法'), ('随后', '此消息')])
+@pytest.mark.parametrize(('reply', 'expected'), [
+    ('远山公司{time}{modifier}否认{ref}', 'refuted'),
+    ('{ref}{time}被远山公司{modifier}否认', 'refuted'),
+    ('远山公司{time}{modifier}确认{ref}', 'supported'),
+    ('{ref}{time}被远山公司{modifier}证实', 'supported'),
+])
+def test_completion_reply_modifiers(prefix, modifier, time, reference, reply, expected):
+    claim = '远山公司已经完成收购长河银行'
+    clarification = reply.format(time=time, modifier=modifier, ref=reference)
+    snippet = f'{prefix}远山公司已完成收购长河银行，{clarification}。'
+    test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected)
+
+
+@pytest.mark.parametrize('prefix', ['', '网传'])
+@pytest.mark.parametrize(('reply', 'expected'), [
+    ('这一消息已被远山公司正式否认', 'refuted'),
+    ('公司回应称：已正式否认这一消息', 'refuted'),
+    ('该公司正式予以否认', 'refuted'),
+    ('远山公司已正式否认了上述说法', 'refuted'),
+    ('远山公司正式否认已完成收购长河银行', 'refuted'),
+    ('远山公司尚未正式否认这一消息', 'unchanged'),
+    ('该消息未被远山公司正式否认', 'unchanged'),
+    ('远山公司没有正式否认这一消息', 'unchanged'),
+    ('海川公司正式否认这一消息', 'unchanged'),
+    ('这一消息已被海川公司正式否认', 'unchanged'),
+    ('远山公司正式否认另一项交易的消息', 'unchanged'),
+    ('该公司正式否认高管离职，消息不实', 'unchanged'),
+    ('远山公司正式证实这一消息', 'supported'),
+    ('该消息已被远山公司正式确认', 'supported'),
+])
+def test_completion_reply_modifier_scope(prefix, reply, expected):
+    claim = '远山公司已经完成收购长河银行'
+    snippet = f'{prefix}远山公司已完成收购长河银行，{reply}。'
+    if expected == 'unchanged':
+        expected = 'insufficient' if prefix else 'supported'
+    test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected)
+
+
 @pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
     ('北川市教育局', '网传全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
     ('北川市教育局', '网传全面停课一个月消息不实，北川市所有中学下周正常上课。', 'insufficient'),
