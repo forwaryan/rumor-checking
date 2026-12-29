@@ -2673,7 +2673,18 @@ class VerdictEngine:
         when = r"(?:随后|此后|之后|接着)?"
         actor = rf"(?:{ENTITY_PATTERN.pattern}|{_LOCAL_INSTITUTION.pattern})"
         reference = rf"(?:这一{_REPORT_HEAD}|{_REPORT_REFERENCE.pattern})"
-        reply = rf"{when}(?:{re.escape(subject)})?(?:明确|正式)?(?:否认|辟谣)了?{reference}"
+        # A role can stand for the named speaker only when its institution
+        # is unique among the preceding mentions of that kind.
+        roles = (
+            (("医院", "卫生院"), r"院方|[该本]院|[该本]医院"),
+            (("大学", "学校", "中学", "小学", "职校"), r"校方|[该本]校|[该本]学校|[该本]大学"),
+            (("诊所",), r"诊所方|[该本]诊所"),
+        )
+        endings, role = next(((names, label) for names, label in roles if subject.endswith(names)), ((), ""))
+        speaker = re.escape(subject)
+        if role:
+            speaker += rf"|{role}"
+        reply = rf"{when}(?:{speaker})?(?:明确|正式)?(?:否认|辟谣)了?{reference}"
         report = re.compile(
             rf"{when}(?P<actor>{actor})(?P<negative>{_EVENT_NEGATION})?"
             rf"(?P<event>{verb}.+?)的?{_REPORT_HEAD}(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
@@ -2683,13 +2694,22 @@ class VerdictEngine:
             proposition = report.fullmatch(clause.strip())
             if not proposition:
                 continue
-            if not proposition['denial']:
+            denial = proposition['denial']
+            if not denial:
                 if index + 1 == len(clauses):
                     continue
-                following = clauses[index + 1].strip()
-                if not followup.fullmatch(following):
+                denial = clauses[index + 1].strip()
+                if not followup.fullmatch(denial):
                     continue
                 clauses[index + 1] = ""
+            if role and re.search(role, denial):
+                # The reply itself may contain an institution suffix, as in 该医院.
+                # Count only antecedents, keeping the current report's actor separate.
+                mentions = re.finditer(rf"{when}({actor})", "，".join(clauses[:index]))
+                if any(m[1].endswith(endings) and m[1] != proposition['actor'] for m in mentions):
+                    # Neither the disputed report nor an ambiguous reply supplies a stance.
+                    clauses[index] = ""
+                    continue
             if proposition['actor'] != subject or not _has_event_object(proposition['event'].replace("了", ""), event):
                 clauses[index] = ""
                 continue

@@ -431,20 +431,52 @@ def test_denied_report_without_prior_confirmation(tier, negative, ending):
         _check_institution_claim(claim, snippet, tier, expected)
 
 
-def _check_institution_claim(claim, snippet, tier, expected):
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other, event, alternative, roles', [
+    ('清河医院', '南山医院', '开通夜诊', '开通午诊', ('院方', '该院', '该医院')),
+    ('清河大学', '南山大学', '开放琴房', '开放教室', ('校方', '该校', '该学校')),
+    ('清河诊所', '南山诊所', '开通夜诊', '开通午诊', ('诊所方', '该诊所', '本诊所')),
+])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('negated_report', [False, True])
+@pytest.mark.parametrize('suffix', ['的消息', '的说法', '的传闻'])
+def test_institution_role_denies_adjacent_report(
+    tier, subject, other, event, alternative, roles, negative, negated_report, suffix,
+):
+    claim = subject + ('并未' if negative else '') + event
+    confirmed = f'{subject}{event}，随后{subject}确认{event}的事实，'
+    report = subject + ('并未' if negated_report else '')
+    initial = 'refuted' if negative else 'supported'
+    reversed_report = 'supported' if negative != negated_report else 'refuted'
+    for speaker in (subject, '', *roles):
+        for separator in ('，随后', '并且'):
+            reply = f'{suffix}{separator}{speaker}否认该消息'
+            snippet = report + event + reply
+            _check_institution_claim(claim, snippet, tier, reversed_report)
+            _check_institution_claim(claim, confirmed + snippet, tier, initial if negated_report else 'conflicting')
+            _check_institution_claim(claim, confirmed + report + alternative + reply, tier, initial)
+            # A second institution of the same kind makes the role ambiguous.
+            notice = f'{other}发布通告，随后'
+            if speaker in roles:
+                _check_institution_claim(claim, notice + snippet, tier, 'insufficient', cited=False)
+                _check_institution_claim(claim, confirmed + notice + snippet, tier, initial)
+            else:
+                _check_institution_claim(claim, notice + snippet, tier, reversed_report)
+
+
+def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
     snapshot = SimpleNamespace(raw_input=claim, expected_claims=[dict(claim=claim)], retrieval_results=[row])
-    if tier in ('B', 'C'):
+    if tier in ('B', 'C') or expected == 'insufficient':
         expected = 'conflicting' if expected == 'conflicting' else 'insufficient'
         confidence = 'low'
     else:
         confidence = 'high' if tier == 'S' and expected != 'conflicting' else 'medium'
+    citations = [(row['url'], tier, snippet)] if cited else []
     for actual in _direct_and_replay(snapshot):
         assert (actual['verdict'], actual['confidence']) == (expected, confidence)
-        assert [(e['url'], e['source_tier'], e['snippet']) for e in actual['evidence']] == [
-            (row['url'], tier, snippet)
-        ]
+        assert [(e['url'], e['source_tier'], e['snippet']) for e in actual['evidence']] == citations
 
 
 def _check_institution_reply(snippet, expected):
