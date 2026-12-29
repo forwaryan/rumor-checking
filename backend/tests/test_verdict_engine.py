@@ -108,6 +108,10 @@ def _result(
     ('清河医院恢复门诊', '清河医院恢复门诊，南山诊所并未恢复门诊。', 'supported'),
     ('清河医院恢复门诊', '清河医院原计划恢复门诊，目前尚未恢复门诊。', 'refuted'),
     ('清河医院开通夜诊', '清河医院发布通知，南山诊所开通夜诊，随后并未开通夜诊。', 'insufficient'),
+    ('清河医院开通夜诊', '清河医院发布通知，南山诊所并未开通夜诊，随后已开通夜诊。', 'insufficient'),
+    ('清河医院开通夜诊', '清河医院开通夜诊，南山诊所开通夜诊，随后并未开通夜诊。', 'supported'),
+    ('清河医院开通夜诊', '清河医院发布通知，南山诊所开通夜诊，随后清河医院并未开通夜诊。', 'refuted'),
+    ('清河医院开通夜诊', '清河医院发布通知，南山诊所开通夜诊，清河医院开通夜诊，随后并未开通夜诊。', 'conflicting'),
     ('清河医院开通夜诊', '清河医院开通了夜诊。', 'supported'),
     ('清河医院开通夜诊', '清河医院开通夜诊预约平台。', 'insufficient'),
     ('清河医院恢复门诊', '清河医院拟于下月恢复门诊。', 'insufficient'),
@@ -935,6 +939,103 @@ def test_completion_followup_scope(punctuation, negative, answer, positive_resul
 ])
 def test_completion_followup_boundaries(title, snippet, expected):
     test_explicit_subject_needs_event_and_local_polarity('远山公司已经完成收购长河银行', snippet, expected, title)
+
+
+@pytest.mark.parametrize(('claim', 'sources', 'expected', 'indices'), [
+    ('青松大学开放阅览室', ['青松大学开放阅览室，青松大学并未开放阅览室。'], 'conflicting', [0]),
+    ('青松大学并未开放阅览室', ['青松大学没有开放阅览室，青松大学开放阅览室。'], 'conflicting', [0]),
+    ('青松大学开放阅览室', ['青松大学开放阅览室，青松大学并未开放阅览室。',
+                       '青松大学开放阅览室。'], 'conflicting', [0, 1]),
+    ('青松大学开放阅览室', ['青松大学开放阅览室，青松大学并未开放阅览室。',
+                       '青松大学并未开放阅览室。'], 'conflicting', [0, 1]),
+    ('青松医院开设夜诊', ['青松医院开设夜诊，白石医院发布公告，青松医院否认开设夜诊。'], 'conflicting', [0]),
+    ('青松医院开设夜诊', ['青松医院开设夜诊，白石医院否认开设夜诊。'], 'supported', [0]),
+    ('青松医院开设夜诊', ['青松医院并未开设夜诊，白石医院开设夜诊。'], 'refuted', [0]),
+    ('青松医院开设夜诊', ['青松医院开设夜诊。', '青松医院发布公告，白石医院并未开设夜诊。'], 'supported', [0]),
+    ('青松医院开设夜诊', ['青松医院并未开设夜诊。', '青松医院发布公告，白石医院开设夜诊。'], 'refuted', [0]),
+    ('青松医院开设夜诊', ['青松医院开设夜诊。', '青松医院并未开设夜诊。'], 'conflicting', [1, 0]),
+    ('青松医院开设夜诊', ['青松医院开设夜诊，青松医院辟谣。'], 'refuted', [0]),
+    ('青松医院开设夜诊', ['网传青松医院开设夜诊，青松医院否认开设夜诊。'], 'refuted', [0]),
+    ('青松医院恢复夜诊', ['网传青松医院恢复夜诊。青松医院并未恢复夜诊。'], 'refuted', [0]),
+    ('青松大学并未停课', ['青松大学停课，青松大学并未停课。'], 'conflicting', [0]),
+    ('青松大学举办讲座', ['青松大学举行讲座，青松大学没有举办讲座。'], 'conflicting', [0]),
+    ('青松大学举办讲座', ['青松大学举行讲座，青松大学否认举办讲座的消息。'], 'refuted', [0]),
+    ('青松大学停课', ['青松大学停课，青松大学发布公告，明确否认停课。'], 'conflicting', [0]),
+    ('青松大学停课', ['青松大学停课，否认停课。'], 'conflicting', [0]),
+    ('青松大学停课', ['青松大学停课，校方明确表示没有停课。'], 'conflicting', [0]),
+    ('青松大学停课', ['青松大学并未停课，随后明确表示停课。'], 'conflicting', [0]),
+    ('青松大学停课', ['青松大学停课，白石大学发布公告，明确否认停课。'], 'supported', [0]),
+    ('青松大学停课', ['青松大学刚刚宣布停课，青松大学发布其他消息，校方明确否认。'], 'supported', [0]),
+    ('青松大学停课', ['青松大学发布公告，院方明确否认停课。'], 'insufficient', []),
+    ('青松大学停课', ['青松大学停课，院方明确否认停课。'], 'supported', [0]),
+    ('青松大学停课', ['青松大学停课，院方明确否认停课的消息。'], 'supported', [0]),
+    ('青松大学停课', ['青松大学停课，校方明确否认停课的消息。'], 'refuted', [0]),
+    ('青松医院恢复夜诊', ['青松医院恢复夜诊，校方明确否认恢复夜诊的消息。'], 'supported', [0]),
+    ('青松医院恢复夜诊', ['青松医院恢复夜诊，院方明确否认恢复夜诊的消息。'], 'refuted', [0]),
+    ('青松医院恢复夜诊', ['青松医院恢复夜诊，校方明确否认恢复夜诊。'], 'supported', [0]),
+    ('青松医院恢复夜诊', ['青松医院恢复夜诊，院方明确否认恢复夜诊。'], 'conflicting', [0]),
+])
+def test_independent_event_stances(claim, sources, expected, indices):
+    items = [EvidenceItem(
+        title='公开信息', snippet=text, source_name='公开报道', source_tier='A',
+        url=f'https://example.com/{i}', published_at='2026-01-02', relevance_reason='公开信息',
+    ) for i, text in enumerate(sources)]
+    result = VerdictEngine()._evaluate_fact_claim(
+        claim_text=claim, evidence_pool=items, subject_anchors=[claim[:4]],
+    )
+    assert result[0] == expected
+    assert [item.url for item in result[3]] == [items[i].url for i in indices]
+
+
+@pytest.mark.parametrize(('claim', 'title', 'body', 'publisher', 'expected'), [
+    ('某演员在颁奖会上宣布退役', '某演员工作室发布声明', '网传“颁奖会宣布退役”为不实信息。',
+     '某演员工作室', 'refuted'),
+    ('青松中学将在2026年8月整月停课', '青松中学已正常开课', '青松中学整月停课传闻不实。',
+     '青松教育报', 'refuted'),
+    ('青松医院开设夜诊', '青松医院开设夜诊', '青松医院并未开设夜诊。', '青松医院', 'conflicting'),
+    ('青松医院开设夜诊', '青松医院并未开设夜诊', '白石医院开设夜诊。', '青松医院', 'refuted'),
+    ('青松医院开设夜诊', '青松医院开设夜诊', '白石医院否认开设夜诊。', '青松医院', 'supported'),
+])
+def test_title_and_body_cite_one_url(claim, title, body, publisher, expected):
+    item = EvidenceItem(
+        title=title, snippet=body, source_name=publisher, source_tier='A',
+        url='https://example.com/notice', published_at='2026-01-02', relevance_reason='公开信息',
+    )
+    results, _, _ = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[item]),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )
+    assert (results[0].verdict, results[0].confidence) == (expected, 'medium')
+    assert [e.url for e in results[0].evidence] == [item.url]
+
+
+@pytest.mark.parametrize(('snippet', 'expected'), [
+    ('青松大学停课，院方否认停课，校方明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，院方否认停课，校方明确否认停课的消息。', 'refuted'),
+    ('院方否认停课，青松大学停课，校方明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，校方明确否认停课的消息，院方否认停课。', 'refuted'),
+    ('青松大学停课，院方否认停课，青松大学明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，校方否认了该消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，校方明确否认停课。', 'conflicting'),
+    ('青松大学停课，校方明确否认停课的消息，院方否认停课。', 'refuted'),
+    ('青松大学停课，院方否认停课，院方明确否认停课的消息。', 'supported'),
+    ('青松大学停课，院方否认停课，校方否认收费。', 'supported'),
+    ('青松大学停课，院方否认停课，白石大学明确否认停课的消息。', 'supported'),
+    ('青松大学停课，院方否认停课，青松大学附属医院明确否认停课的消息。', 'supported'),
+    ('青松大学停课，院方否认停课，青松大学附属医院否认停课，校方明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，否认停课的消息。', 'supported'),
+])
+def test_intervening_speaker_keeps_named_qualification(snippet, expected):
+    claim = '青松大学停课'
+    item = EvidenceItem(title='公告', snippet=snippet, source_name='公开报道', source_tier='A',
+                        url='https://example.org/notice', published_at='2026-01-02', relevance_reason='原文')
+    result = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[item]),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )[0][0]
+    assert (result.verdict, result.confidence, result.evidence) == (expected, 'medium', [item])
 
 
 @pytest.mark.parametrize(('title', 'snippet', 'tier', 'expected'), [
@@ -2326,7 +2427,7 @@ def test_non_fact_claims_get_insufficient():
 def _supporting_item(*, title: str, published_at: str | None, tier: str = "A") -> EvidenceItem:
     return EvidenceItem(
         title=title,
-        url=f"https://news.example.com/{title}",
+        url=f"https://news.example.com/{published_at}/{title}",
         source_name="财经日报",
         published_at=published_at,
         snippet=title,
@@ -2345,6 +2446,28 @@ def _refuting_item(*, title: str, published_at: str, tier: str = "A") -> Evidenc
         relevance_reason="直接相关的否定证据。",
         source_tier=tier,
     )
+
+
+@pytest.mark.parametrize(('snippet', 'verdict'), [
+    ('青松大学停课。', 'supported'), ('青松大学并未停课。', 'refuted'),
+    ('青松公司招聘400人。', 'supported'),
+])
+def test_repeated_url_does_not_raise_confidence(snippet, verdict):
+    claim = snippet.replace('并未', '').rstrip('。')
+    item = _supporting_item(title='公开信息', published_at='2026-03-01').model_copy(update={'snippet': snippet})
+    duplicate = item.model_copy(update={'title': '报道', 'published_at': '2026-03-02'})
+    other = duplicate.model_copy(update={'url': 'https://example.com/independent'})
+    for sources, confidence, urls in [
+        ([item, duplicate], 'medium', [item.url]),
+        ([item, duplicate, other], 'high', [item.url, other.url]),
+    ]:
+        result = VerdictEngine().evaluate(
+            request=AnalyzeRequest(raw_input=claim, mock_evidence=sources),
+            event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+            claims=[ClaimItem(claim=claim, claim_type='fact')],
+        )[0][0]
+        assert (result.verdict, result.confidence) == (verdict, confidence)
+        assert [e.url for e in result.evidence] == urls
 
 
 def test_time_sensitive_claim_surfaces_newest_supporting_evidence_first():

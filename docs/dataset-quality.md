@@ -50,7 +50,7 @@ CFEVER 转换器验证固定 dev 摘要，使用固定 seed 和主题轮转抽�
 
 规则引擎只允许 S/A 级证据支撑决定性结论（`HIGH_TRUST_SOURCE_TIERS={"S","A"}`）。B 级材料可以提供相关线索，但仅凭这些材料无法达到系统对来源权威性的要求。即使文本直接支持或反驳声明，规则也会保留低置信度结果，避免把相关性当成事实确认。评测保留原有 gold 标签和 `source_tier`，不得通过改标、提升来源等级或放宽门槛提高分数。
 
-当前 56 例规则回放中，标签与 URL 组联合命中 30 例，`hard_001` 因交易尚未完成判为 `refuted/medium`，证据准确率为 100%，置信度命中 22/24。`context_challenge` 中 `context_006` 通过，航站楼公告缺少指定航线信息，判为 `insufficient/low` 且无引用。该组共 7/8 通过，`context_003` 仍为 `conflicting/medium`。以下 23 例的保守输出符合来源策略，仍按原标签计分。
+当前 56 例规则回放中，标签和标签与 URL 组联合评分均为 33/56，证据准确率为 100%，置信度命中 24/24。`hard_001` 因交易尚未完成判为 `refuted/medium`。`hard_003`、`hard_007` 和 `context_003` 的标签由 `conflicting` 修正为 `refuted`。`context_006` 的航站楼公告缺少指定航线信息，判为 `insufficient/low` 且无引用。`context_challenge` 组共 8/8 通过。以下 23 例的保守输出符合来源策略，仍按原标签计分。
 
 - `cfever_curated` 的 16 例 `supported` 或 `refuted` 使用 B 级维基百科证据，均输出 `insufficient/low`。另 8 例上游 NEI 通过。
 - `covid19_health_rumor_curated` 的 7 例 `refuted` 使用 B 级证据。6 例输出 `insufficient/low`，81124 输出 `conflicting/low`。另 1 例 80840 通过。
