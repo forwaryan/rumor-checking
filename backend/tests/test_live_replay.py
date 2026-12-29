@@ -108,7 +108,44 @@ def test_quantity_selection_matches_replay(sources, confidence, cited):
     _check_citations(sources, 'conflicting', confidence, cited, '青松公司招聘400人', '青松公司招聘100人')
 
 
+@pytest.mark.parametrize(('tiers', 'cited'), [
+    ('ABA', [(1, 'A'), (3, 'A')]),
+    ('BAA', [(2, 'A'), (3, 'A')]),
+    ('BAS', [(3, 'S'), (2, 'A')]),
+    ('BBA', [(3, 'A'), (1, 'B')]),
+    ('BCA', [(3, 'A'), (1, 'B')]),
+])
+@pytest.mark.parametrize('positive', [True, False])
+def test_same_stance_selection_matches_replay(tiers, cited, positive):
+    sources = [(number, tier, positive) for number, tier in enumerate(tiers, 1)]
+    confidence = 'high' if tiers.count('A') >= 2 or 'S' in tiers else 'medium'
+    _check_citations(sources, 'supported' if positive else 'refuted', confidence, cited,
+                     '青松大学停课', '青松大学并未停课')
+    if positive:
+        _check_citations(sources, 'supported', confidence, cited, '青松公司招聘400人', '青松公司招聘100人')
+
+
 @pytest.mark.parametrize(('snippet', 'expected'), [
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，校方否认停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，随后青松大学并未停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认该院停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认该校停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认该医院停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认白石大学停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认青松大学附属医院停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，校方否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，青松大学否认该消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，随后青松大学明确否认停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，随后青松大学明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，随后校方明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，随后青松大学附属医院否认停课，校方否认该消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认该院停课的消息，校方否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，校方否认该校停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，校方否认停课，随后青松大学并未停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，随后青松大学否认该院停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，青松大学发布公告，校方否认停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，青松大学附属医院发布公告，院方否认该消息。', 'supported'),
+    ('青松医院开设夜诊，校方否认开设夜诊，院方否认该校开设夜诊的消息。', 'supported'),
     ('青松医院开设夜诊，校方否认开设夜诊，校方否认该消息。', 'supported'),
     ('青松医院开设夜诊，校方否认开设夜诊，院方否认该消息。', 'refuted'),
     ('青松大学停课，青松大学附属医院否认停课，院方否认该消息。', 'supported'),

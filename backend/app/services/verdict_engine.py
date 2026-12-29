@@ -1826,8 +1826,11 @@ class VerdictEngine:
         refuting = self._unique_evidence(refuting)
         if not time_sensitive:
             strongest = {item.url: TIER_PRIORITY[item.source_tier] for item in self._unique_evidence(records)}
-            if any(TIER_PRIORITY[item.source_tier] != strongest[item.url] for item in records):
-                for side in (supporting, refuting):
+            mixed_tiers = any(TIER_PRIORITY[item.source_tier] != strongest[item.url] for item in records)
+            for side in (supporting, refuting):
+                # Rank before truncation so two weaker records cannot hide a
+                # stronger third citation. Preserve retrieval order for a pair.
+                if mixed_tiers or len(side) > 2:
                     side.sort(key=lambda item: (strongest[item.url], item.url))
         # Only weigh a quantitative conflict against evidence we've already
         # deemed on-topic for this claim (subject-anchor + term overlap). Scanning
@@ -2276,8 +2279,8 @@ class VerdictEngine:
 
     @staticmethod
     def _different_institution_role(subject: str, text: str) -> bool:
-        return (subject.endswith(("大学", "学校")) and "院方" in text
-                or subject.endswith("医院") and "校方" in text)
+        return (subject.endswith(("大学", "学校")) and any(role in text for role in ("院方", "该院", "该医院"))
+                or subject.endswith("医院") and any(role in text for role in ("校方", "该校", "该学校")))
 
     @staticmethod
     def _event_assertions(
@@ -2292,33 +2295,48 @@ class VerdictEngine:
             return [text]
         parts = []
         start = 0
-        for index, clause in enumerate(clauses[1:], 1):
-            clause = clause.strip()
+        for index in range(1, len(clauses)):
+            clause = clauses[index].strip()
             match = predicate.search(clause)
             if not match:
                 continue
             previous = "，".join(clauses[start:index])
             if not predicate.search(previous) or _REPORT_REFERENCE.search(previous):
                 continue
-            speaker = clause[:match.start()]
+            speaker = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
             # A longer institution name can start with the original subject.
             # Check the remaining name before attributing its reply to that subject.
             nested_actor = speaker.startswith(subject) and ENTITY_PATTERN.search(speaker[len(subject):])
             if nested_actor or VerdictEngine._different_institution_role(subject, speaker):
-                # Keep the intervening speaker with its replies until the
-                # original institution explicitly resumes the statement.
+                # Resolve ownership on the original clauses before filtering.
+                # A new school announcement binds its own subsequent 校方 reply.
                 end = index + 1
+                other_publisher = False
+                foreign_report = False
                 while end < len(clauses):
-                    following = clauses[end].strip()
-                    if following.startswith(subject) and not ENTITY_PATTERN.search(following[len(subject):]):
+                    following = re.sub(r"^(?:随后|此后|之后|接着)", "", clauses[end].strip())
+                    repeated = predicate.search(following)
+                    prefix = following[:repeated.start()] if repeated else following
+                    named = prefix.startswith(subject)
+                    remainder = prefix.removeprefix(subject)
+                    foreign = ENTITY_PATTERN.search(remainder) or VerdictEngine._different_institution_role(
+                        subject, remainder,
+                    )
+                    # A report about another institution owns the next bare
+                    # reference even when the original speaker made the reply.
+                    if foreign and _REPORT_REFERENCE.search(following):
+                        foreign_report = True
+                    if named and not foreign:
+                        clauses[end] = following
                         break
-                    if following.startswith(("校方", "院方")) and not VerdictEngine._different_institution_role(
-                        subject, following[:2],
-                    ):
-                        break
+                    if prefix.startswith(("校方", "院方")):
+                        if not foreign and not other_publisher and not (foreign_report and not repeated):
+                            clauses[end] = following
+                            break
+                    elif not named and ENTITY_PATTERN.search(prefix):
+                        other_publisher = True
                     end += 1
-                # Filter the entire foreign statement including any anaphora.
-                # A later named reply can still qualify the earlier report.
+                # Keep the original assertion separate from the foreign replies.
                 if end == len(clauses):
                     return parts + [previous]
                 clauses[index:end] = [""] * (end - index)
