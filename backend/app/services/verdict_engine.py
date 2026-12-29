@@ -2293,6 +2293,20 @@ class VerdictEngine:
         first = predicate.search(clauses[0])
         if _CONDITION.search(text) or (first and _is_followup_activity_name(clauses[0][first.end():])):
             return [text]
+
+        def foreign_institution(name: str) -> bool:
+            remainder = name.removeprefix(subject)
+            return bool(
+                remainder.startswith(("他校", "外校", "其他学校", "其他医院"))
+                or ENTITY_PATTERN.search(remainder)
+                or VerdictEngine._different_institution_role(subject, remainder)
+            )
+
+        def reply_parts(prefix: str) -> tuple[str, str]:
+            # In 校方否认某校停课, the school after 否认 is the object.
+            actor, *objects = re.split(r"(?:否认|辟谣)了?", prefix, maxsplit=1)
+            return actor, objects[0] if objects else ""
+
         parts = []
         start = 0
         for index in range(1, len(clauses)):
@@ -2303,37 +2317,35 @@ class VerdictEngine:
             previous = "，".join(clauses[start:index])
             if not predicate.search(previous) or _REPORT_REFERENCE.search(previous):
                 continue
-            speaker = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
-            # A longer institution name can start with the original subject.
-            # Check the remaining name before attributing its reply to that subject.
-            nested_actor = speaker.startswith(subject) and ENTITY_PATTERN.search(speaker[len(subject):])
-            if nested_actor or VerdictEngine._different_institution_role(subject, speaker):
+            prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
+            actor, target = reply_parts(prefix)
+            # A longer institution name may start with the original subject.
+            nested_actor = actor.startswith(subject) and foreign_institution(actor)
+            if nested_actor or VerdictEngine._different_institution_role(subject, actor) or foreign_institution(target):
                 # Resolve ownership on the original clauses before filtering.
                 # A new school announcement binds its own subsequent 校方 reply.
                 end = index + 1
                 other_publisher = False
-                foreign_report = False
+                foreign_report = bool(_REPORT_REFERENCE.search(clause))
                 while end < len(clauses):
                     following = re.sub(r"^(?:随后|此后|之后|接着)", "", clauses[end].strip())
                     repeated = predicate.search(following)
                     prefix = following[:repeated.start()] if repeated else following
-                    named = prefix.startswith(subject)
-                    remainder = prefix.removeprefix(subject)
-                    foreign = ENTITY_PATTERN.search(remainder) or VerdictEngine._different_institution_role(
-                        subject, remainder,
-                    )
-                    # A report about another institution owns the next bare
-                    # reference even when the original speaker made the reply.
-                    if foreign and _REPORT_REFERENCE.search(following):
-                        foreign_report = True
-                    if named and not foreign:
-                        clauses[end] = following
-                        break
-                    if prefix.startswith(("校方", "院方")):
-                        if not foreign and not other_publisher and not (foreign_report and not repeated):
+                    actor, target = reply_parts(prefix)
+                    named = actor.startswith(subject)
+                    role = actor.startswith(("校方", "院方"))
+                    foreign_actor = foreign_institution(actor)
+                    foreign_target = foreign_institution(target)
+                    # Resolve a bare report reference before a named speaker
+                    # can resume the original assertion. An explicit object wins.
+                    reference = _REPORT_REFERENCE.search(following)
+                    if reference and repeated:
+                        foreign_report = bool(foreign_target or foreign_actor or (role and other_publisher))
+                    if not (foreign_actor or foreign_target or (reference and foreign_report)):
+                        if named or (role and not other_publisher):
                             clauses[end] = following
                             break
-                    elif not named and ENTITY_PATTERN.search(prefix):
+                    if not named and not role and ENTITY_PATTERN.search(actor):
                         other_publisher = True
                     end += 1
                 # Keep the original assertion separate from the foreign replies.
@@ -2341,6 +2353,12 @@ class VerdictEngine:
                     return parts + [previous]
                 clauses[index:end] = [""] * (end - index)
                 continue
+            if target == subject and not foreign_institution(actor):
+                # The object has been bound. Keep the speaker and predicate
+                # together for the subsequent polarity check.
+                clause = prefix.removesuffix(target) + clause[match.start():]
+                clauses[index] = clause
+                match = predicate.search(clause)
             if not clause.startswith(subject):
                 # An omitted actor inherits only the most recent institution.
                 # A new publisher or a different action ends that scope.

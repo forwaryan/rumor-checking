@@ -125,7 +125,32 @@ def test_same_stance_selection_matches_replay(tiers, cited, positive):
         _check_citations(sources, 'supported', confidence, cited, '青松公司招聘400人', '青松公司招聘100人')
 
 
+@pytest.mark.parametrize(('target', 'expected'), [
+    ('白石大学', 'supported'),
+    ('他校', 'supported'),
+    ('外校', 'supported'),
+    ('青松大学附属医院', 'supported'),
+    ('该院', 'supported'),
+    ('青松大学', 'refuted'),
+    ('该校', 'refuted'),
+    ('本校', 'refuted'),
+])
+@pytest.mark.parametrize('speaker', ['校方', '青松大学'])
+def test_report_object_survives_speaker_change(target, expected, speaker):
+    prefix = f'青松大学停课，青松大学附属医院否认停课，{speaker}否认{target}停课的消息'
+    for suffix in ('', '，随后青松大学也否认该消息', f'，随后青松大学也否认{target}停课的消息'):
+        _check_institution_reply(prefix + suffix + '。', expected)
+
+
 @pytest.mark.parametrize(('snippet', 'expected'), [
+    ('青松大学停课，校方否认青松大学停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学否认青松大学停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认青松大学停课的消息。', 'supported'),
+    ('青松大学停课，白石大学否认青松大学停课的消息。', 'supported'),
+    ('青松大学停课，校方否认白石大学停课的消息，随后青松大学也否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课的消息，随后青松大学也否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认白石大学停课的消息，随后青松大学并未停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认白石大学停课的消息，随后青松大学否认青松大学停课的消息。', 'refuted'),
     ('青松大学停课，青松大学附属医院否认停课，白石大学发布公告，校方否认停课的消息。', 'supported'),
     ('青松大学停课，青松大学附属医院否认停课，随后青松大学并未停课。', 'conflicting'),
     ('青松大学停课，青松大学附属医院否认停课，校方否认该院停课的消息。', 'supported'),
@@ -167,6 +192,10 @@ def test_same_stance_selection_matches_replay(tiers, cited, positive):
     ('青松大学停课，白石医院否认停课，院方否认该消息。', 'supported'),
 ])
 def test_institution_reply_matches_replay(snippet, expected):
+    _check_institution_reply(snippet, expected)
+
+
+def _check_institution_reply(snippet, expected):
     claim = snippet.split('，', 1)[0].split('。', 1)[0]
     row = dict(url='https://example.org/1', source_tier='A', title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
