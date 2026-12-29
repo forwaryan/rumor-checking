@@ -681,6 +681,34 @@ def test_explicit_denial_preserves_qualified_plan(tier, subject, action, equival
         _check_institution_claim(claim, statement + f'，随后{subject}否认{predicate}服务平台的消息', tier, positive)
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, action, equivalent', [
+    ('清河医院', '开通夜诊', '开通夜诊'),
+    ('清河医院', '恢复门诊', '重启门诊'),
+    ('清河大学', '举办讲座', '举行讲座'),
+    ('清河诊所', '开设门诊', '设立门诊'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+def test_explicit_denial_of_negative_report(tier, subject, action, equivalent, negative):
+    expected = 'refuted' if negative else 'supported'
+    for prefix in ('计划', '已计划', '已经开始筹备', '已', ''):
+        predicate = prefix + equivalent
+        negation = '并未' if prefix in ('已', '') else '没有'
+        target = negation + ('' if prefix == '已' else prefix) + equivalent
+        claim = subject + (negation + ('' if prefix == '已' else prefix) if negative else prefix) + action
+        statement = subject + predicate
+        confirmation = f'{subject}确认{predicate}的事实'
+        reference = f'{subject}{target}的消息，随后{subject}否认该消息'
+        _check_institution_claim(claim, reference, tier, expected)
+        for obj in (target, subject + target):
+            denial = f'{subject}否认{obj}的消息'
+            _check_institution_claim(claim, denial, tier, expected)
+            _check_institution_claim(claim, f'{statement}，随后{denial}，随后{confirmation}', tier, expected)
+            _check_institution_claim(claim, f'{confirmation}，随后{denial}', tier, expected)
+            _check_institution_claim(claim, f'{denial}，随后{subject}{target}', tier, 'conflicting')
+            _check_institution_claim(claim, f'{statement}，随后{denial.replace("的消息", "服务平台的消息")}', tier, expected)
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)

@@ -2747,9 +2747,14 @@ class VerdictEngine:
         # A plan is itself the proposition. Keep its wording (including 已
         # in 已计划) and separate only the negation that applies to it.
         modifiers = rf"(?P<negative>{_EVENT_NEGATION})?" if planned else _EVENT_MODIFIERS
+        content = rf"{modifiers}(?P<event>.+?)的?{_REPORT_HEAD}"
         report = re.compile(
-            rf"{when}(?P<actor>{actor}){modifiers}(?P<event>.+?)的?{_REPORT_HEAD}"
+            rf"{when}(?P<actor>{actor}){content}"
             rf"(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
+        )
+        explicit = re.compile(
+            rf"{when}(?P<speaker>{speaker})?(?:明确|正式)?(?:否认|辟谣)了?"
+            rf"(?P<actor>{re.escape(subject)}|{actor})?{content}"
         )
         followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
         # Parse the original clauses before removing resolved reports. A named
@@ -2757,42 +2762,67 @@ class VerdictEngine:
         antecedents = set()
         for index, clause in enumerate(clauses):
             clause = clause.strip()
+            # Resolve the target before ordinary denial handling can treat
+            # the denial and the negation inside its object as one negative.
             proposition = report.fullmatch(clause)
-            if not proposition:
-                response = followup.fullmatch(clause)
-                if response:
-                    name = response['speaker']
-                    if name and not (role and re.fullmatch(role, name)):
-                        antecedents.add(name)
-                else:
-                    antecedents.update(m[1] for m in re.finditer(rf"{when}({actor})", clause))
-                continue
-            antecedents.add(proposition['actor'])
-            response = proposition
-            if not proposition['denial']:
-                if index + 1 == len(clauses):
+            direct = explicit.fullmatch(clause) if not (proposition and proposition['denial']) else None
+            if direct and (direct['negative'] or (role and re.fullmatch(role, direct['speaker'] or ''))):
+                proposition = direct
+                response = proposition
+                name = response['speaker']
+                is_role = name and role and re.fullmatch(role, name)
+                owner = proposition['actor'] or name
+                if not owner or (is_role and not proposition['actor']):
+                    if subject not in antecedents:
+                        continue
+                    owner = subject
+                antecedents.add(owner)
+                if name and not is_role:
+                    antecedents.add(name)
+            else:
+                if not proposition:
+                    response = followup.fullmatch(clause)
+                    if response:
+                        name = response['speaker']
+                        if name and not (role and re.fullmatch(role, name)):
+                            antecedents.add(name)
+                    else:
+                        antecedents.update(m[1] for m in re.finditer(rf"{when}({actor})", clause))
                     continue
-                response = followup.fullmatch(clauses[index + 1].strip())
-                if not response:
-                    continue
-            name = response['speaker']
-            is_role = name and role and re.fullmatch(role, name)
-            if name and not is_role:
-                antecedents.add(name)
+                owner = proposition['actor']
+                antecedents.add(owner)
+                response = proposition
+                if not proposition['denial']:
+                    if index + 1 == len(clauses):
+                        continue
+                    response = followup.fullmatch(clauses[index + 1].strip())
+                    if not response:
+                        continue
+                name = response['speaker']
+                is_role = name and role and re.fullmatch(role, name)
+                if name and not is_role:
+                    antecedents.add(name)
             # The report and its speaker are antecedents even for a different
             # action. Only the claimed action and object can supply a stance.
             reported = proposition['event'].replace("了", "")
             match = predicate.match(reported)
             relevant = (
-                proposition['actor'] == subject
+                owner == subject
                 and match is not None
                 and _has_event_object(reported, match[0])
             )
-            if relevant and name and not is_role and name != subject:
+            ambiguous = is_role and any(n.endswith(endings) and n != subject for n in antecedents)
+            # Keep direct retractions intact. Only resolve a role for the
+            # complete target, leaving unrelated predicates to their own rules.
+            if response is direct and not proposition['negative']:
+                if relevant and not ambiguous:
+                    clauses[index] = subject + clause[response.end('speaker'):]
+                continue
+            if response is not direct and relevant and name and not is_role and name != subject:
                 continue
             if response is not proposition:
                 clauses[index + 1] = ""
-            if not relevant or (is_role and any(n.endswith(endings) and n != subject for n in antecedents)):
+            if not relevant or ambiguous:
                 clauses[index] = ""
                 continue
             clauses[index] = subject + ("" if proposition['negative'] else "并未") + event
