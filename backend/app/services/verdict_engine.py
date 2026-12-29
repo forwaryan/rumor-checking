@@ -2702,11 +2702,14 @@ class VerdictEngine:
             foreign_actor = foreign_institution(actor)
             foreign_target = foreign_institution(target)
             report = _REPORT_REFERENCE.search(clause)
-            # A named local institution can deny an explicit object directly,
-            # even without a separate assertion by that institution.
+            # A named reply after a notice can address an explicit object
+            # independently of the issuer and the speaker.
             if target == subject and foreign_actor and (
                 _LOCAL_INSTITUTION.fullmatch(actor)
-                or (_LOCAL_INSTITUTION.fullmatch(subject) and ENTITY_PATTERN.fullmatch(actor))
+                or (ENTITY_PATTERN.fullmatch(actor) and (
+                    _LOCAL_INSTITUTION.fullmatch(subject)
+                    or re.search(r"(?:发布|发出)(?:通告|公告|通知|通报)$", previous)
+                ))
             ):
                 prefix = subject + prefix[len(actor):]
                 foreign_actor = False
@@ -2767,21 +2770,19 @@ class VerdictEngine:
                 clause = prefix + clause[match.start():]
                 clauses[index] = clause
                 match = predicate.search(clause)
-            if not clause.startswith(subject):
-                # An omitted actor inherits only the most recent institution.
-                # A new publisher or a different action ends that scope.
-                # The direct-event path also recognizes clinics, affiliated
-                # groups and individual actors outside the institution pattern.
-                if _OTHER_ACTOR.search(previous.rpartition(subject)[2]):
-                    continue
-                actors = list(ENTITY_PATTERN.finditer(previous))
-                if not (actors and actors[-1].group().endswith(subject)) and not (
-                    _LOCAL_INSTITUTION.fullmatch(subject) and subject in previous
-                ):
-                    continue
+            if prefix.startswith(subject):
+                # A temporal connector does not turn a named actor into an omission.
+                clauses[index] = prefix + clause[match.start():]
+            elif not clause.startswith(subject):
                 if not re.fullmatch(
                     r"(?:校方|院方)?(?:随后|明确|表示|称|已|并未|没有|否认)+", clause[:match.start()]
                 ):
+                    continue
+                # Inherit only the most recent institution. A foreign publisher
+                # owns its omitted reply, including when it is a clinic.
+                _, named, remainder = previous.rpartition(subject)
+                if not named or foreign_institution(remainder):
+                    clauses[index] = ""
                     continue
                 clauses[index] = subject + clause
             # A direct denial by the same speaker retracts its adjacent
@@ -3043,21 +3044,22 @@ class VerdictEngine:
                 parts = re.split(r"[，,]", segment)
                 if len(parts) == 3 and (reference := _ORDERED_DENIAL.fullmatch(parts[2].strip())):
                     first, second = parts[:2]
-                    first_match = subject in first and event in first
-                    second_match = event in second and (subject in second or (
-                        subject in first and not ENTITY_PATTERN.search(second.partition(event)[0])
-                    ))
+                    first_actor = first.partition(event)[0]
+                    second_actor = second.partition(event)[0]
+                    first_match = subject in first_actor and event in first
+                    omitted = not (ENTITY_PATTERN.search(second_actor) or _OTHER_ACTOR.search(second_actor))
+                    second_match = event in second and (subject in second_actor or (subject in first_actor and omitted))
                     if first_match != second_match:
+                        # Only the matching proposition can supply polarity, even
+                        # when the other institution made a negative statement.
+                        selected = first if first_match else second
                         if first_match == (reference[1] == "前者"):
-                            selected = first if first_match else second
                             prefix, _, suffix = selected.partition(event)
                             if _EVENT_DENIAL.search(prefix):
                                 selected = _EVENT_DENIAL.sub("", prefix) + event + suffix
                             else:
                                 selected += "，消息不实"
-                            segment = selected if subject in selected else subject + selected
-                        else:
-                            segment = "，".join(parts[:2])
+                        segment = selected if subject in selected else subject + selected
                 strict_object = _OBJECT_ACTION.match(event) and not generic_event
                 if strict_object:
                     segment = segment.replace("了", "")

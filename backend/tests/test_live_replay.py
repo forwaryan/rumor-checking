@@ -235,14 +235,72 @@ def test_named_denial_after_other_institution(
     target = subject if target_is_subject else other
     claim = subject + ('并未' if negative else '') + '开通夜诊'
     snippet = f'{subject}开通夜诊，{other}开通夜诊，随后{speaker}否认{target}开通夜诊{suffix}'
+    expected = 'refuted' if negative != target_is_subject else 'supported'
+    _check_institution_claim(claim, snippet, tier, expected)
+
+
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other', [('清河医院', '南山诊所'), ('南山诊所', '清河医院')])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('reference', ['前者', '后者'])
+@pytest.mark.parametrize('first_negative, second_negative', [(False, False), (False, True), (True, False), (True, True)])
+def test_ordered_institution_reference(
+    tier, subject, other, negative, reverse, reference, first_negative, second_negative,
+):
+    claim = subject + ('并未' if negative else '') + '开通夜诊'
+    first, second = (other, subject) if reverse else (subject, other)
+    first += ('并未' if first_negative else '') + '开通夜诊'
+    second += ('并未' if second_negative else '') + '开通夜诊'
+    snippet = f'{first}，{second}，{reference}消息不实'
+    stated_negative = second_negative if reverse else first_negative
+    denied = (reference == '后者') if reverse else (reference == '前者')
+    expected = 'refuted' if negative != (stated_negative != denied) else 'supported'
+    _check_institution_claim(claim, snippet, tier, expected)
+
+
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other', [('清河医院', '南山诊所'), ('南山诊所', '清河医院')])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('publisher_is_subject', [False, True])
+@pytest.mark.parametrize('speaker', ['omitted', 'subject', 'other'])
+def test_notice_speaker_scope(tier, subject, other, negative, publisher_is_subject, speaker):
+    claim = subject + ('并未' if negative else '') + '开通夜诊'
+    publisher = subject if publisher_is_subject else other
+    actor = {'omitted': '', 'subject': subject, 'other': other}[speaker]
+    snippet = f'{subject}开通夜诊，{publisher}发布通告，随后{actor}并未开通夜诊'
+    expected = 'conflicting' if (actor or publisher) == subject else ('refuted' if negative else 'supported')
+    _check_institution_claim(claim, snippet, tier, expected)
+
+
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other', [('清河医院', '南山诊所'), ('南山诊所', '清河医院')])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('publisher_is_subject', [False, True])
+@pytest.mark.parametrize('speaker_is_subject, target_is_subject', [
+    (True, True), (True, False), (False, True), (False, False),
+])
+def test_notice_with_explicit_object(
+    tier, subject, other, negative, publisher_is_subject, speaker_is_subject, target_is_subject,
+):
+    claim = subject + ('并未' if negative else '') + '开通夜诊'
+    publisher = subject if publisher_is_subject else other
+    speaker = subject if speaker_is_subject else other
+    target = subject if target_is_subject else other
+    snippet = f'{subject}开通夜诊，{publisher}发布通告，随后{speaker}否认{target}开通夜诊的消息'
+    expected = 'refuted' if negative != target_is_subject else 'supported'
+    _check_institution_claim(claim, snippet, tier, expected)
+
+
+def _check_institution_claim(claim, snippet, tier, expected):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
     snapshot = SimpleNamespace(raw_input=claim, expected_claims=[dict(claim=claim)], retrieval_results=[row])
     if tier in ('B', 'C'):
-        expected, confidence = 'insufficient', 'low'
+        expected = 'conflicting' if expected == 'conflicting' else 'insufficient'
+        confidence = 'low'
     else:
-        expected = 'refuted' if negative != target_is_subject else 'supported'
-        confidence = 'high' if tier == 'S' else 'medium'
+        confidence = 'high' if tier == 'S' and expected != 'conflicting' else 'medium'
     for actual in _direct_and_replay(snapshot):
         assert (actual['verdict'], actual['confidence']) == (expected, confidence)
         assert [(e['url'], e['source_tier'], e['snippet']) for e in actual['evidence']] == [
