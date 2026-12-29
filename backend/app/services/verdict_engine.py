@@ -1530,6 +1530,8 @@ def _confirms_event(clause: str, confirmation: re.Pattern[str], predicate: re.Pa
     prefix = confirmation.match(clause)
     if not prefix:
         return False
+    if _REPORT_QUALIFIER.search(clause) or _REPORT_CHECK.search(clause) or _REPORT_DENIAL.search(clause):
+        return False
     confirmed = _event_predicate(clause[prefix.end():])
     match = predicate.match(confirmed)
     return bool(match and _has_event_object(confirmed, match[0]))
@@ -2833,7 +2835,12 @@ class VerdictEngine:
                 if not relevant:
                     if proposition['negative'] or _has_denied_action(reported):
                         clauses[index] = ""
-                elif not proposition['negative']:
+                    continue
+                # An unverified mention supplies no independent stance. Its
+                # qualification must not suppress a later explicit denial.
+                if index and _REPORT_QUALIFIER.search(original[index - 1]) and predicate.search(original[index - 1]):
+                    clauses[index - 1] = ""
+                if not proposition['negative']:
                     # Preserve direct retractions and independent confirmations.
                     clauses[index] = subject + "否认" + event + "的消息"
                 else:
@@ -2920,6 +2927,9 @@ class VerdictEngine:
                 continue
             previous = "，".join(clauses[start:index])
             if not predicate.search(previous):
+                # An unrelated report heading cannot qualify a new named event.
+                if _EVENT_REFERENCE.search(previous) and clause.startswith(subject):
+                    start = index
                 continue
             # A named confirmation and a denial are independent statements,
             # even if the denial ends with a report noun.
@@ -2928,14 +2938,22 @@ class VerdictEngine:
                 start = index
                 continue
             prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
+            # A confirmation has its own stance even without a report noun.
+            # Only an explicit denial of this event can oppose that stance.
+            if re.fullmatch(
+                rf"{re.escape(subject)}(?:明确|正式)?(?:否认|辟谣)了?(?:{re.escape(subject)})?", prefix
+            ) and (
+                _confirms_event(clauses[index - 1].strip(), confirmation, predicate)
+                or (not clauses[index - 1] and foreign_institution(previous.rpartition(subject)[2]))
+            ):
+                parts.append(previous)
+                start = index
+                continue
             if _EVENT_REFERENCE.search(previous):
                 # A reference binds a reply to its antecedent. A new named
                 # assertion still has its own polarity, including after 随后.
                 named_assertion = re.fullmatch(rf"{re.escape(subject)}(?:{_EVENT_NEGATION}|已|已经)?", prefix)
-                denial_after_confirmation = _confirms_event(clauses[index - 1].strip(), confirmation, predicate) and re.fullmatch(
-                    rf"{re.escape(subject)}(?:明确|正式)?(?:否认|辟谣)了?(?:{re.escape(subject)})?", prefix
-                )
-                if named_assertion or denial_after_confirmation:
+                if named_assertion:
                     parts.append(previous)
                     start = index
                 continue
