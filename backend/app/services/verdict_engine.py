@@ -2305,14 +2305,23 @@ class VerdictEngine:
             # Check the remaining name before attributing its reply to that subject.
             nested_actor = speaker.startswith(subject) and ENTITY_PATTERN.search(speaker[len(subject):])
             if nested_actor or VerdictEngine._different_institution_role(subject, speaker):
-                # A named return to the original speaker can still qualify
-                # the original report. A bare reply belongs to the intervening speaker.
-                following = clauses[index + 1].strip() if index + 1 < len(clauses) else ""
-                if following.startswith((subject, "校方", "院方")):
-                    clauses[index] = ""
-                else:
-                    parts.append(previous)
-                    start = index + 1
+                # Keep the intervening speaker with its replies until the
+                # original institution explicitly resumes the statement.
+                end = index + 1
+                while end < len(clauses):
+                    following = clauses[end].strip()
+                    if following.startswith(subject) and not ENTITY_PATTERN.search(following[len(subject):]):
+                        break
+                    if following.startswith(("校方", "院方")) and not VerdictEngine._different_institution_role(
+                        subject, following[:2],
+                    ):
+                        break
+                    end += 1
+                # Filter the entire foreign statement including any anaphora.
+                # A later named reply can still qualify the earlier report.
+                if end == len(clauses):
+                    return parts + [previous]
+                clauses[index:end] = [""] * (end - index)
                 continue
             if not clause.startswith(subject):
                 # An omitted actor inherits only the most recent institution.

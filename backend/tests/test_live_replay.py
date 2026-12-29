@@ -108,6 +108,49 @@ def test_quantity_selection_matches_replay(sources, confidence, cited):
     _check_citations(sources, 'conflicting', confidence, cited, '青松公司招聘400人', '青松公司招聘100人')
 
 
+@pytest.mark.parametrize(('snippet', 'expected'), [
+    ('青松医院开设夜诊，校方否认开设夜诊，校方否认该消息。', 'supported'),
+    ('青松医院开设夜诊，校方否认开设夜诊，院方否认该消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，院方否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，院方明确否认停课的消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认该消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，校方明确否认停课的消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，青松大学否认该消息。', 'refuted'),
+    ('青松大学停课，青松大学附属医院否认停课，青松大学附属医院否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，白石大学否认该消息。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课，校方否认收费。', 'supported'),
+    ('青松大学停课，青松大学附属医院否认停课。院方否认该消息。', 'supported'),
+    ('青松大学停课。青松大学附属医院否认停课，院方否认该消息。', 'supported'),
+    ('青松大学停课。青松大学附属医院否认停课。青松大学明确否认停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，院方否认该消息，校方否认停课。', 'conflicting'),
+    ('青松大学停课，青松大学附属医院否认停课，院方否认该消息，校方否认停课的消息。', 'refuted'),
+    ('青松大学停课，院方否认停课，院方否认该消息。', 'supported'),
+    ('青松大学停课，院方否认停课，校方否认该消息。', 'refuted'),
+    ('青松大学停课，白石医院否认停课，院方否认该消息。', 'supported'),
+])
+def test_institution_reply_matches_replay(snippet, expected):
+    claim = snippet.split('，', 1)[0].split('。', 1)[0]
+    row = dict(url='https://example.org/1', source_tier='A', title='公告', source_name='公开报道',
+               published_at='2026-01-02', result_id='r1', snippet=snippet)
+    snapshot = SimpleNamespace(raw_input=claim, expected_claims=[dict(claim=claim)], retrieval_results=[row])
+    for actual in _direct_and_replay(snapshot):
+        assert (actual['verdict'], actual['confidence']) == (expected, 'medium')
+        assert [item['snippet'] for item in actual['evidence']] == [snippet]
+
+
+def _direct_and_replay(snapshot):
+    claim = snapshot.raw_input
+    bundle = bundle_from_snapshot(snapshot)
+    items = [item.to_evidence(relevance_reason='原文') for item in bundle.canonical_results]
+    result = VerdictEngine().evaluate(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=items),
+        event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+        claims=[ClaimItem(claim=claim, claim_type='fact')],
+    )[0][0]
+    return result.model_dump(), _replay_one(snapshot)[0]
+
+
 def _check_citations(sources, verdict, confidence, cited, claim, denial):
     rows = [dict(url=f'https://example.org/{number}', source_tier=tier, title='公告',
                  source_name='公开报道', published_at='2026-01-02', result_id=f'r{index}',
@@ -115,14 +158,7 @@ def _check_citations(sources, verdict, confidence, cited, claim, denial):
             for index, (number, tier, positive) in enumerate(sources)]
     for order in permutations(rows):
         snapshot = SimpleNamespace(raw_input=claim, expected_claims=[dict(claim=claim)], retrieval_results=order)
-        bundle = bundle_from_snapshot(snapshot)
-        items = [item.to_evidence(relevance_reason='原文') for item in bundle.canonical_results]
-        result = VerdictEngine().evaluate(
-            request=AnalyzeRequest(raw_input=claim, mock_evidence=items),
-            event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
-            claims=[ClaimItem(claim=claim, claim_type='fact')],
-        )[0][0]
-        for actual in (result.model_dump(), _replay_one(snapshot)[0]):
+        for actual in _direct_and_replay(snapshot):
             assert (actual['verdict'], actual['confidence']) == (verdict, confidence)
             assert [(e['url'], e['source_tier']) for e in actual['evidence']] == [
                 (f'https://example.org/{number}', tier) for number, tier in cited
