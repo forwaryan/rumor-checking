@@ -41,6 +41,7 @@ _ROUTE_TIME = re.compile(r"今天|今日|昨天|昨日|明天|明日|本周|本�
 _ROUTE_REPORT = r"(?:消息|说法|传闻|信息|报道|传言|内容|情况|答复|回答|回应)"
 _ROUTE_REFERENCE = rf"(?:该|此|上述|这条|这则|这一|相关|网传|这)?(?:{_ROUTE_REPORT}|此事|件事)?"
 _ROUTE_REPORT_SUFFIX = re.compile(rf"的?(?:{_ROUTE_REPORT}|一事)$")
+_ROUTE_QUESTION_PREFIX = r"(?:目前|当前|现在)?从?"
 _ROUTE_OPEN_EXISTENCE = r"(?:是否有|有没有|有无)"
 _ROUTE_PENDING = (
     r"(?:尚|还|仍|暂)?(?:未经|未|待|有待|需)(?:进一步)?(?:核实|证实|确认|查证)|"
@@ -247,8 +248,10 @@ def _same_route_operation(previous: str, target: str, pair: str, *, allow_open_q
     if _ROUTE_TIME.findall(previous) != _ROUTE_TIME.findall(target):
         return False
     target = _ROUTE_REPORT_SUFFIX.sub("", target).strip()
-    if allow_open_question and re.fullmatch(rf"{pair}{_ROUTE_OPEN_EXISTENCE}(?:直飞|直达|不经停)航班", _ROUTE_TIME.sub("", target)):
-        return True
+    if allow_open_question:
+        question = re.sub(r"的?问题$", "", _ROUTE_TIME.sub("", target)).strip()
+        if re.fullmatch(rf"{_ROUTE_QUESTION_PREFIX}{pair}{_ROUTE_OPEN_EXISTENCE}(?:直飞|直达|不经停)航班", question):
+            return True
     operations = []
     for event in (previous, target):
         event = _ROUTE_TIME.sub("", event)
@@ -295,7 +298,7 @@ def _route_answer(question: str, pair: str, reply: str) -> str | None:
     # subject and date come from the question when the reply states a new fact.
     clause = _ROUTE_TIME.sub("", question)
     match = re.search(pair, clause)
-    if not match or not re.fullmatch(r"(?:目前|当前|现在)?从?", clause[:match.start()].strip()):
+    if not match or not re.fullmatch(_ROUTE_QUESTION_PREFIX, clause[:match.start()].strip()):
         return None
     subject = "".join(_ROUTE_TIME.findall(question)) + clause[:match.end()]
     predicate = re.sub(rf"^{_ROUTE_OPEN_EXISTENCE}", "有", clause[match.end():].strip())
