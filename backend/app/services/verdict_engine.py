@@ -882,8 +882,11 @@ _COMPLETION_TIME = r"(?:随后|之后|此前|近日|目前|现已|已|已经|曾
 _COMPLETION_MODIFIER = r"(?:正式|明确|公开|郑重|坚决|直接|当即|严正|明确地|正式地)?(?:予以)?"
 _COMPLETION_REPLY = rf"{_COMPLETION_TIME}{_COMPLETION_MODIFIER}"
 _COMPLETION_VERB = r"(?:否认|辟谣|确认|证实)"
+# An atomic connector prevents a failed predicate check from retrying only part of 并且.
+_COMPLETION_JOIN = r"(?>(?:并且|并(?!购|非)|且)(?:同时)?|同时)"
+_COMPLETION_INTRO = rf"(?:进一步)?{_COMPLETION_REPLY}(?:回应称|表示|称|指出|强调|澄清|重申|(?:补充)?说明|解释)"
 _COMPLETION_PASSIVE = rf"{_COMPLETION_TIME}(?:被|遭到?)"
-_COMPLETION_FALSE = r"(?:不实|不属实|有误|系谣言)"
+_COMPLETION_FALSE = r"(?:并?不实|并?不属实|有误|系谣言)"
 _COMPLETION_TRUE = r"(?:属实|(?:已|已经)?(?:获|得到)?(?:确认|证实))"
 _GENERIC_OBJECTS = {"企业": "公司", "院系": "学院|学系"}
 
@@ -2121,14 +2124,14 @@ class VerdictEngine:
         # that transaction establishes its outcome, including for generic actors.
         actor, action, obj = claim.groups()
         speaker = VerdictEngine._completion_speaker(actor)
-        # Normalize coordinated reporting before looking for the transaction.
-        # Only a repeated local speaker can be absorbed into the connector.
+        # Consume the whole connector at a predicate boundary. The following
+        # verb need not be a reporting verb to preserve the preceding reply.
+        ending = rf"(?:{re.escape(obj)}|完成|{_REPORT_HEAD}|{_COMPLETION_VERB}|{_COMPLETION_FALSE}|{_COMPLETION_TRUE})"
+        # In a report status, 并 modifies the negation instead of joining clauses.
+        segment = re.sub(rf"({_REPORT_HEAD})并没有(?=[^，,]*(?:证实|核实|确认)(?=$|[，,]))", r"\1未", segment)
         segment = re.sub(
-            rf"(?:[，,](?:{speaker})?)?(?:并|且|同时)(?:称|表示|指出|强调)\s*[，,：:]?\s*",
-            "，", segment,
-        )
-        segment = re.sub(
-            rf"({_REPORT_HEAD})(?:并|且|同时)(?=(?:未|没有)?(?:{_COMPLETION_VERB}|说明|解释))",
+            rf"({ending})(?:[，,](?:{speaker})?)?{_COMPLETION_JOIN}"
+            rf"(?!{_REPORT_QUALIFIER.pattern}|{_COMPLETION_FALSE})(?:{_COMPLETION_INTRO})?\s*[，,：:]?\s*",
             r"\1，", segment,
         )
         match = re.search(
@@ -2175,7 +2178,7 @@ class VerdictEngine:
             speaker = rf"(?:{speaker}|其)"
         # Keep a reporting introduction attached to its quoted predicate.
         # A different speaker or an intervening topic still ends the scope.
-        introduction = rf"({speaker})(?:回应称|表示|称)"
+        introduction = rf"({speaker}){_COMPLETION_INTRO}"
         tail = re.sub(rf"(^|[，,]){introduction}\s*[，,：:]?\s*", r"\1\2", tail)
         tail = re.sub(rf"(^|[，,])({speaker})?经核实\s*[，,：:]?\s*", r"\1\2", tail)
         for clause in re.split(r"[，,]", tail):
@@ -2479,7 +2482,7 @@ class VerdictEngine:
                 rf"(?<={re.escape(completion['object'])})[。！!；;](?={_COMPLETION_REPORT}|"
                 rf"{target}(?={_COMPLETION_PASSIVE}|{_COMPLETION_FALSE}|{_COMPLETION_TRUE}|"
                 rf"{_REPORT_QUALIFIER.pattern})|{speaker}(?:对(?:此|{_COMPLETION_REPORT}|{target})|"
-                rf"回应称|表示|称|{_COMPLETION_REPLY}{_COMPLETION_VERB}))",
+                rf"{_COMPLETION_INTRO}|{_COMPLETION_REPLY}{_COMPLETION_VERB}))",
                 "，", segment_text
             )
         if school_closure:
