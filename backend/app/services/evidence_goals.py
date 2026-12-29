@@ -20,6 +20,47 @@ _FARE_CONTENT = re.compile(
 _ANCILLARY_PRICE = re.compile(r"停车|讲解|咨询|饮水|寄存|购物|游乐|餐饮|wifi", re.IGNORECASE)
 _ROUTE_CLAIM = re.compile(r"直飞|直达航班|不经停航班")
 _ROUTE_CONTENT = re.compile(r"直飞|直达航班|不经停|无经停|转机|经停")
+_FLIGHT = r"(?:直飞|直达|不经停)?航班"
+_NO_FLIGHTS = re.compile(
+    r"(?:的|目前|现已|仍然|仍)?(?:没有|无|暂无|不存在|尚未|未)(?:开通|开设)?"
+    r"(?:任何)?(?:直飞|直达|不经停)?(?:航班|航线)了?"
+)
+_DIRECT_FLIGHT = re.compile(
+    r"(?:的|目前|现已|已经|已)?(?:每天|每日)?(?:都|均)?(?:有|开通|开设|提供)?(?:直飞|直达|不经停)航班了?"
+)
+_CANCELLATION_CAUSE = re.compile(r"(?:因为?|由于)(?:恶劣天气|天气|大雾|大风|暴雨|雷雨|台风|暴雪)(?:原因|影响)?")
+_ALL_FLIGHTS_CANCELLED = re.compile(
+    rf"的?(?:"
+    rf"(?:全部|所有){_FLIGHT}(?:已|已经)?取消"
+    rf"|(?:全部|所有)?{_FLIGHT}(?:已|已经)?(?:全部|全都|均|都)取消"
+    rf"|(?:全部|所有)?{_FLIGHT}(?:全部|全都|均|都)(?:已|已经)取消"
+    rf"|(?:已|已经)?取消(?:全部|所有){_FLIGHT}"
+    r")了?"
+)
+_ROUTE_TIME = re.compile(r"今天|今日|昨天|昨日|明天|明日|本周|本月|(?:\d{4}年)?\d{1,2}月\d{1,2}日")
+_ROUTE_REFERENCE = r"(?:该|此|上述|这条|这则|这一|相关|网传)?(?:消息|说法|传闻|信息|报道|传言|内容|情况|此事)?"
+_ROUTE_DISPUTE = re.compile(
+    r"(?:但是?|不过|然而|却|只是)?\s*"
+    r"(?:[^，。；:：]{1,16}(?:表示|回应|澄清|指出|称)[:：]?\s*)?"
+    rf"{_ROUTE_REFERENCE}(?:"
+    r"(?:系|为|是|并|目前)?(?:不实|不属实|并非事实|谣言|虚假)|"
+    r"(?:尚|还|仍|暂)?(?:未经|未|待|有待|需)(?:进一步)?(?:核实|证实|确认|查证)|"
+    r"(?:仍然|仍|尚|还|正|目前)?在(?:进一步)?(?:核实|查证|确认)中?|"
+    r"(?:仍|尚|还|正)?(?:核实|查证|确认)中)"
+)
+_ROUTE_RETRACTION = re.compile(
+    r"(?:但是?|不过|然而|却|只是)?\s*"
+    r"(?:[^，。；:：]{1,16}(?:表示|回应|澄清|指出|称)[:：]?\s*)?"
+    r"(?P<subject>.*?)(?:已经|已|正式|明确)?(?:[被由][^，。；:：]{0,12})?"
+    r"(?:辟谣|否认)[了过]?\s*(?P<object>.*)"
+)
+_ROUTE_AGENCY = re.compile(r"(?:[\w]{0,12}(?:机场|公司|航司|部门|官方|管理局|民航局|中心))")
+_ROUTE_QUOTE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’')
+_ROUTE_HEADER_LIMIT = re.compile(r"网传|传闻|疑似|辟谣|否认|假设|如果|仅|部分|执飞|转接|航班取消")
+_ROUTE_HEADER_SCOPE = re.compile(r"(?:航班|航线)$|(?:航司|航空|的|所有|全部).*?(?:航班|航线)")
+_ROUTE_PUBLICATION = re.compile(r"^(?P<publisher>(?:(?!航班|航线).){1,24}?)(?:发布|公布|发出|刊发)了?的?")
+_CARRIER = re.compile(r"(?:航司|航空公司|航空|[\u4e00-\u9fff]航)$")
+_OPERATING_PLAN = re.compile(r"(?:航班|航线|运营|执飞|班次).*(?:安排|计划|时刻|调整|动态|运行|运营|调度)")
 _CLAIM_KEY = re.compile(r"[\s，。！？?!；;:：]")
 _EXPLICIT_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?:年(?:\d{1,2}月(?:\d{1,2}[日号])?)?|[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
 _ACTIONS = tuple(re.compile(pattern) for pattern in (
@@ -140,12 +181,141 @@ def _content_covers(claim: str, dimension: str, result: SearchResult, body: str)
             return False
         text = re.sub(r"免费(?:停车|讲解|咨询|饮水|寄存|wifi|Wi-Fi)", "", text, flags=re.IGNORECASE)
         return bool(_PRICE_CONTENT.search(text))
-    route_claim = re.sub(r"(?:已经|现已|已|正式)?(?:开通|开设|新增)|已经|目前|(?:国际)?机场", "", claim)
-    route = re.search(r"([\u4e00-\u9fffA-Za-z]{2,12})(?:至|到|飞往|[-—])([\u4e00-\u9fffA-Za-z]{2,12}?)(?=的|有|已|开|直飞|航|每|$)", route_claim)
-    route = route or re.search(r"([\u4e00-\u9fffA-Za-z]{2,12}?)(?:有|可以)?直飞([\u4e00-\u9fffA-Za-z]{2,12}?)(?=的|航班|每|$)", route_claim)
-    if route and not all(endpoint.removeprefix("从") in text for endpoint in route.groups()):
+    return route_evidence(claim, text) is not None
+
+
+def is_direct_flight_claim(claim: str) -> bool:
+    return bool(_ROUTE_CLAIM.search(claim))
+
+
+def _route_operation(prefix: str, predicate: str) -> str | None:
+    if _NO_FLIGHTS.fullmatch(predicate):
+        return "absent"
+    if _DIRECT_FLIGHT.fullmatch(predicate):
+        return "direct"
+    if not re.fullmatch(r"(?:目前|当前|现在)?从?", prefix) and not _CANCELLATION_CAUSE.fullmatch(prefix):
+        return None
+    cancellation = _CANCELLATION_CAUSE.sub("", predicate, count=1)
+    return "cancelled" if _ALL_FLIGHTS_CANCELLED.fullmatch(cancellation) else None
+
+
+def _disputes_previous_route(previous: str, clarification: str, pair: str) -> bool:
+    if _ROUTE_DISPUTE.match(clarification):
+        return True
+    retraction = _ROUTE_RETRACTION.fullmatch(clarification)
+    if not retraction:
         return False
-    return bool(_ROUTE_CONTENT.search(text))
+    subject, target = retraction.group("subject", "object")
+    # Only an agency or a bare reference can leave the target implicit.
+    if re.fullmatch(_ROUTE_REFERENCE, subject) or _ROUTE_AGENCY.fullmatch(subject):
+        if re.fullmatch(_ROUTE_REFERENCE, target):
+            return True
+    elif not target:
+        target = subject
+    else:
+        return False
+    # An explicit target must agree on direction, time and the actual operation.
+    if _ROUTE_TIME.findall(previous) != _ROUTE_TIME.findall(target):
+        return False
+    target = re.sub(r"(?:的)?(?:消息|说法|传闻|报道)$", "", target)
+    operations = []
+    for event in (previous, target):
+        event = _ROUTE_TIME.sub("", event)
+        match = re.search(pair, event)
+        if not match:
+            return False
+        operations.append(_route_operation(event[:match.start()].strip(), event[match.end():].strip()))
+    return operations[0] is not None and operations[0] == operations[1]
+
+
+def _limited_route_headings(headings: list[str]) -> bool:
+    # A carrier may publish a general notice. Its operating plan, including a
+    # plan named in a later heading, describes only that carrier's services.
+    carrier_publisher = False
+    for index, heading in enumerate(headings):
+        heading = heading.strip()
+        if _ROUTE_HEADER_LIMIT.search(heading) or _ROUTE_DISPUTE.search(heading):
+            return True
+        publication = _ROUTE_PUBLICATION.match(heading)
+        if publication:
+            carrier_publisher |= bool(_CARRIER.search(publication.group("publisher")))
+            heading = heading[publication.end():].strip()
+        elif index < len(headings) - 1 and _CARRIER.search(heading):
+            return True
+        if _ROUTE_HEADER_SCOPE.search(heading) or (carrier_publisher and _OPERATING_PLAN.search(heading)):
+            return True
+    return False
+
+
+def _route_events(text: str, pair: str) -> list[str]:
+    # Keep a bare denial or verification status attached to the immediately preceding event.
+    # A new subject (including another route) starts its own event.
+    text = _ROUTE_QUOTE.sub(lambda match: match.group()[1:-1], text)
+    clauses = re.split(r"[，,。！？!?；;\n]+", text)
+    events = []
+    for index, clause in enumerate(clauses):
+        clause = clause.strip()
+        # Inspect each heading before dropping attribution. A flight or route subject
+        # in a nested heading limits the event to that subject's operations.
+        *headings, body = re.split(r"[:：]", clause)
+        if _limited_route_headings(headings):
+            continue
+        # A dated heading still limits when the announcement applies.
+        times = [time for heading in headings for time in _ROUTE_TIME.findall(heading)]
+        event = "".join(times) + body.strip()
+        if index + 1 < len(clauses) and _disputes_previous_route(event, clauses[index + 1].strip(), pair):
+            continue
+        events.append(event)
+    return events
+
+
+def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
+    """Return support and refutation signals for the claimed direction, or None for a gap."""
+    if not is_direct_flight_claim(claim):
+        return None
+    claim_times = _ROUTE_TIME.findall(claim)
+    route_claim = _ROUTE_TIME.sub("", claim)
+    route_claim = re.sub(r"(?:已经|现已|已|正式)?(?:开通|开设|新增)|已经|目前|(?:国际)?机场", "", route_claim)
+    route = re.search(
+        r"([\u4e00-\u9fffA-Za-z]{2,12})(?:至|到|飞往|[-—])([\u4e00-\u9fffA-Za-z]{2,12}?)"
+        r"(?=的|没有|无|暂无|不存在|尚未|未|有|已|开|直飞|直达|不经停|航|每|$)", route_claim,
+    )
+    route = route or re.search(r"([\u4e00-\u9fffA-Za-z]{2,12}?)(?:有|可以)?直飞([\u4e00-\u9fffA-Za-z]{2,12}?)(?=的|航班|每|$)", route_claim)
+    if not route:
+        return (False, False) if _ROUTE_CONTENT.search(text) else None
+    claim_predicate = route_claim[route.end():].rstrip("。！？!?")
+    negative_claim = bool(_NO_FLIGHTS.fullmatch(claim_predicate))
+    origin, destination = (re.escape(endpoint.removeprefix("从")) for endpoint in route.groups())
+    pair = rf"{origin}(?:国际)?(?:机场)?(?:已(?:经)?|正式)?(?:开通|开设|新增)?(?:至|到|飞往|[-—]|(?:有|可以)?直飞){destination}"
+    covered = affirmed = denied = False
+    for clause in _route_events(text, pair):
+        if claim_times != _ROUTE_TIME.findall(clause):
+            continue
+        clause = _ROUTE_TIME.sub("", clause)
+        match = re.search(pair, clause)
+        if not match:
+            continue
+        predicate = clause[match.end():].strip()
+        if _ROUTE_DISPUTE.search(predicate) or re.search(r"辟谣|否认", clause):
+            continue
+        operation = _route_operation(clause[:match.start()].strip(), predicate)
+        if operation in {"cancelled", "absent"}:
+            denied = True
+        elif operation == "direct":
+            affirmed = True
+        elif "取消" in predicate or _CANCELLATION_CAUSE.search(predicate):
+            continue
+        elif re.search(r"(?:没有|无|未)(?:开通|开设)", predicate):
+            # A qualified or unconfirmed denial cannot count as a positive route mention.
+            continue
+        elif re.fullmatch(rf"的?(?:全部|所有){_FLIGHT}", predicate):
+            # An isolated subject cannot borrow a cancellation from the next sentence.
+            continue
+        elif _ROUTE_CONTENT.search(match.group() + predicate):
+            covered = True
+    if not (covered or affirmed or denied):
+        return None
+    return (denied, affirmed) if negative_claim else (affirmed, denied)
 
 
 def evidence_gaps_for_claim(claim: str, results: list[SearchResult], bodies: dict[str, str] | None = None) -> list[EvidenceGap]:
@@ -162,18 +332,7 @@ def apply_evidence_goals(
     claims: list[ClaimResult], bundle: RetrievalBundle | None, bodies: dict[str, str] | None = None,
     raw_evidence: list[EvidenceItem] | None = None,
 ) -> list[ClaimResult]:
-    """Annotate missing evidence dimensions; never adjudicate.
-
-    The dimension detectors below are keyword/regex probes over a handful of
-    domains (admission prices, transit fares, direct flight routes). They are
-    good enough to *flag* that the cited evidence never speaks to a property the
-    claim asserts, and to seed a follow-up query for it — but a pattern miss is
-    not proof of a missing proof. So a gap only ever adds ``evidence_gaps`` plus
-    a note; the verdict, correction and probability stay exactly as the rule or
-    LLM judge left them. ``refine_evidence_gaps`` keys off the annotation, so the
-    gap-driven re-retrieval loop still runs, and the judge gets another look with
-    better evidence instead of being overridden by a regex.
-    """
+    """Flag missing attributes and require route evidence for direct-flight verdicts."""
     available = list(bundle.canonical_results) if bundle else []
     if raw_evidence is not None:
         available = [SearchResult(case_id="request_mock", query="", result_id=f"request-{index}",
@@ -190,6 +349,13 @@ def apply_evidence_goals(
         gaps = evidence_gaps_for_claim(claim.claim, selected, bodies)
         updates: dict = {"evidence_gaps": gaps}
         if gaps:
-            updates["notes"] = f"{claim.notes} 证据缺口：{' '.join(gap.description for gap in gaps)}"
+            notes = claim.notes
+            if any(gap.dimension == "route" for gap in gaps):
+                # A terminal notice can match the airport without establishing the route.
+                # Discard the original rationale along with its unsupported citations.
+                updates.update(verdict="insufficient", confidence="low", evidence=[], correction=None,
+                               truth_probability=None, probability_basis=None)
+                notes = "现有材料不足以核实该航线。"
+            updates["notes"] = f"{notes} 证据缺口：{' '.join(gap.description for gap in gaps)}"
         guarded.append(claim.model_copy(update=updates))
     return guarded
