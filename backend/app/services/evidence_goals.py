@@ -52,13 +52,15 @@ _ROUTE_RETRACTION = re.compile(
     r"(?:但是?|不过|然而|却|只是)?\s*"
     r"(?:[^，。；:：]{1,16}(?:表示|回应|澄清|指出|称)[:：]?\s*)?"
     r"(?P<subject>.*?)(?:已经|已|正式|明确)?(?:[被由][^，。；:：]{0,12})?"
-    r"(?:辟谣|否认)(?P<object>.*)"
+    r"(?:辟谣|否认)[了过]?\s*(?P<object>.*)"
 )
 _ROUTE_AGENCY = re.compile(r"(?:[\w]{0,12}(?:机场|公司|航司|部门|官方|管理局|民航局|中心))")
 _ROUTE_QUOTE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’')
 _ROUTE_HEADER_LIMIT = re.compile(r"网传|传闻|疑似|辟谣|否认|假设|如果|仅|部分|执飞|转接|航班取消")
 _ROUTE_HEADER_SCOPE = re.compile(r"(?:航班|航线)$|(?:航司|航空|的|所有|全部).*?(?:航班|航线)")
-_ROUTE_PUBLICATION = re.compile(r"^(?:(?!航班|航线).){1,24}?(?:发布|公布|发出|刊发)了?的?")
+_ROUTE_PUBLICATION = re.compile(r"^(?P<publisher>(?:(?!航班|航线).){1,24}?)(?:发布|公布|发出|刊发)了?的?")
+_CARRIER = re.compile(r"(?:航司|航空公司|航空|[\u4e00-\u9fff]航)$")
+_OPERATING_PLAN = re.compile(r"(?:航班|航线|运营|执飞|班次).*(?:安排|计划|时刻|调整|动态|运行|运营|调度)")
 _CLAIM_KEY = re.compile(r"[\s，。！？?!；;:：]")
 _EXPLICIT_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?:年(?:\d{1,2}月(?:\d{1,2}[日号])?)?|[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
 _ACTIONS = tuple(re.compile(pattern) for pattern in (
@@ -226,6 +228,25 @@ def _disputes_previous_route(previous: str, clarification: str, pair: str) -> bo
     return operations[0] is not None and operations[0] == operations[1]
 
 
+def _limited_route_headings(headings: list[str]) -> bool:
+    # A carrier may publish a general notice. Its operating plan, including a
+    # plan named in a later heading, describes only that carrier's services.
+    carrier_publisher = False
+    for index, heading in enumerate(headings):
+        heading = heading.strip()
+        if _ROUTE_HEADER_LIMIT.search(heading) or _ROUTE_DISPUTE.search(heading):
+            return True
+        publication = _ROUTE_PUBLICATION.match(heading)
+        if publication:
+            carrier_publisher |= bool(_CARRIER.search(publication.group("publisher")))
+            heading = heading[publication.end():].strip()
+        elif index < len(headings) - 1 and _CARRIER.search(heading):
+            return True
+        if _ROUTE_HEADER_SCOPE.search(heading) or (carrier_publisher and _OPERATING_PLAN.search(heading)):
+            return True
+    return False
+
+
 def _route_events(text: str, pair: str) -> list[str]:
     # Keep a bare denial or verification status attached to the immediately preceding event.
     # A new subject (including another route) starts its own event.
@@ -237,12 +258,7 @@ def _route_events(text: str, pair: str) -> list[str]:
         # Inspect each heading before dropping attribution. A flight or route subject
         # in a nested heading limits the event to that subject's operations.
         *headings, body = re.split(r"[:：]", clause)
-        # A standalone carrier can sign a notice. A subheading under that carrier
-        # describes its own operations, even when it does not repeat the name.
-        if any(heading.strip().endswith(("航司", "航空公司", "航空")) for heading in headings[:-1]):
-            continue
-        if any(_ROUTE_HEADER_SCOPE.search(_ROUTE_PUBLICATION.sub("", heading.strip()))
-               or _ROUTE_HEADER_LIMIT.search(heading) or _ROUTE_DISPUTE.search(heading) for heading in headings):
+        if _limited_route_headings(headings):
             continue
         # A dated heading still limits when the announcement applies.
         times = [time for heading in headings for time in _ROUTE_TIME.findall(heading)]
