@@ -555,6 +555,68 @@ def test_completion_report_without_prior_reference(snippet, expected):
     test_explicit_subject_needs_event_and_local_polarity('远山公司已经完成收购长河银行', snippet, expected)
 
 
+@pytest.mark.parametrize('prefix', ['', '网传'])
+@pytest.mark.parametrize('join', ['，', '并称', '，并称', '并表示：', ',并称,'])
+@pytest.mark.parametrize(('reply', 'followup', 'expected'), [
+    ('远山公司否认其已完成收购长河银行的消息', '交易尚未完成', 'refuted'),
+    ('远山公司否认已完成收购长河银行的消息', '交易尚未完成', 'refuted'),
+    ('该公司已明确否认其已经完成收购长河银行的说法', '另一笔交易已完成', 'refuted'),
+    ('远山公司对其已完成收购长河银行的传闻予以否认', '审批尚未结束', 'refuted'),
+    ('其已完成收购长河银行的消息已被远山公司否认', '交易尚未完成', 'refuted'),
+    ('该消息已被该公司否认', '交易尚未完成', 'refuted'),
+    ('远山公司证实其已完成收购长河银行的消息', '另一笔交易尚未完成', 'supported'),
+    ('远山公司确认这一消息', '交易尚未完成', 'refuted'),
+    ('海川公司否认其已完成收购长河银行的消息', '交易尚未完成', 'unchanged'),
+    ('远山公司否认其子公司已完成收购长河银行的消息', '交易尚未完成', 'unchanged'),
+    ('远山公司否认其已完成收购青河银行的消息', '交易尚未完成', 'unchanged'),
+    ('远山公司否认其拟完成收购长河银行的消息', '交易尚未完成', 'unchanged'),
+    ('远山公司否认其已完成并购长河银行的消息', '交易尚未完成', 'unchanged'),
+    ('其已完成收购长河银行的消息被海川公司否认', '交易尚未完成', 'unchanged'),
+    ('远山公司尚未否认其已完成收购长河银行的消息', '另一笔交易尚未完成', 'unchanged'),
+    ('远山公司否认高管离职', '其已完成收购长河银行的消息不实', 'unchanged'),
+    ('海川公司回应', '其已完成收购长河银行的消息不实', 'unchanged'),
+    ('远山公司确认其已完成收购长河银行的消息', '海川公司交易尚未完成', 'supported'),
+])
+def test_completion_reply_linked_clauses(prefix, join, reply, followup, expected):
+    claim = '远山公司已经完成收购长河银行'
+    snippet = f'{prefix}远山公司已完成收购长河银行，{reply}{join}{followup}。'
+    if expected == 'unchanged':
+        expected = 'insufficient' if prefix else 'supported'
+    test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expected)
+
+
+@pytest.mark.parametrize(('snippet', 'expected'), [
+    ('远山公司否认其已完成收购长河银行的消息。', 'refuted'),
+    ('远山公司否认其已完成收购长河银行。', 'refuted'),
+    ('远山公司已完成收购长河银行并称交易尚未完成。', 'refuted'),
+    ('远山公司已完成收购长河银行，远山公司确认其已完成收购长河银行的消息，远山公司并称交易尚未完成。', 'refuted'),
+    ('远山公司已完成收购长河银行，其否认已完成收购长河银行的消息。', 'refuted'),
+    ('远山公司已完成收购长河银行，已完成收购长河银行的消息被其否认。', 'refuted'),
+    ('远山公司已完成收购长河银行，远山公司否认其已完成收购长河银行的消息并否认另一消息。', 'refuted'),
+    ('远山公司已完成收购长河银行，远山公司否认其已完成收购长河银行的消息并未说明原因。', 'refuted'),
+    ('海川公司称远山公司已完成收购长河银行，否认其已完成收购长河银行的消息。', 'supported'),
+    ('海川公司称远山公司已完成收购长河银行，其否认已完成收购长河银行的消息。', 'supported'),
+    ('海川公司称远山公司已完成收购长河银行，远山公司否认其已完成收购长河银行的消息。', 'refuted'),
+    ('远山公司已完成收购长河银行，海川公司并称交易尚未完成。', 'supported'),
+    ('远山公司已完成收购长河银行，海川公司否认其已完成收购长河银行的消息并称交易尚未完成。', 'supported'),
+    ('其否认已完成收购长河银行的消息。', 'insufficient'),
+    ('据报道远山公司否认已完成收购长河银行。', 'refuted'),
+    ('远山公司已完成收购长河银行，远山公司回应称，远山公司否认其已完成收购长河银行的消息。', 'refuted'),
+    ('远山公司已完成收购长河银行，远山公司回应称，其否认已完成收购长河银行的消息。', 'refuted'),
+    ('远山公司已完成收购长河银行，远山公司表示：经核实，否认其已完成收购长河银行的消息。', 'refuted'),
+    ('远山公司证实其已完成收购长河银行的说法。', 'supported'),
+    ('远山公司否认其已完成收购青河银行的消息并称交易尚未完成。', 'insufficient'),
+    ('海川公司否认其已完成收购长河银行的消息。', 'insufficient'),
+    ('其已完成收购长河银行的消息被否认。', 'insufficient'),
+    ('远山公司已完成收购长河银行，海川公司称其已完成收购长河银行的消息不实。', 'supported'),
+    ('远山公司已完成收购长河银行，海川公司回应，远山公司否认其已完成收购长河银行的消息。', 'supported'),
+    ('远山公司已完成收购长河银行。其已完成收购长河银行的消息被该公司否认。', 'refuted'),
+    ('远山公司已完成收购长河银行，远山公司否认其已完成收购长河银行的消息并称另一笔交易已完成。', 'refuted'),
+])
+def test_completion_pronoun_needs_local_actor(snippet, expected):
+    test_explicit_subject_needs_event_and_local_polarity('远山公司已经完成收购长河银行', snippet, expected)
+
+
 @pytest.mark.parametrize(('publisher', 'snippet', 'expected'), [
     ('北川市教育局', '网传全面停课一个月消息不实，学校下周正常上课。', 'insufficient'),
     ('北川市教育局', '网传全面停课一个月消息不实，北川市所有中学下周正常上课。', 'insufficient'),

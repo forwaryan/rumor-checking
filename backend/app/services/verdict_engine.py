@@ -2108,10 +2108,10 @@ class VerdictEngine:
     @staticmethod
     def _completion_target(claim: re.Match[str]) -> str:
         # A complete report must name the same completed action and object.
-        # The speaker may omit the actor inside the reported proposition.
+        # Within a locally anchored reply the actor may be implicit or pronominal.
         actor, action, obj = claim.groups()
         return (
-            rf"(?:{re.escape(actor)})?(?:已|已经|业已|正式)?完成"
+            rf"(?:{re.escape(actor)}|其)?(?:已|已经|业已|正式)?完成"
             rf"{re.escape(action)}了?{re.escape(obj)}(?:的?{_REPORT_HEAD})?"
         )
 
@@ -2120,12 +2120,30 @@ class VerdictEngine:
         # A plan identifies the transaction. Only a completion statement about
         # that transaction establishes its outcome, including for generic actors.
         actor, action, obj = claim.groups()
+        speaker = VerdictEngine._completion_speaker(actor)
+        # Normalize coordinated reporting before looking for the transaction.
+        # Only a repeated local speaker can be absorbed into the connector.
+        segment = re.sub(
+            rf"(?:[，,](?:{speaker})?)?(?:并|且|同时)(?:称|表示|指出|强调)\s*[，,：:]?\s*",
+            "，", segment,
+        )
+        segment = re.sub(
+            rf"({_REPORT_HEAD})(?:并|且|同时)(?=(?:未|没有)?(?:{_COMPLETION_VERB}|说明|解释))",
+            r"\1，", segment,
+        )
         match = re.search(
             rf"{re.escape(actor)}(?P<state>[^，,]*?){re.escape(action)}(?:了)?{re.escape(obj)}(?=$|[，,])",
             segment,
         )
-        speaker = VerdictEngine._completion_speaker(actor)
         target = VerdictEngine._completion_target(claim)
+        # A bare quoted proposition can also match the transaction search.
+        # Parse the speaker's reply as a whole before interpreting its tense.
+        if match and re.fullmatch(
+            rf"{_COMPLETION_REPLY}{_COMPLETION_VERB}了?{target}",
+            segment[match.start() + len(actor):match.end()],
+        ):
+            segment = segment[match.start():]
+            match = None
         if match:
             state = match["state"]
             if ENTITY_PATTERN.search(state) or _OTHER_ACTOR.search(state):
@@ -2149,13 +2167,25 @@ class VerdictEngine:
                 result = claim[0]
         reference = rf"(?:该笔|该项|该|这笔|此次)?(?:交易|{re.escape(action)})?"
         report_target = rf"(?:{_COMPLETION_REPORT}|{target})" if match else target
+        # A reporting party before the transaction competes with its actor as
+        # the antecedent. Require an explicit local speaker in that case.
+        prefix = segment[:match.start()] if match else ""
+        ambiguous = ENTITY_PATTERN.search(prefix) or _OTHER_ACTOR.search(prefix)
+        if match and not ambiguous:
+            speaker = rf"(?:{speaker}|其)"
         # Keep a reporting introduction attached to its quoted predicate.
         # A different speaker or an intervening topic still ends the scope.
-        introduction = rf"{speaker}(?:回应称|表示|称)"
-        tail = re.sub(rf"(^|[，,]){introduction}\s*[，,：:]?\s*", r"\1", tail)
-        tail = re.sub(r"(^|[，,])经核实\s*[，,：:]?\s*", r"\1", tail)
+        introduction = rf"({speaker})(?:回应称|表示|称)"
+        tail = re.sub(rf"(^|[，,]){introduction}\s*[，,：:]?\s*", r"\1\2", tail)
+        tail = re.sub(rf"(^|[，,])({speaker})?经核实\s*[，,：:]?\s*", r"\1\2", tail)
         for clause in re.split(r"[，,]", tail):
-            clause = re.sub(rf"^{speaker}", "", clause)
+            # The reported text may repeat the speaker of the introduction.
+            local = re.match(rf"(?:{speaker})+", clause)
+            if local:
+                ambiguous = False
+                clause = clause[local.end():]
+            elif ambiguous:
+                break
             report = re.match(report_target, clause)
             if _REPORT_QUALIFIER.match(clause) or (
                 report and (_REPORT_QUALIFIER.search(clause) or _REPORT_CHECK.search(clause))
