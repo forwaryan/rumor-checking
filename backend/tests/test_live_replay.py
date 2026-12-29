@@ -805,6 +805,43 @@ def test_independent_confirmation_before_denial(tier, subject, other, action, eq
                                      tier, denied)
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other, action, equivalent', [
+    ('清河医院', '南山医院', '开通夜诊', '开通夜诊'),
+    ('清河大学', '南山大学', '举办讲座', '举行讲座'),
+    ('清河诊所', '南山诊所', '恢复门诊', '重启门诊'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+def test_independent_stance_across_unrelated_clauses(tier, subject, other, action, equivalent, negative):
+    for prefix in ('已计划', '计划', '已经开始筹备', '已经', ''):
+        event = prefix + equivalent
+        completed = prefix in ('已经', '')
+        claim = subject + ('并未' if negative and completed else ('没有' if negative else '') + prefix) + action
+        positive, denied = ('refuted', 'supported') if negative else ('supported', 'refuted')
+        confirm = f'{subject}再次确认{event}'
+        denial = f'{subject}否认{event}的消息'
+        for gap in ('，', '，天气转晴，', '，交通畅通，气温回升，', '。天气转晴。', f'，{subject}关闭食堂，'):
+            _check_institution_claim(claim, confirm + gap + '随后' + denial, tier, 'conflicting')
+            _check_institution_claim(claim, denial + gap + '随后' + confirm, tier, 'conflicting')
+            if '。' not in gap:
+                _check_institution_claim(claim, confirm + gap + f'随后否认{event}的消息', tier, 'conflicting')
+                _check_institution_claim(claim, subject + event + gap + '随后' + denial, tier, denied)
+        for reporting in ('未确认', '尚未证实', '引用', '转载'):
+            report = f'{subject}{reporting}{event}的消息'
+            _check_institution_claim(claim, report + '。交通畅通。随后' + denial, tier, denied)
+            _check_institution_claim(claim, report + '，随后' + denial, tier, denied)
+        _check_institution_claim(claim, subject + event + f'，{other}发布消息，随后' + denial, tier, denied)
+        for connector in ('', '随后', '此后', '之后', '接着'):
+            context = f'{other}发布消息，{connector}'
+            _check_institution_claim(claim, context + subject + event, tier, positive)
+            _check_institution_claim(claim, context + subject + ('并未' + equivalent if completed else '没有' + event),
+                                     tier, denied)
+            _check_institution_claim(claim, f'{subject}发布通告，{context}否认{event}的消息', tier,
+                                     'insufficient', cited=False)
+        _check_institution_claim(claim, confirm + f'，{other}发布通告，随后否认{event}的消息', tier, positive)
+        _check_institution_claim(claim, confirm + f'，{other}发布通告，随后' + denial, tier, 'conflicting')
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)

@@ -899,6 +899,7 @@ _EVENT_NEGATION = r"(?:(?:并|尚|仍|暂)?未(?!来|成年)(?:曾)?|没有)"
 _EVENT_MODIFIERS = (
     rf"(?:目前|现在|当前|现)?(?:已经|已|确已|业已)?(?P<negative>{_EVENT_NEGATION})?(?:正式)?"
 )
+_EVENT_QUOTATION = re.compile(rf"(?:转载|引用|转述|转引|转发|援引){_EVENT_MODIFIERS}$")
 _EVENT_DENIAL = re.compile(rf"{_EVENT_NEGATION}$")
 _EVENT_UNCERTAIN = re.compile(r"(?:未来|未(?:获|得到)?(?:证实|核实|确认)|未经证实)$")
 _ORDERED_DENIAL = re.compile(rf"(前者|后者)的?{_REPORT_HEAD}?{_DENIAL_SUFFIX}")
@@ -1522,6 +1523,16 @@ def _event_predicate(text: str) -> str:
     if predicate and _has_event_action(predicate['event']):
         return predicate['event']
     return re.sub(rf"^(?:{_EVENT_NEGATION}|否认|辟谣)", "", text)
+
+
+def _previous_event_index(clauses: list[str], predicate: re.Pattern[str], end: int, start: int = 0) -> int | None:
+    # A neutral intervening clause does not change the last proposition.
+    for index in range(end - 1, start - 1, -1):
+        clause = clauses[index]
+        match = predicate.search(clause)
+        if match and _has_event_object(clause, match[0]):
+            return index
+    return None
 
 
 def _confirms_event(clause: str, confirmation: re.Pattern[str], predicate: re.Pattern[str]) -> bool:
@@ -2558,7 +2569,11 @@ class VerdictEngine:
             return ""
         if VerdictEngine._different_institution_role(subject, between):
             return ""
-        if _EVENT_UNCERTAIN.search(between):
+        # A completion modifier can intervene between a verification verb and
+        # the event. A quoted report also supplies no stance of its own.
+        if _EVENT_UNCERTAIN.search(between) or _REPORT_QUALIFIER.search(local):
+            return ""
+        if _EVENT_QUOTATION.fullmatch(local) and re.match(_EVENT_NOUN_SUFFIX, tail):
             return ""
         # A preceding status clause is not a modifier of the next predicate.
         if _OPERATION_PREDICATE.search(between) and re.search(r"[，,]", between):
@@ -2785,16 +2800,19 @@ class VerdictEngine:
                 proposition = response = direct
                 name = direct['speaker']
                 is_role = name and role and re.fullmatch(role, name)
+                prior = _previous_event_index(original, predicate, index)
                 # A named object determines whose event is denied. Otherwise
                 # resolve the speaker against the original preceding clauses.
                 owner = direct['actor'] or name
                 if not direct['actor'] and (not name or is_role):
                     candidates = {n for n in antecedents if not is_role or n.endswith(endings)}
                     owner = next(iter(candidates)) if len(candidates) == 1 else None
-                    # A named confirmation of this event immediately before
-                    # an omitted reply establishes a new local speaker.
-                    if not name and index and _confirms_event(original[index - 1].strip(), confirmation, predicate):
-                        owner = subject
+                    # A confirmation establishes a local speaker until another
+                    # institution intervenes. Ignore unrelated predicates.
+                    if not name and prior is not None and _confirms_event(original[prior].strip(), confirmation, predicate):
+                        intervening = original[prior + 1:index]
+                        if not any(re.search(actor, item) for item in intervening):
+                            owner = subject
                 if owner:
                     antecedents.add(owner)
                 if name and not is_role:
@@ -2838,8 +2856,11 @@ class VerdictEngine:
                     continue
                 # An unverified mention supplies no independent stance. Its
                 # qualification must not suppress a later explicit denial.
-                if index and _REPORT_QUALIFIER.search(original[index - 1]) and predicate.search(original[index - 1]):
-                    clauses[index - 1] = ""
+                if prior is not None:
+                    mention = original[prior]
+                    prefix = mention[:predicate.search(mention).start()]
+                    if _REPORT_QUALIFIER.search(mention) or _EVENT_QUOTATION.search(prefix):
+                        clauses[prior] = ""
                 if not proposition['negative']:
                     # Preserve direct retractions and independent confirmations.
                     clauses[index] = subject + "否认" + event + "的消息"
@@ -2926,9 +2947,11 @@ class VerdictEngine:
                     clauses[index] = ""
                 continue
             previous = "，".join(clauses[start:index])
-            if not predicate.search(previous):
+            prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
+            prior = _previous_event_index(clauses, predicate, index, start)
+            if prior is None:
                 # An unrelated report heading cannot qualify a new named event.
-                if _EVENT_REFERENCE.search(previous) and clause.startswith(subject):
+                if _EVENT_REFERENCE.search(previous) and prefix.startswith(subject):
                     start = index
                 continue
             # A named confirmation and a denial are independent statements,
@@ -2937,18 +2960,22 @@ class VerdictEngine:
                 parts.append(previous)
                 start = index
                 continue
-            prefix = re.sub(r"^(?:随后|此后|之后|接着)", "", clause[:match.start()])
             # A confirmation has its own stance even without a report noun.
             # Only an explicit denial of this event can oppose that stance.
             if re.fullmatch(
                 rf"{re.escape(subject)}(?:明确|正式)?(?:否认|辟谣)了?(?:{re.escape(subject)})?", prefix
-            ) and (
-                _confirms_event(clauses[index - 1].strip(), confirmation, predicate)
-                or (not clauses[index - 1] and foreign_institution(previous.rpartition(subject)[2]))
             ):
-                parts.append(previous)
-                start = index
-                continue
+                if _confirms_event(clauses[prior].strip(), confirmation, predicate) or (
+                    not clauses[index - 1] and foreign_institution(previous.rpartition(subject)[2])
+                ):
+                    parts.append(previous)
+                    start = index
+                    continue
+                # A separate publisher's report cannot qualify the denial of
+                # an earlier mention. Keep the original retraction semantics.
+                if any(foreign_institution(item) for item in clauses[prior + 1:index]):
+                    start = index
+                    continue
             if _EVENT_REFERENCE.search(previous):
                 # A reference binds a reply to its antecedent. A new named
                 # assertion still has its own polarity, including after 随后.
