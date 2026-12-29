@@ -213,6 +213,43 @@ def test_institution_reply_matches_replay(snippet, expected):
     _check_institution_reply(snippet, expected)
 
 
+@pytest.mark.parametrize('subject, other', [('清河医院', '南山诊所'), ('南山诊所', '清河医院')])
+@pytest.mark.parametrize('intervening', ['', '并未开通夜诊'])
+def test_named_denial_without_other_positive_assertion(subject, other, intervening):
+    fact = f'{other}{intervening}，' if intervening else ''
+    _check_institution_reply(f'{subject}开通夜诊，{fact}随后{other}否认{subject}开通夜诊的消息。', 'refuted')
+    _check_institution_reply(f'{subject}开通夜诊，{fact}随后{subject}否认{other}开通夜诊的消息。', 'supported')
+
+
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other', [('清河医院', '南山诊所'), ('南山诊所', '清河医院')])
+@pytest.mark.parametrize('negative', [False, True])
+@pytest.mark.parametrize('speaker_is_subject, target_is_subject', [
+    (True, True), (True, False), (False, True), (False, False),
+])
+@pytest.mark.parametrize('suffix', ['的消息', '的说法', '的传闻', ''])
+def test_named_denial_after_other_institution(
+    tier, subject, other, negative, speaker_is_subject, target_is_subject, suffix,
+):
+    speaker = subject if speaker_is_subject else other
+    target = subject if target_is_subject else other
+    claim = subject + ('并未' if negative else '') + '开通夜诊'
+    snippet = f'{subject}开通夜诊，{other}开通夜诊，随后{speaker}否认{target}开通夜诊{suffix}'
+    row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
+               published_at='2026-01-02', result_id='r1', snippet=snippet)
+    snapshot = SimpleNamespace(raw_input=claim, expected_claims=[dict(claim=claim)], retrieval_results=[row])
+    if tier in ('B', 'C'):
+        expected, confidence = 'insufficient', 'low'
+    else:
+        expected = 'refuted' if negative != target_is_subject else 'supported'
+        confidence = 'high' if tier == 'S' else 'medium'
+    for actual in _direct_and_replay(snapshot):
+        assert (actual['verdict'], actual['confidence']) == (expected, confidence)
+        assert [(e['url'], e['source_tier'], e['snippet']) for e in actual['evidence']] == [
+            (row['url'], tier, snippet)
+        ]
+
+
 def _check_institution_reply(snippet, expected):
     claim = snippet.split('，', 1)[0].split('。', 1)[0]
     row = dict(url='https://example.org/1', source_tier='A', title='公告', source_name='公开报道',

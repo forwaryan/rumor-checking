@@ -905,8 +905,10 @@ _OPERATION_PREDICATE = re.compile(
     rf"{_OPERATION_FAILURE.pattern}|(?:无法|不能)(?:保证|确保)正常运行|{_OPERATION_STATUS.pattern}"
 )
 _COORDINATION = re.compile(r"以及|和|与|及|、")
+_LOCAL_INSTITUTION_SUFFIX = r"(?:职校|中学|小学|诊所|门诊部|卫生院)"
+_LOCAL_INSTITUTION = re.compile(rf"[\u4e00-\u9fffA-Za-z0-9]{{2,24}}?{_LOCAL_INSTITUTION_SUFFIX}")
 _OTHER_ACTOR = re.compile(
-    r"(?:职校|中学|小学|诊所|门诊部|卫生院|校友|学生|教师|员工|个人|志愿者|家长|社团|协会|"
+    rf"(?:{_LOCAL_INSTITUTION_SUFFIX}|校友|学生|教师|员工|个人|志愿者|家长|社团|协会|"
     r"分院|分校|子公司|分公司|附属医院|附属学校|下属机构|第三方)"
 )
 _PLANNED = re.compile(r"(?:未来|将|拟|打算|计划|预计|准备|筹备|起草|考虑|有望|即将|拟定|预定|尚待)")
@@ -1774,9 +1776,13 @@ class VerdictEngine:
         ):
             subject_anchors = subject_anchors[:1]
         completion = _COMPLETION_CLAIM.fullmatch(normalized_claim)
+        if not subject_anchors and (institution := _LOCAL_INSTITUTION.match(normalized_claim)):
+            subject_anchors = [institution[0]]
         if not completion and len(subject_anchors) == 1 and not measurement_attributes and not free_price_claim:
             anchor = subject_anchors[0].lower()
-            if normalized_claim.startswith(anchor) and ENTITY_PATTERN.fullmatch(anchor):
+            if normalized_claim.startswith(anchor) and (
+                ENTITY_PATTERN.fullmatch(anchor) or _LOCAL_INSTITUTION.fullmatch(anchor)
+            ):
                 rest = normalized_claim[len(anchor):].strip()
                 rest = re.sub(rf"^(?:{_EVENT_NEGATION}|否认|辟谣)", "", rest)
                 event_terms = self._extract_terms(rest)
@@ -2659,6 +2665,9 @@ class VerdictEngine:
         # report references, conditions and bare denials with their antecedent.
         predicate = event_pattern or re.compile(re.escape(event))
         clauses = re.split(r"[，,]", text)
+        # Ordered references need both original clauses for the later resolver.
+        if len(clauses) == 3 and _ORDERED_DENIAL.fullmatch(clauses[-1].strip()):
+            return [text]
         first = predicate.search(clauses[0])
         if _CONDITION.search(text) or (first and _is_followup_activity_name(clauses[0][first.end():])):
             return [text]
@@ -2668,6 +2677,7 @@ class VerdictEngine:
             return bool(
                 remainder.startswith(("他校", "外校", "其他学校", "其他医院"))
                 or ENTITY_PATTERN.search(remainder)
+                or _OTHER_ACTOR.search(remainder)
                 or VerdictEngine._different_institution_role(subject, remainder)
             )
 
@@ -2692,11 +2702,23 @@ class VerdictEngine:
             foreign_actor = foreign_institution(actor)
             foreign_target = foreign_institution(target)
             report = _REPORT_REFERENCE.search(clause)
+            # A named local institution can deny an explicit object directly,
+            # even without a separate assertion by that institution.
+            if target == subject and foreign_actor and (
+                _LOCAL_INSTITUTION.fullmatch(actor)
+                or (_LOCAL_INSTITUTION.fullmatch(subject) and ENTITY_PATTERN.fullmatch(actor))
+            ):
+                prefix = subject + prefix[len(actor):]
+                foreign_actor = False
+            # An independent assertion by another institution binds its own
+            # omitted subjects until a named reply resumes the original event.
+            foreign_assertion = (
+                foreign_actor and not target and not report and not re.search(r"(?:否认|辟谣)了?$", prefix)
+            )
             if (
-                foreign_target
-                or (foreign_actor and (report or actor.startswith(subject)))
+                foreign_target or foreign_assertion
+                or (foreign_actor and (report or actor.startswith(subject) or _OTHER_ACTOR.search(actor)))
                 or VerdictEngine._different_institution_role(subject, actor)
-                or _OTHER_ACTOR.search(actor.removeprefix(subject))
             ):
                 # Resolve ownership on the original clauses before filtering.
                 # A new school announcement binds its own subsequent 校方 reply.
@@ -2721,6 +2743,11 @@ class VerdictEngine:
                         foreign_report = target != subject and (
                             foreign_target or foreign_actor or (role and other_publisher)
                         )
+                    if target == subject and foreign_assertion:
+                        # Keep the explicit object attached to the denial,
+                        # even when the speaker is the intervening institution.
+                        clauses[end] = subject + prefix[len(actor):] + following[repeated.start():]
+                        break
                     if not (foreign_actor or foreign_target or (reference and foreign_report)):
                         if named or (role and not other_publisher):
                             clauses[end] = following
@@ -2736,7 +2763,8 @@ class VerdictEngine:
             if target == subject and not foreign_actor:
                 # The object has been bound. Keep the speaker and predicate
                 # together for the subsequent polarity check.
-                clause = prefix.removesuffix(target) + clause[match.start():]
+                prefix = prefix.removesuffix(target)
+                clause = prefix + clause[match.start():]
                 clauses[index] = clause
                 match = predicate.search(clause)
             if not clause.startswith(subject):
@@ -2747,7 +2775,9 @@ class VerdictEngine:
                 if _OTHER_ACTOR.search(previous.rpartition(subject)[2]):
                     continue
                 actors = list(ENTITY_PATTERN.finditer(previous))
-                if not actors or not actors[-1].group().endswith(subject):
+                if not (actors and actors[-1].group().endswith(subject)) and not (
+                    _LOCAL_INSTITUTION.fullmatch(subject) and subject in previous
+                ):
                     continue
                 if not re.fullmatch(
                     r"(?:校方|院方)?(?:随后|明确|表示|称|已|并未|没有|否认)+", clause[:match.start()]
@@ -2757,7 +2787,9 @@ class VerdictEngine:
             # A direct denial by the same speaker retracts its adjacent
             # assertion. A separate status or an explicit return after an
             # intervening institution is handled by the scoped rules above.
-            if clauses[index - 1] and not report and re.fullmatch(rf"(?:{re.escape(subject)}|校方|院方)否认", prefix):
+            if (clauses[index - 1] or target == subject) and not report and re.fullmatch(
+                rf"(?:{re.escape(subject)}|校方|院方)否认", prefix
+            ):
                 continue
             # An explicit denial of the report qualifies its original mention.
             if not re.search(rf"(?:否认|辟谣).*{_REPORT_HEAD}", clause):
