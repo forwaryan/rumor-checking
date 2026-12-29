@@ -1534,6 +1534,7 @@ _LOCATION_MODIFIERS = re.compile(
 )
 _RECIPIENT = rf"(?:{_LOCATION_SUBJECT.pattern}|(?:新闻|当地)?媒体|公众|患者|市民|大家|外界|外)们?"
 _LOCATION_RECIPIENT = re.compile(rf"(?:向|对|给|跟|同|通过){_RECIPIENT}(?:(?:和|及|与|、){_RECIPIENT})*")
+_CONTEXT_SPEAKERS = re.compile(rf"{_LOCATION_SUBJECT.pattern}(?:(?:和|及|与|、){_LOCATION_SUBJECT.pattern})*(?:共同|联合|分别)?")
 _SHORT_SPEECH_COMPLEMENT = re.compile(r"[真假是非对错有无可否行]")
 
 
@@ -1548,19 +1549,22 @@ _COMPOUND_ACTION = re.compile(
 def _context_predicate(remainder: str) -> str:
     # A speaker may follow a location or start a separate clause. Check the
     # predicate after the speaker and recipient, outside noun modifiers.
-    predicate = _LOCATION_MODIFIERS.sub("", remainder, count=1)
-    actor = _LOCATION_SUBJECT.match(predicate)
-    # With an omitted speaker, a role inside the reported content is an object.
-    if actor and not (_SPEECH_ACTION.match(predicate) or _LOCATION_RECIPIENT.match(predicate)):
-        predicate = _LOCATION_MODIFIERS.sub("", predicate[actor.end():], count=1)
-    # A linked predicate can introduce a report even when the first action
-    # does not. Each compound consumes at least one complete verb.
-    while compound := _COMPOUND_ACTION.match(predicate):
-        predicate = _LOCATION_MODIFIERS.sub("", predicate[compound.end():], count=1)
-    recipient = _LOCATION_RECIPIENT.match(predicate)
-    if recipient:
-        predicate = _LOCATION_MODIFIERS.sub("", predicate[recipient.end():], count=1)
-    return predicate
+    while True:
+        predicate = _LOCATION_MODIFIERS.sub("", remainder, count=1)
+        # With an omitted speaker, a role inside the reported content is an object.
+        if not (_SPEECH_ACTION.match(predicate) or _LOCATION_RECIPIENT.match(predicate)):
+            actor = _CONTEXT_SPEAKERS.match(predicate)
+            if actor:
+                predicate = _LOCATION_MODIFIERS.sub("", predicate[actor.end():], count=1)
+        recipient = _LOCATION_RECIPIENT.match(predicate)
+        if recipient:
+            predicate = _LOCATION_MODIFIERS.sub("", predicate[recipient.end():], count=1)
+        # A linked action can start with a new speaker and recipient. Each
+        # compound consumes at least one complete verb before the next pass.
+        compound = _COMPOUND_ACTION.match(predicate)
+        if not compound:
+            return predicate
+        remainder = predicate[compound.end():]
 
 
 def _context_action(remainder: str) -> bool:
@@ -2869,6 +2873,7 @@ class VerdictEngine:
         # in 已计划) and separate only the negation that applies to it.
         modifiers = rf"(?P<negative>{_EVENT_NEGATION})?" if planned else _EVENT_MODIFIERS
         content = rf"{modifiers}(?P<event>.+?)的?{_REPORT_HEAD}"
+        quotation = re.compile(rf"{_QUOTATION_VERB}{modifiers}(?P<event>.+?)(?:{_EVENT_NOUN_SUFFIX})?")
         report = re.compile(
             rf"{when}(?P<actor>{actor}){content}"
             rf"(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
@@ -2937,14 +2942,13 @@ class VerdictEngine:
                                 break
                             # A quoted institution belongs to the content. Parse the
                             # reporting verb before matching an institutional speaker.
-                            quote = re.match(_QUOTATION_VERB, _context_predicate(mention))
+                            quote = quotation.fullmatch(_context_predicate(mention))
                             if quote:
-                                quoted = re.sub(rf"{_EVENT_NOUN_SUFFIX}$", "", quote.string[quote.end():])
-                                target = quoted if planned else _event_predicate(quoted)
-                                if predicate.fullmatch(target) and (name == subject or not name and antecedents == {subject}):
+                                # Denying a negative report agrees with the confirmation.
+                                if predicate.fullmatch(quote['event']) and (name == subject or not name and antecedents == {subject}):
                                     source = _previous_event_index(original, predicate, prior)
                                     if source is not None and _confirms_event(original[source], confirmation, predicate):
-                                        clauses[source] = subject + "并未" + event
+                                        clauses[source] = subject + ("" if quote['negative'] else "并未") + event
                                 clauses[prior] = clauses[index] = ""
                                 break
                             reported = report.fullmatch(mention)
@@ -3037,6 +3041,13 @@ class VerdictEngine:
                     obj = action[verb.end(1) if verb else 2:]
                     if proposition['negative'] or _has_denied_action(reported) or (obj and obj not in reported):
                         clauses[index] = ""
+                        # An explicit denial can resolve a different proposition.
+                        # Remove its quoted wording together with the reply so its
+                        # polarity cannot leak into the earlier confirmation.
+                        if index and not direct['actor']:
+                            quote = quotation.fullmatch(_context_predicate(original[index - 1].strip()))
+                            if quote and quote['event'] == reported and quote['negative'] == direct['negative']:
+                                clauses[index - 1] = ""
                     continue
                 # An unverified mention supplies no independent stance. Its
                 # qualification must not suppress a later explicit denial.
