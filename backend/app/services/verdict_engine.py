@@ -2356,7 +2356,8 @@ class VerdictEngine:
         # Keep punctuation and original positions until each reply has an antecedent.
         parts = re.split(r"([，,。！!；;\n])", text)
         assertions = []
-        replies = {}
+        replies: dict[int, set[bool | None]] = {}
+        addressed = set()
         answering = False
         for index in range(0, len(parts), 2):
             clause = parts[index].strip()
@@ -2371,29 +2372,34 @@ class VerdictEngine:
             reference = _OPERATION_REFERENCE.match(clause)
             reply = clause[reference.end():] if reference else clause
             denied = _REPORT_DENIAL.fullmatch(reply) or (reference and _ORDERED_DENIAL.fullmatch(clause))
-            uncertain = not denied and (_REPORT_CHECK.fullmatch(reply) or _REPORT_QUALIFIER.fullmatch(reply))
+            report = _REPORT_REFERENCE.match(reply)
+            qualification = reply[report.end():] if report else reply
+            uncertain = not denied and (
+                _REPORT_CHECK.fullmatch(reply) or _REPORT_QUALIFIER.fullmatch(qualification)
+                or re.fullmatch(rf"{_REPORT_REFERENCE.pattern}疑似谣言", clause)
+            )
             if not (denied or uncertain or _REPORT_CONFIRMATION.fullmatch(reply)):
                 assertions.clear()
                 continue
             answering = True
-            parts[index] = ""
-            if reference:
-                if len(assertions) < 2:
-                    continue
+            if reference and len(assertions) >= 2:
                 position = -2 if reference[1] == "前者" else -1
                 antecedent = assertions[position]
-            elif assertions and assertions[-1] not in replies:
+                addressed.add(antecedent)
+            elif not reference and assertions and assertions[-1] not in addressed:
+                # Consecutive bare replies share the latest assertion. A named
+                # reply in a pair must not attract an unrelated bare follow-up.
                 antecedent = assertions[-1]
             else:
+                parts[index] = ""
                 continue
-            # Inconsistent replies cannot establish a definite status.
-            result = None if uncertain else bool(denied)
-            replies[antecedent] = result if replies.get(antecedent, result) == result else None
-        for index, denied in replies.items():
-            if denied is None:
+            replies.setdefault(antecedent, set()).add(None if uncertain else bool(denied))
+            parts[index] = ""
+        for index, outcomes in replies.items():
+            if None in outcomes or len(outcomes) > 1:
                 # Preserve the actor for a following object with an omitted subject.
                 parts[index] += "，消息尚未核实"
-            elif denied:
+            elif outcomes == {True}:
                 parts[index] += "，消息不实"
         return "".join(parts)
 
@@ -2416,8 +2422,10 @@ class VerdictEngine:
                 continue
             matched_status = False
             obj = re.sub(r"(?:目前|现在|现已|已经|已|仍能|仍|继续|恢复|可以|能够)+$", "", clause[:state.start()])
-            explicit_denial = obj.endswith("否认")
-            obj = obj.removesuffix("否认")
+            clarification = re.search(r"(?:明确|正式)?(否认|确认|证实|澄清)[：:]?$", obj)
+            explicit_denial = bool(clarification and clarification[1] == "否认")
+            if clarification:
+                obj = obj[:clarification.start()]
             if subject and obj.startswith(subject):
                 actor = subject
                 obj = subject + obj[len(subject):].removeprefix("原有")

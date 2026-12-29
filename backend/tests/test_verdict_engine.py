@@ -440,8 +440,69 @@ def test_unverified_operation_question(claim, title, reply):
     _assert_polarity(claim, title, reply, 'insufficient')
 
 
+@pytest.mark.parametrize('claim', ['林海地铁正常运行', '林海地铁未正常运行'])
+@pytest.mark.parametrize('title', ['林海地铁正常运行？', '林海地铁未正常运行?'])
+@pytest.mark.parametrize('separator', ['，', '。'])
+@pytest.mark.parametrize('replies', [
+    ('消息属实', '消息不实'),
+    ('消息不实', '消息属实'),
+    ('消息属实', '消息尚未核实'),
+    ('消息尚未核实', '消息属实'),
+    ('消息不实', '消息尚未核实'),
+    ('消息尚未核实', '消息不实'),
+    ('消息属实', '消息不实', '消息属实'),
+    ('消息不实', '消息属实', '消息不实'),
+    ('该消息系谣言', '报道未经证实', '消息属实'),
+    ('消息属实', '消息属实', '该消息不实'),
+    ('消息不实', '消息疑似谣言'),
+    ('消息疑似谣言', '消息不实'),
+    ('消息属实', '该消息未经证实'),
+    ('该消息未经证实', '消息属实'),
+])
+def test_operation_question_with_unresolved_replies(claim, title, separator, replies):
+    _assert_polarity(claim, title, separator.join(replies) + '。', 'insufficient')
+
+
+@pytest.mark.parametrize(('reply', 'denied'), [('消息属实', False), ('消息不实', True)])
+@pytest.mark.parametrize('separator', ['，', '。'])
+@pytest.mark.parametrize('negative_title', [False, True])
+@pytest.mark.parametrize('negative_claim', [False, True])
+def test_operation_question_with_repeated_agreement(reply, denied, separator, negative_title, negative_claim):
+    title = '林海地铁' + ('未' if negative_title else '') + '正常运行？'
+    claim = '林海地铁' + ('未' if negative_claim else '') + '正常运行'
+    expected = 'refuted' if negative_title ^ negative_claim ^ denied else 'supported'
+    _assert_polarity(claim, title, separator.join([reply, reply]) + '。', expected)
+
+
+@pytest.mark.parametrize(('claim', 'snippet', 'expected'), [
+    ('林海地铁正常运行', '消息属实，消息不实，林海地铁否认正常运行。', 'refuted'),
+    ('林海地铁正常运行', '消息不实。消息属实。林海地铁确认正常运行。', 'supported'),
+    ('林海地铁正常运行', '消息不实，消息属实，林海地铁明确否认正常运行。', 'refuted'),
+    ('林海地铁正常运行', '消息属实，消息不实，林海地铁澄清：正常运行。', 'supported'),
+    ('林海地铁正常运行', '消息属实，消息不实，林海地铁澄清：未正常运行。', 'refuted'),
+    ('林海地铁正常运行', '消息属实，消息不实，东湾地铁澄清：正常运行。', 'insufficient'),
+    ('林海地铁正常运行', '消息属实，消息不实，林海地铁售票机正常运行。', 'insufficient'),
+    ('林海地铁正常运行', '消息属实，消息不实，林海地铁未正常运行。', 'refuted'),
+    ('林海地铁正常运行', '消息属实，消息不实，东湾地铁正常运行。', 'insufficient'),
+    ('东湾地铁正常运行', '消息属实，消息不实，东湾地铁正常运行。', 'supported'),
+    ('林海地铁正常运行', '消息属实，消息不实，东湾地铁否认正常运行。', 'insufficient'),
+    ('东湾地铁正常运行', '消息属实，消息不实，东湾地铁否认正常运行。', 'refuted'),
+    ('林海地铁正常运行', '消息属实，东湾地铁正常运行，消息不实。', 'supported'),
+    ('林海地铁正常运行', '消息属实，东湾地铁正常运行，消息属实，消息不实。', 'supported'),
+    ('东湾地铁正常运行', '消息属实，东湾地铁正常运行，消息属实，消息不实。', 'insufficient'),
+    ('林海地铁正常运行', '消息属实，后者消息不实。', 'supported'),
+    ('林海地铁正常运行', '消息属实，消息不实，后者属实。', 'insufficient'),
+])
+def test_operation_reply_scope_and_clarification(claim, snippet, expected):
+    _assert_polarity(claim, '林海地铁正常运行？', snippet, expected)
+
+
 @pytest.mark.parametrize('tier', ['B', 'C'])
 @pytest.mark.parametrize(('title', 'snippet'), [
+    ('林海地铁正常运行？', '消息属实，消息不实。'),
+    ('林海地铁未正常运行？', '消息不实。消息属实。'),
+    ('林海地铁正常运行？', '消息属实，消息属实。'),
+    ('林海地铁未正常运行？', '消息不实。消息不实。'),
     ('公开信息', '林海地铁正常运行，东湾地铁正常运行，前者消息不实，后者属实。'),
     ('林海地铁未正常运行？', '消息尚未核实。'),
     ('林海地铁未正常运行？', '消息不实。'),
