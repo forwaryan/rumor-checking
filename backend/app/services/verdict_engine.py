@@ -1537,18 +1537,35 @@ _LOCATION_RECIPIENT = re.compile(rf"(?:向|对|给|跟|同|通过){_RECIPIENT}(?
 _SHORT_SPEECH_COMPLEMENT = re.compile(r"[真假是非对错有无可否行]")
 
 
-def _context_action(remainder: str) -> bool:
+# Match a compound verb with its aspect, result or linked action before
+# interpreting its first character as a speech verb.
+_COMPOUND_ACTION = re.compile(
+    r"称(?:重|量|赞|颂|呼|职|霸|王)(?:完毕|结束|完成|完|毕|了|过|着)?"
+    r"(?:$|随后|之后|以后|后|时|并且|并|又|再|才|就|接着|然后|随即|便|即|[，,])"
+)
+
+
+def _context_predicate(remainder: str) -> str:
     # A speaker may follow a location or start a separate clause. Check the
     # predicate after the speaker and recipient, outside noun modifiers.
     predicate = _LOCATION_MODIFIERS.sub("", remainder, count=1)
     actor = _LOCATION_SUBJECT.match(predicate)
-    if actor and not _LOCATION_RECIPIENT.match(predicate):
+    # With an omitted speaker, a role inside the reported content is an object.
+    if actor and not (_SPEECH_ACTION.match(predicate) or _LOCATION_RECIPIENT.match(predicate)):
         predicate = _LOCATION_MODIFIERS.sub("", predicate[actor.end():], count=1)
+    # A linked predicate can introduce a report even when the first action
+    # does not. Each compound consumes at least one complete verb.
+    while compound := _COMPOUND_ACTION.match(predicate):
+        predicate = _LOCATION_MODIFIERS.sub("", predicate[compound.end():], count=1)
     recipient = _LOCATION_RECIPIENT.match(predicate)
     if recipient:
         predicate = _LOCATION_MODIFIERS.sub("", predicate[recipient.end():], count=1)
-    # A short answer can be a complete judgment. A bare compound such as
-    # 称重 has no reporting complement.
+    return predicate
+
+
+def _context_action(remainder: str) -> bool:
+    predicate = _context_predicate(remainder)
+    # A short answer can be a complete judgment.
     speech = _SPEECH_ACTION.match(predicate)
     if speech:
         complement = predicate[speech.end():]
@@ -2917,6 +2934,18 @@ class VerdictEngine:
                         for prior in range(index - 1, -1, -1):
                             mention = original[prior].strip()
                             if _OPERATION_PREDICATE.search(mention) and not _location_description(mention):
+                                break
+                            # A quoted institution belongs to the content. Parse the
+                            # reporting verb before matching an institutional speaker.
+                            quote = re.match(_QUOTATION_VERB, _context_predicate(mention))
+                            if quote:
+                                quoted = re.sub(rf"{_EVENT_NOUN_SUFFIX}$", "", quote.string[quote.end():])
+                                target = quoted if planned else _event_predicate(quoted)
+                                if predicate.fullmatch(target) and (name == subject or not name and antecedents == {subject}):
+                                    source = _previous_event_index(original, predicate, prior)
+                                    if source is not None and _confirms_event(original[source], confirmation, predicate):
+                                        clauses[source] = subject + "并未" + event
+                                clauses[prior] = clauses[index] = ""
                                 break
                             reported = report.fullmatch(mention)
                             if reported:
