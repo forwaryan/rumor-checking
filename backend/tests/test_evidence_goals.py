@@ -319,16 +319,93 @@ def test_direct_flight_polarity_is_local_to_direction(claim, forward, backward, 
     _assert_route_verdict(claim, snippet, "S", verdict, "high" if cited else "low", cited)
 
 
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("snippet", [
+    "北京至上海航班全部取消", "北京至上海直飞航班全部取消", "北京至上海所有航班均已取消",
+])
+def test_all_flights_cancelled_respects_claim_polarity_and_tier(tier, confidence, negative, snippet):
+    claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
+    verdict = "supported" if negative else "refuted"
+    _assert_route_verdict(claim, snippet, tier, verdict if confidence != "low" else "insufficient", confidence, True)
+
+
+@pytest.mark.parametrize("claim", ["北京至上海有直飞航班", "北京至上海没有直飞航班"])
+@pytest.mark.parametrize("snippet", [
+    "北京至上海航班部分取消", "北京至上海直飞航班部分取消", "北京至上海航班取消",
+    "北京至上海直飞航班取消", "北京至上海今天航班全部取消", "北京至上海昨日航班全部取消",
+    "北京至上海航班全部取消的消息尚未核实", "北京至上海部分航班全部取消",
+    "北京至上海航班请咨询客服，北京至广州航班全部取消", "上海至北京航班全部取消",
+])
+def test_cancelled_flights_need_matching_scope_and_time(claim, snippet):
+    _assert_route_verdict(claim, snippet, "S", "insufficient", "low", False)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("other,conflict", [
+    ("上海至北京没有航班", False), ("上海至北京航班全部取消", False),
+    ("北京至上海直飞航班部分取消", False), ("北京至上海航班取消", False),
+    ("北京至上海没有航班", True), ("北京至上海航班全部取消", True),
+])
+def test_flights_compare_only_aligned_sources(reverse, negative, other, conflict):
+    claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
+    forward = _result("北京至上海有直飞航班", "航班公告")
+    second = replace(_result(other, "航班公告"), url="https://airport.example/other", result_id="e2")
+    sources = [second, forward] if reverse else [forward, second]
+    result = _evaluate_route(claim, sources)
+    expected = "conflicting" if conflict else ("refuted" if negative else "supported")
+    assert (result.verdict, result.confidence) == (expected, "medium" if conflict else "high")
+    assert {item.url for item in result.evidence} == ({forward.url, second.url} if conflict else {forward.url})
+    assert not result.evidence_gaps
+
+
+@pytest.mark.parametrize("claim,snippet,verdict", [
+    ("北京至上海今天有直飞航班", "北京至上海今天航班全部取消", "refuted"),
+    ("北京至上海今天没有直飞航班", "今天北京至上海航班全部取消", "supported"),
+    ("北京至上海今天有直飞航班", "北京至上海航班全部取消", "insufficient"),
+    ("北京至上海今天有直飞航班", "北京至上海明天航班全部取消", "insufficient"),
+    ("北京至上海有直飞航班", "上海至北京没有航班，北京至上海航班全部取消", "refuted"),
+    ("北京至上海没有直飞航班", "北京至上海航班全部取消，上海至北京有直飞航班", "supported"),
+    ("北京至上海有直飞航班", "北京至上海航班部分取消，北京至上海有直飞航班", "supported"),
+])
+def test_route_cancellation_respects_time_and_other_clauses(claim, snippet, verdict):
+    cited = verdict != "insufficient"
+    _assert_route_verdict(claim, snippet, "S", verdict, "high" if cited else "low", cited)
+
+
+def test_today_cancellation_needs_a_dated_notice():
+    result = _evaluate_route("北京至上海今天有直飞航班", [_result("北京至上海今天航班全部取消", "航班公告")])
+    assert (result.verdict, result.confidence) == ("insufficient", "low")
+
+
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_reverse_route_cannot_change_confidence_or_citations(tier, confidence, reverse):
+    forward = replace(_result("北京至上海有直飞航班", "航班公告"), source_tier=tier)
+    backward = replace(_result("上海至北京没有航班", "航班公告"), url="https://airport.example/reverse")
+    result = _evaluate_route("北京至上海有直飞航班", [backward, forward] if reverse else [forward, backward])
+    verdict = "insufficient" if confidence == "low" else "supported"
+    assert (result.verdict, result.confidence) == (verdict, confidence)
+    assert [item.url for item in result.evidence] == [forward.url]
+
+
 def _assert_route_verdict(claim, snippet, tier, verdict, confidence, cited):
-    source = replace(_result(snippet, "航班公告"), source_name="机场", source_tier=tier)
-    result = VerdictEngine().evaluate_with_source(
-        request=AnalyzeRequest(raw_input=claim, mock_evidence=[source.to_evidence(relevance_reason="航班公告")]),
-        event=NormalizedEvent(summary=claim, raw_input=claim, input_type="text_news"),
-        claims=[ClaimItem(claim=claim, claim_type="fact")],
-    ).claim_results[0]
+    source = replace(_result(snippet, "航班公告"), source_name="机场", source_tier=tier, published_at="2026-08-09")
+    result = _evaluate_route(claim, [source])
     assert (result.verdict, result.confidence) == (verdict, confidence)
     assert [item.url for item in result.evidence] == ([source.url] if cited else [])
     assert [gap.dimension for gap in result.evidence_gaps] == ([] if cited else ["route"])
+
+
+def _evaluate_route(claim, sources):
+    return VerdictEngine().evaluate_with_source(
+        request=AnalyzeRequest(raw_input=claim, mock_evidence=[
+            source.to_evidence(relevance_reason="航班公告") for source in sources
+        ]),
+        event=NormalizedEvent(summary=claim, raw_input=claim, input_type="text_news"),
+        claims=[ClaimItem(claim=claim, claim_type="fact")],
+    ).claim_results[0]
 
 
 @pytest.mark.parametrize("destination,expected_gap", [("澄海市", False), ("星川市", True)])

@@ -22,7 +22,7 @@ from backend.app.services.entity_anchor import (
     extract_subject_anchors,
     text_contains_subject_mismatch,
 )
-from backend.app.services.evidence_goals import apply_evidence_goals, route_evidence
+from backend.app.services.evidence_goals import apply_evidence_goals, is_direct_flight_claim, route_evidence
 from backend.app.services.llm_verdict import llm_judge_claims
 from backend.app.services.page_fetcher import fetch_page_snippets
 from backend.app.services.production_halt import evaluate_production_halt
@@ -1722,6 +1722,7 @@ class VerdictEngine:
         refuting: list[EvidenceItem] = []
         relevant: list[EvidenceItem] = []
         claim_measurements = _measurements(normalized_claim) if "%" in normalized_claim else []
+        direct_flight = is_direct_flight_claim(claim_text)
         for item in evidence_pool:
             item_text = f"{item.title} {item.snippet} {item.source_name}"
             if text_contains_subject_mismatch(
@@ -1741,6 +1742,10 @@ class VerdictEngine:
             ):
                 if not (item.source_tier in HIGH_TRUST_SOURCE_TIERS and self._contains_evidence_refutation(haystack)):
                     continue
+            # Filter each source before aggregation so an unrelated route cannot create a conflict.
+            route_signals = route_evidence(claim_text, item.snippet) if direct_flight else None
+            if direct_flight and route_signals is None:
+                continue
             matched_segment, segment_supports, segment_refutes = self._segment_evidence_alignment(
                 segment_text=f"{item.title}。{item.snippet}" if item.snippet else item.title or item_text,
                 claim_terms=claim_terms,
@@ -1755,9 +1760,7 @@ class VerdictEngine:
                 event=event,
                 event_pattern=event_pattern,
             )
-            route_signals = route_evidence(claim_text, item.snippet)
             if route_signals and any(route_signals):
-                # Only the matching direction determines polarity, even in a round-trip notice.
                 matched_segment = True
                 segment_supports, segment_refutes = route_signals
             if matched_segment:

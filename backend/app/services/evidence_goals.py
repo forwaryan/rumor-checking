@@ -27,6 +27,11 @@ _NO_FLIGHTS = re.compile(
 _DIRECT_FLIGHT = re.compile(
     r"(?:的|目前|现已|已经|已)?(?:每天|每日)?(?:都|均)?(?:有|开通|开设|提供)?(?:直飞|直达|不经停)航班了?"
 )
+_ALL_FLIGHTS_CANCELLED = re.compile(
+    r"的?(?:(?:全部|所有)(?:直飞|直达|不经停)?航班(?:均|都|全部)?"
+    r"|(?:直飞|直达|不经停)?航班(?:全部|全都|均|都))(?:已|已经)?取消了?"
+)
+_ROUTE_TIME = re.compile(r"今天|今日|昨天|昨日|明天|明日|本周|本月|(?:\d{4}年)?\d{1,2}月\d{1,2}日")
 _CLAIM_KEY = re.compile(r"[\s，。！？?!；;:：]")
 _EXPLICIT_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?:年(?:\d{1,2}月(?:\d{1,2}[日号])?)?|[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
 _ACTIONS = tuple(re.compile(pattern) for pattern in (
@@ -150,11 +155,17 @@ def _content_covers(claim: str, dimension: str, result: SearchResult, body: str)
     return route_evidence(claim, text) is not None
 
 
+def is_direct_flight_claim(claim: str) -> bool:
+    return bool(_ROUTE_CLAIM.search(claim))
+
+
 def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
     """Return support and refutation signals for the claimed direction, or None for a gap."""
-    if not _ROUTE_CLAIM.search(claim):
+    if not is_direct_flight_claim(claim):
         return None
-    route_claim = re.sub(r"(?:已经|现已|已|正式)?(?:开通|开设|新增)|已经|目前|(?:国际)?机场", "", claim)
+    claim_times = _ROUTE_TIME.findall(claim)
+    route_claim = _ROUTE_TIME.sub("", claim)
+    route_claim = re.sub(r"(?:已经|现已|已|正式)?(?:开通|开设|新增)|已经|目前|(?:国际)?机场", "", route_claim)
     route = re.search(
         r"([\u4e00-\u9fffA-Za-z]{2,12})(?:至|到|飞往|[-—])([\u4e00-\u9fffA-Za-z]{2,12}?)"
         r"(?=的|没有|无|暂无|不存在|尚未|未|有|已|开|直飞|直达|不经停|航|每|$)", route_claim,
@@ -168,12 +179,17 @@ def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
     pair = rf"{origin}(?:国际)?(?:机场)?(?:已(?:经)?|正式)?(?:开通|开设|新增)?(?:至|到|飞往|[-—]|(?:有|可以)?直飞){destination}"
     covered = affirmed = denied = False
     for clause in re.split(r"[，,。！？!?；;\n]", text):
+        if claim_times != _ROUTE_TIME.findall(clause):
+            continue
+        clause = _ROUTE_TIME.sub("", clause)
         match = re.search(pair, clause)
         if not match:
             continue
         predicate = clause[match.end():].strip()
-        if _NO_FLIGHTS.fullmatch(predicate):
+        if _ALL_FLIGHTS_CANCELLED.fullmatch(predicate) or _NO_FLIGHTS.fullmatch(predicate):
             denied = True
+        elif "取消" in predicate:
+            continue
         elif _DIRECT_FLIGHT.fullmatch(predicate):
             affirmed = True
         elif _ROUTE_CONTENT.search(match.group() + predicate):
@@ -215,7 +231,7 @@ def apply_evidence_goals(
         updates: dict = {"evidence_gaps": gaps}
         if gaps:
             notes = claim.notes
-            if claim.evidence and any(gap.dimension == "route" for gap in gaps):
+            if any(gap.dimension == "route" for gap in gaps):
                 # A terminal notice can match the airport without establishing the route.
                 # Discard the original rationale along with its unsupported citations.
                 updates.update(verdict="insufficient", confidence="low", evidence=[], correction=None,
