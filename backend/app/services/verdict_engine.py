@@ -2725,7 +2725,8 @@ class VerdictEngine:
 
     @staticmethod
     def _bind_event_report_denials(
-        clauses: list[str], subject: str, event: str, predicate: re.Pattern[str], *, planned: bool,
+        clauses: list[str], subject: str, event: str, predicate: re.Pattern[str],
+        confirmation: re.Pattern[str], *, planned: bool,
     ) -> None:
         # Resolve the whole proposition before testing for independent stances.
         # In 并未开通夜诊的消息不实 the denial applies to the negative report.
@@ -2760,23 +2761,31 @@ class VerdictEngine:
         # Parse the original clauses before removing resolved reports. A named
         # reply has its own boundary even when joined to a report by 并且.
         antecedents = set()
-        for index, clause in enumerate(clauses):
+        original = clauses.copy()
+        for index, clause in enumerate(original):
             clause = clause.strip()
             # Resolve the target before ordinary denial handling can treat
             # the denial and the negation inside its object as one negative.
             proposition = report.fullmatch(clause)
             direct = explicit.fullmatch(clause) if not (proposition and proposition['denial']) else None
-            if direct and (direct['negative'] or (role and re.fullmatch(role, direct['speaker'] or ''))):
-                proposition = direct
-                response = proposition
-                name = response['speaker']
+            if direct:
+                proposition = response = direct
+                name = direct['speaker']
                 is_role = name and role and re.fullmatch(role, name)
-                owner = proposition['actor'] or name
-                if not owner or (is_role and not proposition['actor']):
-                    if subject not in antecedents:
-                        continue
-                    owner = subject
-                antecedents.add(owner)
+                # A named object determines whose event is denied. Otherwise
+                # resolve the speaker against the original preceding clauses.
+                owner = direct['actor'] or name
+                if not direct['actor'] and (not name or is_role):
+                    candidates = {n for n in antecedents if not is_role or n.endswith(endings)}
+                    owner = next(iter(candidates)) if len(candidates) == 1 else None
+                    # A named confirmation of this event immediately before
+                    # an omitted reply establishes a new local speaker.
+                    if not name and index and (prior := confirmation.match(original[index - 1].strip())):
+                        confirmed = prior.string[prior.end():]
+                        if (match := predicate.match(confirmed)) and _has_event_object(confirmed, match[0]):
+                            owner = subject
+                if owner:
+                    antecedents.add(owner)
                 if name and not is_role:
                     antecedents.add(name)
             else:
@@ -2811,14 +2820,18 @@ class VerdictEngine:
                 and match is not None
                 and _has_event_object(reported, match[0])
             )
-            ambiguous = is_role and any(n.endswith(endings) and n != subject for n in antecedents)
-            # Keep direct retractions intact. Only resolve a role for the
-            # complete target, leaving unrelated predicates to their own rules.
-            if response is direct and not proposition['negative']:
-                if relevant and not ambiguous:
-                    clauses[index] = subject + clause[response.end('speaker'):]
+            if response is direct:
+                if not relevant:
+                    if proposition['negative'] or _has_denied_action(reported):
+                        clauses[index] = ""
+                elif not proposition['negative']:
+                    # Preserve direct retractions and independent confirmations.
+                    clauses[index] = subject + "否认" + event + "的消息"
+                else:
+                    clauses[index] = subject + event
                 continue
-            if response is not direct and relevant and name and not is_role and name != subject:
+            ambiguous = is_role and any(n.endswith(endings) and n != subject for n in antecedents)
+            if relevant and name and not is_role and name != subject:
                 continue
             if response is not proposition:
                 clauses[index + 1] = ""
@@ -2860,12 +2873,12 @@ class VerdictEngine:
         start = 0
         action = _OBJECT_ACTION.match(event)
         planned = bool(_plan_prefix(event))
-        if (planned or _has_event_action(event)) and _REPORT_REFERENCE.search(text):
-            VerdictEngine._bind_event_report_denials(clauses, subject, event, predicate, planned=planned)
         confirmation = re.compile(
             rf"(?:随后|此后|之后|接着)?{re.escape(subject)}(?:随后|此后|之后|接着)?"
             r"(?:再次|重新|明确)?(?:确认|证实)(?:已|已经)?"
         )
+        if (planned or _has_event_action(event)) and _REPORT_REFERENCE.search(text):
+            VerdictEngine._bind_event_report_denials(clauses, subject, event, predicate, confirmation, planned=planned)
         for index in range(1, len(clauses)):
             clause = clauses[index].strip()
             match = predicate.search(clause)

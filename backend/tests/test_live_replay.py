@@ -709,6 +709,43 @@ def test_explicit_denial_of_negative_report(tier, subject, action, equivalent, n
             _check_institution_claim(claim, f'{statement}，随后{denial.replace("的消息", "服务平台的消息")}', tier, expected)
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, other, role, foreign, action', [
+    ('清河医院', '南山医院', '院方', '南山大学', '开通夜诊'),
+    ('清河大学', '南山大学', '校方', '南山诊所', '举办讲座'),
+    ('清河诊所', '南山诊所', '诊所方', '南山医院', '恢复门诊'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+def test_explicit_denial_requires_unique_omitted_owner(tier, subject, other, role, foreign, action, negative):
+    for prefix in ('计划', '正在筹备', ''):
+        event = prefix + action
+        claim = subject + ('没有' if negative else '') + event
+        confirmed = 'refuted' if negative else 'supported'
+        for target in (event, '没有' + event):
+            expected = confirmed if target != event else ('supported' if negative else 'refuted')
+            denial = f'否认{target}的消息'
+            for first, second in ((subject, other), (other, subject), (subject, foreign), (foreign, subject)):
+                context = f'{first}发布通告，随后{second}发布通告，随后'
+                _check_institution_claim(claim, context + denial, tier, 'insufficient', cited=False)
+                _check_institution_claim(claim, context + subject + denial, tier, expected)
+                _check_institution_claim(claim, context + other + denial, tier, 'insufficient', cited=False)
+                _check_institution_claim(claim, context + f'否认{subject}{target}的消息', tier, expected)
+                _check_institution_claim(claim, context + f'{role}否认{subject}{target}的消息', tier, expected)
+                _check_institution_claim(claim, context + f'否认{other}{target}的消息', tier, 'insufficient', cited=False)
+                if foreign in (first, second):
+                    _check_institution_claim(claim, context + role + denial, tier, expected)
+                else:
+                    _check_institution_claim(claim, context + role + denial, tier, 'insufficient', cited=False)
+                _check_institution_claim(claim, context + denial + f'，随后{subject}确认{event}的事实', tier, confirmed)
+            for context in (
+                f'{subject}发布通告，随后',
+                f'{subject}发布通告，随后{subject}发布通告，随后',
+                f'{subject}发布通告，随后天气转晴，随后',
+            ):
+                _check_institution_claim(claim, context + denial, tier, expected)
+                _check_institution_claim(claim, context + role + denial, tier, expected)
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
