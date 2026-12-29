@@ -1857,10 +1857,8 @@ class VerdictEngine:
                 selected = self._unique_evidence(refuting + supporting)
                 return "refuted", confidence, "高可信来源主要否定该说法，反向线索仍停留在低可信传播节点，当前先按否定处理。", selected[:2]
             confidence = "medium" if (supporting_high_trust or refuting_high_trust) else "low"
-            # Show one source from each side. A mixed source can represent
-            # both sides, but must not consume both citation slots.
-            selected = self._unique_evidence([refuting[0], supporting[0], *refuting, *supporting])
-            return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", selected[:2]
+            selected = self._conflict_citations(refuting, supporting, prefer_recency=time_sensitive)
+            return "conflicting", confidence, "公开来源中同时出现了支持和否定线索，当前应保持冲突态。", selected
         if refuting:
             high_trust_hits = [item for item in refuting if item.source_tier in HIGH_TRUST_SOURCE_TIERS]
             if self._has_any_high_trust_hit(high_trust_hits):
@@ -2302,7 +2300,11 @@ class VerdictEngine:
             previous = "，".join(clauses[start:index])
             if not predicate.search(previous) or _REPORT_REFERENCE.search(previous):
                 continue
-            if VerdictEngine._different_institution_role(subject, clause[:match.start()]):
+            speaker = clause[:match.start()]
+            # A longer institution name can start with the original subject.
+            # Check the remaining name before attributing its reply to that subject.
+            nested_actor = speaker.startswith(subject) and ENTITY_PATTERN.search(speaker[len(subject):])
+            if nested_actor or VerdictEngine._different_institution_role(subject, speaker):
                 # A named return to the original speaker can still qualify
                 # the original report. A bare reply belongs to the intervening speaker.
                 following = clauses[index + 1].strip() if index + 1 < len(clauses) else ""
@@ -2509,6 +2511,30 @@ class VerdictEngine:
                 selected[key] = item
         return list(selected.values())
 
+    @staticmethod
+    def _conflict_citations(
+        opposing: list[EvidenceItem], supporting: list[EvidenceItem], *, prefer_recency: bool = False,
+    ) -> list[EvidenceItem]:
+        # Choose the two stances together. Replacing either record by the
+        # strongest record at its URL afterwards can erase the other stance.
+        def rank(item: EvidenceItem) -> tuple[int, str]:
+            return TIER_PRIORITY[item.source_tier], item.url
+
+        if not prefer_recency:
+            opposing = sorted(opposing, key=rank)
+            supporting = sorted(supporting, key=rank)
+        pairs = ((left, right) for left in opposing for right in supporting if left.url != right.url)
+        pair = next(pairs, None) if prefer_recency else min(
+            pairs, key=lambda pair: sorted(TIER_PRIORITY[item.source_tier] for item in pair), default=None,
+        )
+        if pair is None:
+            return [min(opposing + supporting, key=rank)]
+        left, right = pair
+        # Preserve the lead URL when both sides initially point to it.
+        if opposing[0].url == supporting[0].url == right.url:
+            return [right, left]
+        return [left, right]
+
     def _confidence_from_high_trust_hits(self, items: list[EvidenceItem]) -> str:
         if len(items) >= 2 or any(item.source_tier == DECISIVE_HIGH_CONFIDENCE_TIER for item in items):
             return "high"
@@ -2694,7 +2720,9 @@ class VerdictEngine:
                     if not following and sentence_index + 1 < len(sentences):
                         following = re.split(r"[，,]", sentences[sentence_index + 1], maxsplit=1)[0]
                     # Only an adjacent reference to this ceiling can qualify it.
-                    reference = re.sub(rf"^(?:{_REPORT_REFERENCE.pattern}|(?:该|上述|此)(?:上限|价格|票价))", "", following)
+                    reference = re.sub(r"^(?:但是?|不过|然而)", "", following)
+                    reference = re.sub(rf"^(?:{_REPORT_REFERENCE.pattern}|(?:该|上述|此)(?:上限|价格|票价))", "", reference)
+                    reference = reference.removeprefix("仍")
                     if _REPORT_QUALIFIER.match(reference) or re.match(r"(?:不实|不属实|有误|待定)", reference):
                         continue
                     if any(m.unit == expected.unit and m.value < expected.value for m in _measurements(ceiling)):
@@ -2794,8 +2822,11 @@ class VerdictEngine:
             return "insufficient", "low", "数量存在差异，但来源可信度不足以判定。", sources[:2]
         # For unresolved disagreement show both values when both are available;
         # sorting all hits by tier first can hide one side behind duplicate hits.
-        differing.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
-        selected = self._unique_evidence([differing[0], *matching, *differing[1:]])[:2]
+        if matching:
+            selected = self._conflict_citations(differing, matching)
+        else:
+            differing.sort(key=lambda item: TIER_PRIORITY[item.source_tier])
+            selected = self._unique_evidence(differing)[:2]
         confidence = "medium" if any(item.source_tier in HIGH_TRUST_SOURCE_TIERS for item in selected) else "low"
         return (
             "conflicting",

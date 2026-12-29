@@ -386,6 +386,8 @@ def test_title_and_body_cite_one_url(claim, title, body, publisher, expected):
     ('青松大学停课，院方否认停课，院方明确否认停课的消息。', 'supported'),
     ('青松大学停课，院方否认停课，校方否认收费。', 'supported'),
     ('青松大学停课，院方否认停课，白石大学明确否认停课的消息。', 'supported'),
+    ('青松大学停课，院方否认停课，青松大学附属医院明确否认停课的消息。', 'supported'),
+    ('青松大学停课，院方否认停课，青松大学附属医院否认停课，校方明确否认停课的消息。', 'refuted'),
     ('青松大学停课，院方否认停课，否认停课的消息。', 'supported'),
 ])
 def test_intervening_speaker_keeps_named_qualification(snippet, expected):

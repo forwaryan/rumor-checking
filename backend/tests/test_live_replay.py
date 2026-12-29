@@ -89,12 +89,29 @@ def _replay_one(snapshot) -> list[dict]:
     ([(1, 'B', True), (1, 'A', True), (2, 'A', True)], 'supported', 'high', [(1, 'A'), (2, 'A')]),
     ([(1, 'S', True), (1, 'A', False), (2, 'A', False)], 'conflicting', 'medium', [(1, 'S'), (2, 'A')]),
     ([(1, 'B', True), (2, 'A', False)], 'refuted', 'medium', [(2, 'A'), (1, 'B')]),
+    ([(1, 'S', True), (1, 'A', False), (2, 'A', True)], 'conflicting', 'medium', [(1, 'A'), (2, 'A')]),
+    ([(1, 'S', False), (1, 'A', True), (2, 'A', False)], 'conflicting', 'medium', [(1, 'A'), (2, 'A')]),
+    ([(1, 'B', True), (1, 'B', False), (2, 'C', True)], 'conflicting', 'low', [(1, 'B'), (2, 'C')]),
 ])
 def test_url_tier_selection_matches_replay(sources, verdict, confidence, cited):
-    claim = '青松大学停课'
+    _check_citations(sources, verdict, confidence, cited, '青松大学停课', '青松大学并未停课')
+
+
+@pytest.mark.parametrize(('sources', 'confidence', 'cited'), [
+    ([(1, 'B', True), (2, 'B', False), (3, 'A', True)], 'medium', [(2, 'B'), (3, 'A')]),
+    ([(1, 'B', True), (2, 'B', False), (3, 'A', False)], 'medium', [(3, 'A'), (1, 'B')]),
+    ([(1, 'B', True), (2, 'B', False), (3, 'C', True)], 'low', [(2, 'B'), (1, 'B')]),
+    ([(1, 'S', True), (1, 'A', False), (2, 'A', True)], 'medium', [(1, 'A'), (2, 'A')]),
+    ([(1, 'S', False), (1, 'A', True), (2, 'A', False)], 'medium', [(1, 'A'), (2, 'A')]),
+])
+def test_quantity_selection_matches_replay(sources, confidence, cited):
+    _check_citations(sources, 'conflicting', confidence, cited, '青松公司招聘400人', '青松公司招聘100人')
+
+
+def _check_citations(sources, verdict, confidence, cited, claim, denial):
     rows = [dict(url=f'https://example.org/{number}', source_tier=tier, title='公告',
                  source_name='公开报道', published_at='2026-01-02', result_id=f'r{index}',
-                 snippet=claim if positive else '青松大学并未停课')
+                 snippet=claim if positive else denial)
             for index, (number, tier, positive) in enumerate(sources)]
     for order in permutations(rows):
         snapshot = SimpleNamespace(raw_input=claim, expected_claims=[dict(claim=claim)], retrieval_results=order)
@@ -110,6 +127,10 @@ def test_url_tier_selection_matches_replay(sources, verdict, confidence, cited):
             assert [(e['url'], e['source_tier']) for e in actual['evidence']] == [
                 (f'https://example.org/{number}', tier) for number, tier in cited
             ]
+            for entry in actual['evidence']:
+                assert any(all(entry[key] == row[key] for key in ('url', 'source_tier', 'snippet')) for row in rows)
+            if verdict == 'conflicting' and len(cited) == 2:
+                assert {e['snippet'] for e in actual['evidence']} == {denial, claim}
 
 
 @pytest.fixture(scope="module")
