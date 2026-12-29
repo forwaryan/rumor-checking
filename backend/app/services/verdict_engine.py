@@ -2686,8 +2686,9 @@ class VerdictEngine:
             speaker = rf"(?:{speaker}|{role}|{actor})"
         reply = rf"{when}(?P<speaker>{speaker})?(?:明确|正式)?(?:否认|辟谣)了?{reference}"
         report = re.compile(
-            rf"{when}(?P<actor>{actor})(?P<negative>{_EVENT_NEGATION})?"
-            rf"(?P<event>.+?)的?{_REPORT_HEAD}(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
+            rf"{when}(?P<actor>{actor})(?:目前|现在|当前|现)?(?:已经|已|确已|业已)?"
+            rf"(?P<negative>{_EVENT_NEGATION})?(?:正式)?(?P<event>.+?)的?{_REPORT_HEAD}"
+            rf"(?P<denial>{_DENIAL_SUFFIX}|{_REPLY_JOIN}{reply})?"
         )
         followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
         # Parse the original clauses before removing resolved reports. A named

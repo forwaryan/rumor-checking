@@ -518,6 +518,27 @@ def test_resolved_reports_preserve_institution_antecedents(
         _check_institution_claim(claim, confirmed + snippet, tier, initial if negated_report else 'conflicting')
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('subject, event, role', [
+    ('清河医院', '开通夜诊', '院方'),
+    ('清河大学', '开放琴房', '校方'),
+    ('清河诊所', '开通夜诊', '诊所方'),
+])
+@pytest.mark.parametrize('negative', [False, True])
+def test_denied_report_distinguishes_completed_events_from_plans(tier, subject, event, role, negative):
+    claim = subject + ('并未' if negative else '') + event
+    confirmed = f'{subject}{event}，随后{subject}确认{event}的事实，'
+    for ending in ('不实', f'并且{subject}否认该消息', f'，随后{role}否认该消息'):
+        for prefix in ('已', '已经', '现已', '确已', '业已', '正式', '已正式', '目前已'):
+            snippet = f'{subject}{prefix}{event}的消息{ending}'
+            _check_institution_claim(claim, snippet, tier, 'supported' if negative else 'refuted')
+            _check_institution_claim(claim, confirmed + snippet, tier, 'conflicting')
+        for prefix in ('计划', '未来将', '正在筹备', '已计划', '已经开始筹备'):
+            snippet = f'{subject}{prefix}{event}的消息{ending}'
+            _check_institution_claim(claim, snippet, tier, 'insufficient', cited=False)
+            _check_institution_claim(claim, confirmed + snippet, tier, 'refuted' if negative else 'supported')
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)
