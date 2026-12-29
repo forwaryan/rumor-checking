@@ -708,6 +708,95 @@ def test_route_grammar_is_excluded_from_city_endpoints(destination, expected_gap
     assert bool(checked.evidence_gaps) == expected_gap
 
 
+@pytest.mark.parametrize("claim", ["北京至上海有直飞航班", "北京至上海没有直飞航班"])
+@pytest.mark.parametrize("tier", ["S", "A", "B", "C"])
+@pytest.mark.parametrize("snippet", [
+    "北京至上海有直飞航班？", "北京至上海没有直飞航班?", "北京至上海有直飞航班吗？",
+    "北京至上海是否有直飞航班？", "北京至上海有没有直飞航班？", "北京至上海航班全部取消？",
+    "机场公告：“北京至上海没有直飞航班？”", "北京至上海有直飞航班？目前尚未核实。",
+    "北京至上海有直飞航班？机场回应：仍在核实。", "北京至上海有直飞航班？消息不实？",
+    "北京至上海有直飞航班？上海至北京没有航班。", "北京至上海有直飞航班？北京至广州有直飞航班。",
+    "北京至上海有直飞航班？今天北京至上海没有航班。", "今天北京至上海有直飞航班？没有。",
+    "某航司发布的航班安排：北京至上海没有直飞航班？属实。", "某航司北京至上海航班全部取消？属实。",
+    "北京至上海有直飞航班？某航司回应：没有。", "北京至上海有直飞航班？没有，消息待核实。",
+    "北京至上海有直飞航班？请咨询机场。没有。", "北京至上海有直飞航班？没有？",
+    "北京至上海有直飞航班？北京至广州有直飞航班？属实。",
+    "北京至上海有直飞航班吗。", "北京至上海是否有直飞航班。", "北京至上海有直飞航班？直飞航班待核实。",
+    "北京至上海有直飞航班？北京至上海直飞航班请咨询客服。", "北京至上海有直飞航班？没有，随后消息不实。",
+    "北京至上海航班全部取消？消息不实。", "北京至上海没有航班？消息不实。",
+    "北京至上海有直飞航班？今天没有。", "北京至上海有直飞航班？机场回应：没有？",
+    "北京至上海有直飞航班？某航司表示没有。", "北京至上海有直飞航班？机场回应：没有，仍在核实。",
+])
+def test_route_question_without_local_answer_has_no_citation(claim, tier, snippet):
+    _assert_route_verdict(claim, snippet, tier, "insufficient", "low", False)
+
+
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("snippet,direct", [
+    ("北京至上海有直飞航班？属实。", True), ("北京至上海没有直飞航班?该消息属实。", False),
+    ("北京至上海有直飞航班？消息不实。", False), ("北京至上海没有直飞航班？消息不实。", True),
+    ("北京至上海有直飞航班吗？有。", True), ("北京至上海是否有直飞航班？没有。", False),
+    ("北京至上海有直飞航班？机场回应：没有直飞航班。", False),
+    ("北京至上海有直飞航班？官方回应称没有直飞航班。", False),
+    ("北京至上海没有直飞航班？机场澄清：该消息不实。", True),
+    ("北京至上海有直飞航班？机场回应：没有，上海至北京有直飞航班。", False),
+    ("北京至上海有直飞航班？机场回应：有。北京至上海没有直飞航班？", True),
+    ("北京至上海有直飞航班？答：没有。", False),
+    ("北京至上海没有直飞航班？回答：有。", True),
+    ("北京至上海有直飞航班。消息不实？", True),
+    ("北京至上海没有直飞航班？属实。该消息还在核实？", False),
+    ("北京至上海没有直飞航班？机场回应：有直飞航班。", True),
+    ("机场公告：“北京至上海有直飞航班？”不属实。", False),
+    ("北京至上海有直飞航班？北京至上海没有直飞航班。", False),
+    ("北京至上海没有直飞航班？北京至上海有直飞航班。", True),
+    ("北京至上海有直飞航班。北京至上海没有直飞航班？", True),
+    ("北京至上海没有直飞航班，上海至北京没有航班？消息不实。", False),
+])
+def test_route_question_uses_only_local_answer(negative, tier, confidence, snippet, direct):
+    claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
+    verdict = "insufficient" if confidence == "low" else ("refuted" if negative == direct else "supported")
+    _assert_route_verdict(claim, snippet, tier, verdict, confidence, True)
+
+
+@pytest.mark.parametrize("claim", ["北京至上海有直飞航班", "北京至上海没有直飞航班"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_route_question_does_not_change_other_sources(claim, reverse):
+    question = _result("北京至上海有直飞航班？", "北京至上海有直飞航班")
+    answer = replace(_result("北京至上海没有直飞航班", "北京至上海有直飞航班？"),
+                     result_id="e2", url="https://airport.example/answer")
+    result = _evaluate_route(claim, [answer, question] if reverse else [question, answer])
+    assert (result.verdict, result.confidence) == ("supported" if "没有" in claim else "refuted", "high")
+    assert [item.url for item in result.evidence] == [answer.url]
+    assert not result.evidence_gaps
+
+
+@pytest.mark.parametrize("body", ["北京至上海有直飞航班？", "北京至上海没有直飞航班?", "北京至上海有直飞航班吗？"])
+def test_route_question_in_fetched_body_cannot_fill_gap(body):
+    claim = "北京至上海有直飞航班"
+    source = _result("请咨询机场。", claim)
+    checked = apply_evidence_goals([_claim(claim, source)], RetrievalBundle(query=claim, canonical_results=(source,)),
+                                   {source.result_id: body})[0]
+    assert (checked.verdict, checked.confidence, checked.evidence) == ("insufficient", "low", [])
+    assert [gap.dimension for gap in checked.evidence_gaps] == ["route"]
+    assert checked.truth_probability is None and checked.probability_basis is None
+
+
+@pytest.mark.parametrize("snippet,verdict", [
+    ("北京至上海有直飞航班？", "insufficient"),
+    ("北京至上海有直飞航班？没有。", "refuted"),
+    ("北京至上海有直飞航班。", "supported"),
+    ("没有。", "insufficient"),
+])
+def test_route_question_title_only_provides_context_when_repeated_in_body(snippet, verdict):
+    claim = "北京至上海有直飞航班"
+    result = _evaluate_route(claim, [_result(snippet, f"{claim}？")])
+    cited = verdict != "insufficient"
+    assert (result.verdict, result.confidence) == (verdict, "high" if cited else "low")
+    assert bool(result.evidence) == cited
+    assert bool(result.evidence_gaps) != cited
+
+
 def test_explicit_mock_evidence_is_checked_against_its_own_raw_content():
     evidence = _result("周三免费开放。")
     original = _claim("市立博物馆周三免费参观", evidence)

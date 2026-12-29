@@ -143,7 +143,9 @@ def _requirements(claim: str) -> list[tuple[str, str, tuple[str, ...]]]:
 def _content_covers(claim: str, dimension: str, result: SearchResult, body: str) -> bool:
     snippet = result.snippet
     title = result.title.strip()
-    if title and result.case_id != "supplemental":
+    # A repeated route question can supply the subject of an answer in the
+    # snippet. It still needs a definite answer to count as evidence.
+    if title and result.case_id != "supplemental" and not (dimension == "route" and re.search(r"[？?]", title)):
         title_key = _CLAIM_KEY.sub("", title)
         snippet = "".join(sentence for sentence in re.split(r"(?<=[。！？!?\n])", snippet)
                           if _CLAIM_KEY.sub("", sentence) != title_key)
@@ -247,11 +249,40 @@ def _limited_route_headings(headings: list[str]) -> bool:
     return False
 
 
-def _route_events(text: str, pair: str) -> list[str]:
-    # Keep a bare denial or verification status attached to the immediately preceding event.
-    # A new subject (including another route) starts its own event.
+_ROUTE_QUESTION = re.compile(r"[？?]|是否|有没有|(?:吗|么|呢)(?=[，,。！!；;\n]|$)")
+_ROUTE_REPLY_SOURCE = re.compile(
+    r"^(?:回?答[:：]|(?:机场|民航局|官方|运行中心)(?:回应|表示|澄清|答复|确认)?(?:称|说)?[:：]?)"
+)
+
+
+def _route_answer(prefix: str, predicate: str, reply: str) -> str | None:
+    # A short answer inherits the question's direction and date. A complete
+    # statement about a route is evaluated independently in its own clause.
+    if not re.fullmatch(r"(?:目前|当前|现在)?从?", prefix):
+        return None
+    predicate = re.sub(r"^(?:是否|有没有)|(?:吗|么|呢)$", "", predicate)
+    operation = _route_operation(prefix, predicate)
+    if not operation:
+        return None
+    if re.fullmatch(rf"{_ROUTE_REFERENCE}(?:属实|确实|为真|是真的|已(?:经|获)?(?:确认|证实))|是(?:的)?", reply):
+        return operation
+    if re.fullmatch(rf"{_ROUTE_REFERENCE}(?:并?不(?:属)?实|并非事实|是假的)|否|不是", reply):
+        # Disputing a cancellation or the absence of all flights does not
+        # establish that any remaining service is direct.
+        if operation == "direct":
+            return "absent"
+        return "direct" if _ROUTE_CLAIM.search(predicate) and operation == "absent" else None
+    if reply in {"有", "没有", "无"}:
+        return "direct" if reply == "有" else "absent"
+    return _route_operation("", reply)
+
+
+def _route_events(text: str, pair: str) -> list[tuple[str, str | None]]:
+    # Retain the boundary so an unanswered question never becomes a statement.
     text = _ROUTE_QUOTE.sub(lambda match: match.group()[1:-1], text)
-    clauses = re.split(r"[，,。！？!?；;\n]+", text)
+    parts = re.split(r"([，,。！？!?；;\n]+)", text)
+    clauses = parts[::2]
+    boundaries = parts[1::2] + [""]
     events = []
     for index, clause in enumerate(clauses):
         clause = clause.strip()
@@ -263,9 +294,22 @@ def _route_events(text: str, pair: str) -> list[str]:
         # A dated heading still limits when the announcement applies.
         times = [time for heading in headings for time in _ROUTE_TIME.findall(heading)]
         event = "".join(times) + body.strip()
-        if index + 1 < len(clauses) and _disputes_previous_route(event, clauses[index + 1].strip(), pair):
-            continue
-        events.append(event)
+        reply = None
+        following = index + 1
+        if _ROUTE_QUESTION.search(event + boundaries[index]):
+            if following >= len(clauses) or _ROUTE_QUESTION.search(clauses[following] + boundaries[following]):
+                continue
+            reply = _ROUTE_REPLY_SOURCE.sub("", clauses[following].strip(), count=1).strip()
+            following += 1
+        if following < len(clauses):
+            clarification = clauses[following].strip()
+            if reply is not None:
+                clarification = clarification.removeprefix("随后").strip()
+            if not _ROUTE_QUESTION.search(clarification + boundaries[following]) and _disputes_previous_route(
+                event, clarification, pair
+            ):
+                continue
+        events.append((event, reply))
     return events
 
 
@@ -282,13 +326,13 @@ def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
     )
     route = route or re.search(r"([\u4e00-\u9fffA-Za-z]{2,12}?)(?:有|可以)?直飞([\u4e00-\u9fffA-Za-z]{2,12}?)(?=的|航班|每|$)", route_claim)
     if not route:
-        return (False, False) if _ROUTE_CONTENT.search(text) else None
+        return (False, False) if _ROUTE_CONTENT.search(text) and not _ROUTE_QUESTION.search(text) else None
     claim_predicate = route_claim[route.end():].rstrip("。！？!?")
     negative_claim = bool(_NO_FLIGHTS.fullmatch(claim_predicate))
     origin, destination = (re.escape(endpoint.removeprefix("从")) for endpoint in route.groups())
     pair = rf"{origin}(?:国际)?(?:机场)?(?:已(?:经)?|正式)?(?:开通|开设|新增)?(?:至|到|飞往|[-—]|(?:有|可以)?直飞){destination}"
     covered = affirmed = denied = False
-    for clause in _route_events(text, pair):
+    for clause, reply in _route_events(text, pair):
         if claim_times != _ROUTE_TIME.findall(clause):
             continue
         clause = _ROUTE_TIME.sub("", clause)
@@ -298,7 +342,13 @@ def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
         predicate = clause[match.end():].strip()
         if _ROUTE_DISPUTE.search(predicate) or re.search(r"辟谣|否认", clause):
             continue
-        operation = _route_operation(clause[:match.start()].strip(), predicate)
+        prefix = clause[:match.start()].strip()
+        if reply is not None:
+            operation = _route_answer(prefix, predicate, reply)
+            if not operation:
+                continue
+        else:
+            operation = _route_operation(prefix, predicate)
         if operation in {"cancelled", "absent"}:
             denied = True
         elif operation == "direct":
@@ -313,7 +363,7 @@ def route_evidence(claim: str, text: str) -> tuple[bool, bool] | None:
             continue
         elif _ROUTE_CONTENT.search(match.group() + predicate):
             covered = True
-    if not (covered or affirmed or denied):
+    if not (affirmed or denied) and (not covered or _ROUTE_QUESTION.search(text)):
         return None
     return (denied, affirmed) if negative_claim else (affirmed, denied)
 
