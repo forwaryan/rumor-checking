@@ -868,9 +868,8 @@ _REPORT_QUALIFIER = re.compile(
 # Modifiers and the verifying party may intervene between them.
 _REPORT_CHECK = re.compile(rf"{_REPORT_HEAD}[^，,]*[未待无][^，,]*(?:证实|核实|确认)$")
 _REPORT_REFERENCE = re.compile(rf"(?:这|此|该|上述|以上|相关)?{_REPORT_HEAD}")
-_REPORT_DENIAL = re.compile(
-    rf"{_REPORT_REFERENCE.pattern}(?:并?不(?:属)?实|(?:系|为|是|纯属|属于|属)(?:恶意)?谣言|(?:系|为|是)假消息|是假的|有误)"
-)
+_DENIAL_SUFFIX = r"(?:并?不(?:属)?实|(?:系|为|是|纯属|属于|属)(?:恶意)?谣言|(?:系|为|是)假消息|是假的|有误)"
+_REPORT_DENIAL = re.compile(rf"{_REPORT_REFERENCE.pattern}{_DENIAL_SUFFIX}")
 # A bare reply can refer to the immediately preceding closure. A denial with
 # its own object, school or week must be evaluated separately.
 _SCHOOL_REPLY = re.compile(
@@ -894,7 +893,7 @@ _SHARED_SUBJECT = re.compile(r"和|与|及|、|均|共同|都|分别")
 _EVENT_NEGATION = r"(?:(?:并|尚|仍|暂)?未(?!来|成年)(?:曾)?|没有)"
 _EVENT_DENIAL = re.compile(rf"{_EVENT_NEGATION}$")
 _EVENT_UNCERTAIN = re.compile(r"(?:未来|未(?:获|得到)?(?:证实|核实|确认)|未经证实)$")
-_ORDERED_DENIAL = re.compile(rf"(前者|后者)(?:的)?(?:{_REPORT_HEAD})?(?:不实|不属实|系谣言)")
+_ORDERED_DENIAL = re.compile(rf"(前者|后者)的?{_REPORT_HEAD}?{_DENIAL_SUFFIX}")
 _OPERATION_STATUS = re.compile(r"(?:正常运行|运行正常)")
 _OPERATION_FAILURE = re.compile(
     rf"(?:(?:{_EVENT_NEGATION}|未能|无法|不能|不再|不|没能|没法)(?:继续|再|够|恢复)?"
@@ -2352,12 +2351,16 @@ class VerdictEngine:
 
     @staticmethod
     def _operation_segment(segment: str, target: str, subject: str) -> str:
-        # Match the actor and object before using a status. Only a named actor
-        # can license a following object with the actor omitted.
+        # Bind the reference to its original position before filtering by target.
+        clauses = re.split(r"[，,]", segment)
+        denied_index = None
+        if len(clauses) == 3 and (reference := _ORDERED_DENIAL.fullmatch(clauses[-1].strip())):
+            denied_index = 0 if reference[1] == "前者" else 1
+            clauses.pop()
         retained = []
         actor = ""
         matched_status = False
-        for clause in re.split(r"[，,]", segment):
+        for index, clause in enumerate(clauses):
             clause = clause.strip()
             state = _OPERATION_PREDICATE.search(clause)
             if not state:
@@ -2382,7 +2385,10 @@ class VerdictEngine:
             matched_status = True
             if explicit_denial:
                 retained.clear()
-            polarity = "并未" if bool(_OPERATION_FAILURE.fullmatch(state[0])) != explicit_denial else ""
+            negative = bool(_OPERATION_FAILURE.fullmatch(state[0])) != explicit_denial
+            if index == denied_index:
+                negative = not negative
+            polarity = "并未" if negative else ""
             retained.append(target + polarity + "正常运行" + clause[state.end():])
         return "，".join(retained)
 
@@ -2413,13 +2419,19 @@ class VerdictEngine:
         # overlap or support/refute scoring — those must stay driven by the segment
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
-        if event:
+        if event or operation_target:
             segment_text = re.sub(rf"[^。！？!?；;\n]*[？?]。?\s*{_REPORT_REFERENCE.pattern}疑似谣言", "", segment_text)
             # Denying a negative question reverses its predicate, not the report's polarity.
-            segment_text = re.sub(
-                rf"{_EVENT_NEGATION}{re.escape(event)}[？?]。?\s*{_REPORT_DENIAL.pattern}",
-                lambda _: event, segment_text,
-            )
+            if operation_target:
+                segment_text = re.sub(
+                    rf"{_OPERATION_FAILURE.pattern}[？?]。?\s*{_REPORT_DENIAL.pattern}",
+                    "正常运行", segment_text,
+                )
+            else:
+                segment_text = re.sub(
+                    rf"{_EVENT_NEGATION}{re.escape(event)}[？?]。?\s*{_REPORT_DENIAL.pattern}",
+                    lambda _: event, segment_text,
+                )
             # Use the same polarity for equivalent report denials after a positive question.
             segment_text = re.sub(rf"([？?]。?\s*){_REPORT_DENIAL.pattern}", r"\1消息不实", segment_text)
             # A question can introduce a report denial, but cannot assert the event.

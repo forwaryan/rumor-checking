@@ -389,7 +389,43 @@ def test_followup_scope_after_another_object_or_actor(claim, snippet, tier, expe
     assert [e.url for e in results[0].evidence] == [item.url]
 
 
+@pytest.mark.parametrize(('snippet', 'targets', 'expected'), [
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息不实。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('林海地铁正常运行，东湾地铁正常运行，后者消息不实。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行，东湾地铁正常运行，前者消息系谣言。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('东湾地铁正常运行，林海地铁正常运行，后者消息系谣言。', ('东湾地铁', '林海地铁'), ('supported', 'refuted')),
+    ('林海地铁正常运行，售票机运行不正常，前者消息不实。', ('林海地铁', '售票机'), ('refuted', 'refuted')),
+    ('林海地铁正常运行，售票机运行不正常，后者消息不实。', ('林海地铁', '售票机'), ('supported', 'supported')),
+    ('售票机运行不正常，林海地铁正常运行，前者的说法不属实。', ('售票机', '林海地铁'), ('supported', 'supported')),
+    ('售票机运行不正常，林海地铁正常运行，后者消息属谣言。', ('售票机', '林海地铁'), ('refuted', 'refuted')),
+    ('东湾地铁无法继续正常运行，林海地铁运行正常，前者不实。', ('东湾地铁', '林海地铁'), ('supported', 'supported')),
+    ('东湾地铁无法继续正常运行，林海地铁运行正常，后者不实。', ('东湾地铁', '林海地铁'), ('refuted', 'refuted')),
+    ('林海地铁运行不正常，东湾地铁运行不正常，前者消息系谣言。', ('林海地铁', '东湾地铁'), ('supported', 'refuted')),
+    ('林海地铁运行不正常，东湾地铁运行不正常，后者消息系谣言。', ('林海地铁', '东湾地铁'), ('refuted', 'supported')),
+    ('云溪大学食堂正常运行，原有宿舍运行不正常，前者消息不实。', ('云溪大学食堂', '云溪大学宿舍'), ('refuted', 'refuted')),
+    ('云溪大学原有宿舍运行不正常，食堂正常运行，后者消息不实。', ('云溪大学宿舍', '云溪大学食堂'), ('refuted', 'refuted')),
+])
+@pytest.mark.parametrize('index', [0, 1])
+@pytest.mark.parametrize('negative', [False, True])
+def test_ordered_operation_denials(snippet, targets, expected, index, negative):
+    claim = targets[index] + ('未' if negative else '') + '正常运行'
+    verdict = expected[index]
+    if negative:
+        verdict = 'supported' if verdict == 'refuted' else 'refuted'
+    _assert_polarity(claim, '公开信息', snippet, verdict)
+
+
 @pytest.mark.parametrize(('claim', 'title', 'snippet', 'expected'), [
+    ('林海地铁正常运行', '林海地铁正常运行？', '消息不实。', 'refuted'),
+    ('林海地铁未正常运行', '林海地铁正常运行？', '消息不实。', 'supported'),
+    ('东湾地铁正常运行', '东湾地铁运行正常?', '该消息系谣言。', 'refuted'),
+    ('林海地铁正常运行', '林海地铁无法继续正常运行？', '该消息属谣言。', 'supported'),
+    ('林海地铁未正常运行', '林海地铁运行不正常？', '消息不实。', 'refuted'),
+    ('林海地铁正常运行', '林海地铁正常运行？', '消息疑似谣言。', 'insufficient'),
+    ('林海地铁正常运行', '东湾地铁正常运行？', '消息不实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁正常运行？', '尚待核实。', 'insufficient'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，东湾地铁正常运行，前者消息疑似谣言。', 'supported'),
+    ('林海地铁正常运行', '公开信息', '林海地铁正常运行，售票机运行不正常，后者消息系谣言。', 'supported'),
     ('云溪大学开放食堂', '公开信息', '云溪大学发布通知，开放食堂，原有宿舍运行不正常。', 'supported'),
     ('云溪大学开放食堂', '公开信息', '云溪大学发布通知，开放食堂，原有宿舍无法继续正常运行。', 'supported'),
     ('云溪大学开放食堂', '公开信息', '云溪大学发布通知，开放食堂，原有宿舍未能正常运行。', 'supported'),
@@ -516,6 +552,10 @@ def test_followup_scope_after_another_object_or_actor(claim, snippet, tier, expe
     ('星岭公司没有招聘90人', '公开信息', '星岭公司招聘90人，东岭公司并非招聘90人。', 'refuted'),
 ])
 def test_polarity_review_boundaries(claim, title, snippet, expected):
+    _assert_polarity(claim, title, snippet, expected)
+
+
+def _assert_polarity(claim, title, snippet, expected):
     item = EvidenceItem(
         title=title, snippet=snippet, source_name='公开报道', source_tier='A',
         url='https://example.com/notice', published_at='2026-01-02', relevance_reason='公开信息',
