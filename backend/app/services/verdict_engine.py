@@ -2091,6 +2091,13 @@ class VerdictEngine:
         return False
 
     @staticmethod
+    def _completion_speaker(actor: str) -> str:
+        name = re.escape(actor)
+        if actor.endswith("公司"):
+            return rf"(?:{name}|(?:该|本)?公司)"
+        return name
+
+    @staticmethod
     def _completion_segment(segment: str, claim: re.Match[str]) -> str:
         # A plan identifies the transaction. Only a completion statement about
         # that transaction establishes its outcome, including for generic actors.
@@ -2104,22 +2111,46 @@ class VerdictEngine:
         state = match["state"]
         if ENTITY_PATTERN.search(state) or _OTHER_ACTOR.search(state):
             return ""
-        # Match the whole completion predicate. A suffix alone would turn
-        # denials, failed attempts and unconfirmed reports into assertions.
+        # Match the whole completion predicate, then keep its adjacent
+        # clarification in scope before choosing a stance.
         negative = r"(?:尚未|并未|未能|未|没有|否认(?:已|已经)?)完成"
+        result = ""
         if re.fullmatch(rf"(?:目前|至今|仍|还|明确|公开)*{negative}", state):
-            return "并未" + claim[0]
-        if re.fullmatch(r"(?:确认|证实|宣布|目前|现|已|已经|业已|正式|顺利|成功)*完成", state):
-            return claim[0]
+            result = "并未" + claim[0]
+        elif re.fullmatch(r"(?:确认|证实|宣布|目前|现|已|已经|业已|正式|顺利|成功)*完成", state):
+            if not re.search(r"网传|传闻|传言|据传", segment[:match.start()]):
+                result = claim[0]
         reference = rf"(?:该笔|该项|该|这笔|此次)?(?:交易|{re.escape(action)})?"
+        speaker = VerdictEngine._completion_speaker(actor)
         for clause in re.split(r"[，,]", segment[match.end():].lstrip("，,")):
-            if re.fullmatch(rf"{reference}(?:目前|至今|仍|还)*{negative}", clause):
+            # Only the actor or an unqualified reference can clarify this
+            # transaction. A different speaker or topic ends the scope.
+            clause = re.sub(rf"^{speaker}(?:回应称|表示|称)?", "", clause)
+            report = _REPORT_REFERENCE.match(clause)
+            if _REPORT_QUALIFIER.match(clause) or (
+                report and (_REPORT_QUALIFIER.search(clause) or _REPORT_CHECK.search(clause))
+            ):
+                return ""
+            if re.fullmatch(rf"{_REPORT_REFERENCE.pattern}(?:不实|不属实|有误|系谣言)", clause):
+                return "并未" + claim[0]
+            if re.fullmatch(rf"(?:对此|对此事)?(?:予以|明确|公开|已)?(?:否认|辟谣)(?:了?{_REPORT_REFERENCE.pattern})?", clause):
+                return "并未" + claim[0]
+            if re.fullmatch(
+                rf"(?:对此)?(?:予以|明确|已)?(?:确认|证实)(?:了?{_REPORT_REFERENCE.pattern})?"
+                rf"|{_REPORT_REFERENCE.pattern}(?:已|已经)?(?:获|得到)?(?:确认|证实)", clause
+            ):
+                result = claim[0]
+                continue
+            if re.fullmatch(rf"{reference}(?:目前|至今|仍|还)*{negative}", clause) or re.fullmatch(
+                rf"(?:明确|公开)?{negative}{re.escape(action + obj)}", clause
+            ):
                 return "并未" + claim[0]
             if re.fullmatch(rf"{reference}(?:目前|现)?(?:已|已经|正式|顺利)+完成", clause):
-                return claim[0]
+                result = claim[0]
+                continue
             if not re.fullmatch(rf"{reference}(?:仍|尚|还)?(?:需|待|须|有待)[^，,]*审批", clause):
                 break
-        return ""
+        return result
 
     @staticmethod
     def _direct_event_segment(segment: str, subject: str, event: str, event_pattern: re.Pattern[str] | None) -> str:
@@ -2366,9 +2397,14 @@ class VerdictEngine:
         # overlap or support/refute scoring — those must stay driven by the segment
         # text alone, or an authoritative source_name would inflate matches.
         anchor_context_norm = self._normalize_claim(anchor_context) if anchor_context else ""
-        if event:
+        if event or completion:
             # Keep a directly adjacent report reference with the assertion.
             segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
+        if completion:
+            speaker = self._completion_speaker(completion["actor"])
+            segment_text = re.sub(
+                rf"[。！!；;](?={speaker}(?:对此|(?:明确|公开|已)?(?:否认|辟谣|确认|证实)))", "，", segment_text
+            )
         if school_closure:
             segments = _school_closure_clauses(segment_text, anchor_context_norm, school_closure)
         else:
