@@ -914,7 +914,8 @@ _DRAFT_NOTICE = re.compile(r"^(?:的)?(?:通知|通告|公告|方案|文件|决�
 _OBJECT_ACTION = re.compile(r"^(暂停办理|停止办理|开通|暂停|增设|开放|关闭|取消|邀请|收购|投资).+$")
 _COMPLETION_CLAIM = re.compile(r"(?P<actor>.+?)(?:已经|已|业已|正式)?完成(?P<action>收购|并购|合并|转让|交割|交易|签约|接管)(?P<object>.+)")
 _COMPLETION_REPORT = rf"(?:这一{_REPORT_HEAD}|{_REPORT_REFERENCE.pattern})"
-_COMPLETION_TIME = r"(?:随后|之后|此前|近日|目前|现已|已|已经|曾|再次|随即|当日|当天|今日|昨天|昨日|刚刚)?"
+_COMPLETION_WHEN = r"(?:随后|之后|此前|近日|截至目前|目前|至今|迄今|现阶段|暂时|当日|当天|今日|昨天|昨日|刚刚|随即)?(?:仍然|仍|依然|还)?"
+_COMPLETION_TIME = rf"{_COMPLETION_WHEN}(?:现已|已|已经|曾|再次)?"
 _COMPLETION_MODIFIER = r"(?:正式|明确|公开|郑重|坚决|直接|当即|严正|明确地|正式地)?(?:予以)?"
 _COMPLETION_REPLY = rf"{_COMPLETION_TIME}{_COMPLETION_MODIFIER}"
 _COMPLETION_VERB = r"(?:否认|辟谣|确认|证实)"
@@ -922,7 +923,7 @@ _COMPLETION_VERB = r"(?:否认|辟谣|确认|证实)"
 _COMPLETION_JOIN = r"(?>(?:并且|并(?!购|非|不)|且)(?:同时)?|同时)"
 _COMPLETION_INTRO = rf"(?:进一步)?{_COMPLETION_REPLY}(?:回应称|表示|称|指出|强调|澄清|重申|(?:补充)?说明|解释)"
 _COMPLETION_PASSIVE = rf"{_COMPLETION_TIME}(?:被|遭到?)"
-_COMPLETION_UNVERIFIED = r"(?:尚未|并未|未|并没有|没有|未经|尚待|有待|待)"
+_COMPLETION_UNVERIFIED = rf"{_COMPLETION_WHEN}(?:尚未|并未|未|并没有|没有|未经|尚待|有待|待)"
 _COMPLETION_CHECK = r"(?:证实|确认|核实)"
 _COMPLETION_FALSE = r"(?:并?不实|并?不属实|有误|系谣言)"
 _COMPLETION_TRUE = r"(?:属实|(?:已|已经)?(?:获|得到)?(?:确认|证实))"
@@ -2189,7 +2190,10 @@ class VerdictEngine:
         speaker = VerdictEngine._completion_speaker(actor)
         # Consume the whole connector at a predicate boundary. The following
         # verb need not be a reporting verb to preserve the preceding reply.
-        ending = rf"(?:{re.escape(obj)}|完成|{_REPORT_HEAD}|{_COMPLETION_VERB}|{_COMPLETION_FALSE}|{_COMPLETION_TRUE})"
+        ending = (
+            rf"(?:{re.escape(obj)}|完成|{_REPORT_HEAD}|{_COMPLETION_VERB}|{_COMPLETION_CHECK}"
+            rf"|{_COMPLETION_FALSE}|{_COMPLETION_TRUE})"
+        )
         # Keep negated verification intact until the report and its agent can
         # be checked together. Only a genuine conjunction starts a new clause.
         status = (
@@ -2231,7 +2235,7 @@ class VerdictEngine:
         # clarification in scope before choosing a stance.
         negative = r"(?:尚未|并未|未能|未|没有|否认(?:已|已经)?)完成"
         result = ""
-        if re.fullmatch(rf"(?:目前|至今|仍|还)?{_COMPLETION_REPLY}{negative}", state):
+        if re.fullmatch(rf"{_COMPLETION_REPLY}{negative}", state):
             result = "并未" + claim[0]
         elif re.fullmatch(r"(?:确认|证实|宣布|目前|现|已|已经|业已|正式|顺利|成功)*完成", state):
             if not re.search(r"网传|传闻|传言|据传", segment[:match.start()]):
