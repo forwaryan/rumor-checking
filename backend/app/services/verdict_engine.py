@@ -2104,13 +2104,16 @@ class VerdictEngine:
         state = match["state"]
         if ENTITY_PATTERN.search(state) or _OTHER_ACTOR.search(state):
             return ""
-        if state.endswith(("未完成", "没有完成")):
+        # Match the whole completion predicate. A suffix alone would turn
+        # denials, failed attempts and unconfirmed reports into assertions.
+        negative = r"(?:尚未|并未|未能|未|没有|否认(?:已|已经)?)完成"
+        if re.fullmatch(rf"(?:目前|至今|仍|还|明确|公开)*{negative}", state):
             return "并未" + claim[0]
-        if state.endswith("完成") and not _PLANNED.search(state):
+        if re.fullmatch(r"(?:确认|证实|宣布|目前|现|已|已经|业已|正式|顺利|成功)*完成", state):
             return claim[0]
         reference = rf"(?:该笔|该项|该|这笔|此次)?(?:交易|{re.escape(action)})?"
         for clause in re.split(r"[，,]", segment[match.end():].lstrip("，,")):
-            if re.fullmatch(rf"{reference}(?:目前|至今|仍|还)*(?:尚未|并未|未|没有)完成", clause):
+            if re.fullmatch(rf"{reference}(?:目前|至今|仍|还)*{negative}", clause):
                 return "并未" + claim[0]
             if re.fullmatch(rf"{reference}(?:目前|现)?(?:已|已经|正式|顺利)+完成", clause):
                 return claim[0]
@@ -2144,7 +2147,8 @@ class VerdictEngine:
             names, _, predicates = segment.partition("分别")
             actors = _COORDINATION.split(re.split(r"[，,：:]", names)[-1])
             if len(actors) > 1 and subject in actors:
-                actions = _COORDINATION.split(re.split(r"[，,]", predicates)[0])
+                distributed, separator, followup = predicates.replace(",", "，").partition("，")
+                actions = _COORDINATION.split(distributed)
                 if len(actors) != len(actions):
                     return ""
                 selected = actions[actors.index(subject)]
@@ -2158,7 +2162,14 @@ class VerdictEngine:
                     selected = shared_verb + selected
                 if event_pattern:
                     selected = event_pattern.sub(lambda _: event, selected)
-                return subject + selected if event in selected else ""
+                # Preserve the shared plan and any later independent assertion.
+                # The selected predicate still needs normal tense and polarity checks.
+                plan = _PLANNED.search(actions[0])
+                if plan and not _PLANNED.search(selected):
+                    selected = plan[0] + selected
+                segment = subject + selected + separator + followup
+                if event not in segment:
+                    return ""
 
         before, direct, tail = segment.partition(event)
         if not direct or subject not in before:
@@ -2171,7 +2182,9 @@ class VerdictEngine:
             # A new actor resets the implicit subject across clauses. Sharing
             # requires coordination in the same subject phrase.
             other_actor = ENTITY_PATTERN.search(between) or _OTHER_ACTOR.search(between)
-            shared = _SHARED_SUBJECT.match(between) and local == between
+            # A possessive phrase changes the head of the subject, even in
+            # a coordinated name such as "甲校与乙校的学生".
+            shared = _SHARED_SUBJECT.match(between) and local == between and "的" not in between
             if not (
                 (other_actor and not shared) or "分别" in between
                 or _PLANNED.search(local) or _DRAFT_NOTICE.match(tail)
@@ -2418,7 +2431,7 @@ class VerdictEngine:
                 # A shared verb or a prefix of a different object cannot
                 # establish the requested action, even with a denial.
                 if strict_object and not re.search(
-                    rf"{re.escape(event)}(?=$|[，,：:、\s]|业务|服务|并|和|或|的?{_REPORT_HEAD})", assertion
+                    rf"{re.escape(event)}(?:业务|服务)?(?=$|[，,：:、\s]|并|和|或|的?{_REPORT_HEAD})", assertion
                 ):
                     continue
                 if not assertion:
