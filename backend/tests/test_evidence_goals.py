@@ -394,6 +394,9 @@ def test_cancelled_flights_need_matching_scope_and_time(claim, snippet):
     ("机场公告：北京至上海直飞航班已全部取消，该消息仍在核实", False),
     ("机场公告：某航司所有航班：北京至上海直飞航班已全部取消", False),
     ("机场公告：北京至上海直飞航班已全部取消，但机场关闭已辟谣", True),
+    ("机场公告：北京至上海直飞航班已全部取消，但该消息已辟谣", False),
+    ("机场公告：某航司所有航班安排：北京至上海直飞航班已全部取消", False),
+    ("机场公告：北京至上海直飞航班已全部取消，上海至北京航班取消的消息已辟谣", True),
     ("北京至上海所有航班因天气全部取消，消息不实", False),
     ("机场公告：某航司北京至上海所有航班全部取消", False),
     ("北京至上海航班全部取消，上海至北京航班全部取消，消息不实", True),
@@ -506,6 +509,60 @@ def test_flight_unrelated_clarification_keeps_valid_event(negative, tier, confid
     claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
     snippet = f"机场公告：北京至上海直飞航班已全部取消，{tail}"
     verdict = "insufficient" if tier == "B" else ("supported" if negative else "refuted")
+    _assert_route_verdict(claim, snippet, tier, verdict, confidence, True)
+
+
+@pytest.mark.parametrize("tier", ["S", "A", "B", "C"])
+@pytest.mark.parametrize("claim", ["北京至上海有直飞航班", "北京至上海没有直飞航班"])
+@pytest.mark.parametrize("snippet", [
+    "机场公告：北京至上海直飞航班已全部取消，但该消息已辟谣",
+    "航空公司通报: 北京至上海航班全部取消, 不过上述说法已被否认",
+    "机场回应：‘北京至上海直飞航班已全部取消’；然而此消息已被官方辟谣",
+    "北京至上海直飞航班已全部取消。机场回应：此消息已辟谣",
+    "北京至上海直飞航班已全部取消，但官方已否认该消息",
+    "北京至上海直飞航班已全部取消，然而这条消息已经辟谣",
+    "北京至上海直飞航班已全部取消，民航局澄清：上述传闻已被辟谣",
+    "北京至上海直飞航班已全部取消，但该消息已被机场否认",
+    "北京至上海直飞航班已全部取消，机场已辟谣",
+    "北京至上海直飞航班已全部取消，不过已辟谣",
+    "北京至上海直飞航班已全部取消，但该消息已辟谣，上海至北京有直飞航班",
+    "北京至上海有直飞航班，但该消息已辟谣",
+    "北京至上海没有直飞航班，不过该说法已被否认",
+    "机场公告：某航司所有航班安排：北京至上海直飞航班已全部取消",
+    "运行中心：某航空公司全部直飞航班调整通知: 北京至上海所有航班因天气全部取消",
+    "民航局：某航司：所有航班安排：北京至上海直飞航班已全部取消",
+    "某航空公司航班动态：北京至上海直飞航班已全部取消",
+    "航班公告：南方航空航线运营计划：北京至上海所有航班全部取消",
+    "机场公告：甲航的航班时刻表：北京至上海没有直飞航班",
+    "机场公告：某航司航班安排：北京至上海有直飞航班",
+    "机场公告：某航司：航班安排：北京至上海直飞航班已全部取消",
+    "民航局：甲航空公司：运营计划：北京至上海直飞航班已全部取消",
+    "机场公告：某航司：航班通知：北京至上海没有直飞航班",
+    "机场公告：北京至上海直飞航班已全部取消，但该消息已由机场辟谣",
+    "机场公告：北京至上海直飞航班已全部取消，相关传闻已被民航局否认",
+    "机场公告：北京至上海航班全部取消，然而这则消息已被运营中心辟谣",
+])
+def test_flight_retracted_or_scoped_event_has_no_citation(tier, claim, snippet):
+    _assert_route_verdict(claim, snippet, tier, "insufficient", "low", False)
+
+
+@pytest.mark.parametrize("tier,confidence", [("S", "high"), ("A", "medium"), ("B", "low"), ("C", "low")])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("snippet", [
+    "机场公告：北京至上海直飞航班已全部取消，但机场关闭消息已辟谣",
+    "北京至上海直飞航班已全部取消，上海至北京航班取消的消息已辟谣",
+    "北京至上海直飞航班已全部取消，上海至北京航班全部取消，但该消息已辟谣",
+    "北京至上海直飞航班已全部取消，机场已辟谣上海至北京航班取消的消息",
+    "北京至上海直飞航班已全部取消，但机场关闭已辟谣",
+    "北京至上海直飞航班已全部取消，但该消息已辟谣。北京至上海航班全部取消",
+    "机场公告：某航司所有航班安排：北京至上海直飞航班已全部取消。北京至上海航班全部取消",
+    "某航司：北京至上海直飞航班已全部取消",
+    "民航局：航班公告：北京至上海直飞航班已全部取消",
+    "机场公告：航班安排：北京至上海直飞航班已全部取消",
+])
+def test_flight_unrelated_retraction_or_attribution_retains_citation(tier, confidence, negative, snippet):
+    claim = "北京至上海没有直飞航班" if negative else "北京至上海有直飞航班"
+    verdict = "insufficient" if confidence == "low" else ("supported" if negative else "refuted")
     _assert_route_verdict(claim, snippet, tier, verdict, confidence, True)
 
 

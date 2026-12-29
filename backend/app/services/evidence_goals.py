@@ -38,18 +38,23 @@ _ALL_FLIGHTS_CANCELLED = re.compile(
     r")了?"
 )
 _ROUTE_TIME = re.compile(r"今天|今日|昨天|昨日|明天|明日|本周|本月|(?:\d{4}年)?\d{1,2}月\d{1,2}日")
+_ROUTE_REFERENCE = r"(?:该|此|上述|这条|这则|这一|相关|网传)?(?:消息|说法|传闻|信息|报道|传言|内容|情况|此事)?"
 _ROUTE_DISPUTE = re.compile(
     r"(?:但是?|不过|然而|却|只是)?\s*"
-    r"(?:(?:[^，。；:：]{1,16})(?:表示|回应|澄清|指出|称)[:：]?)?"
-    r"(?:该|此|上述|这条|这则|这一|相关|网传)?(?:消息|说法|传闻|信息|报道|传言|内容|情况|此事)?"
-    r"(?:系|为|是|并|目前)?(?:不实|不属实|并非事实|谣言|虚假|"
+    r"(?:[^，。；:：]{1,16}(?:表示|回应|澄清|指出|称)[:：]?\s*)?"
+    rf"{_ROUTE_REFERENCE}(?:"
+    r"(?:系|为|是|并|目前)?(?:不实|不属实|并非事实|谣言|虚假)|"
     r"(?:尚|还|仍|暂)?(?:未经|未|待|有待|需)(?:进一步)?(?:核实|证实|确认|查证)|"
     r"(?:仍然|仍|尚|还|正|目前)?在(?:进一步)?(?:核实|查证|确认)中?|"
-    r"(?:仍|尚|还|正)?(?:核实|查证|确认)中)"
-    r"|(?:[^，。；:：]{0,12}(?:机场|公司|航司|部门|官方))?(?:已|正式|明确)(?:辟谣|否认)$"
+    r"(?:仍|尚|还|正)?(?:核实|查证|确认)中|"
+    # A retraction can take the reference as its subject or object. A named
+    # event after the verb belongs to that event, not the preceding clause.
+    r"(?:[^，。；:：]{0,12}(?:机场|公司|航司|部门|官方))?(?:已经|已|正式|明确)?"
+    rf"(?:[被由][^，。；:：]{{0,12}})?(?:辟谣|否认){_ROUTE_REFERENCE}$)"
 )
 _ROUTE_QUOTE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’')
 _ROUTE_HEADER_LIMIT = re.compile(r"网传|传闻|疑似|辟谣|否认|假设|如果|仅|部分|执飞|转接|航班取消")
+_ROUTE_HEADER_SCOPE = re.compile(r"(?:航班|航线)$|(?:航司|航空|的|所有|全部).*?(?:航班|航线)")
 _CLAIM_KEY = re.compile(r"[\s，。！？?!；;:：]")
 _EXPLICIT_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?:年(?:\d{1,2}月(?:\d{1,2}[日号])?)?|[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
 _ACTIONS = tuple(re.compile(pattern) for pattern in (
@@ -190,7 +195,11 @@ def _route_events(text: str) -> list[str]:
         # Inspect each heading before dropping attribution. A flight or route subject
         # in a nested heading limits the event to that subject's operations.
         *headings, body = re.split(r"[:：]", clause)
-        if any(heading.strip().endswith(("航班", "航线")) or _ROUTE_HEADER_LIMIT.search(heading)
+        # A standalone carrier can sign a notice. A subheading under that carrier
+        # describes its own operations, even when it does not repeat the name.
+        if any(heading.strip().endswith(("航司", "航空公司", "航空")) for heading in headings[:-1]):
+            continue
+        if any(_ROUTE_HEADER_SCOPE.search(heading.strip()) or _ROUTE_HEADER_LIMIT.search(heading)
                or _ROUTE_DISPUTE.search(heading) for heading in headings):
             continue
         # A dated heading still limits when the announcement applies.
