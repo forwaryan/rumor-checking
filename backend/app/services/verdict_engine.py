@@ -2797,6 +2797,11 @@ class VerdictEngine:
             rf"(?:(?!{target})(?P<actor>{re.escape(subject)}|{actor}))?{content}"
         )
         followup = re.compile(rf"(?:{reply}|{when}{reference}{_DENIAL_SUFFIX})")
+        # A named assertion can be the antecedent even without a report noun.
+        assertion = re.compile(
+            rf"{when}(?P<actor>{actor}){when}(?:(?:再次|重新|明确)?(?:确认|证实))?"
+            rf"{modifiers}(?P<event>.+)"
+        )
         # Parse the original clauses before removing resolved reports. A named
         # reply has its own boundary even when joined to a report by 并且.
         antecedents = set()
@@ -2806,7 +2811,11 @@ class VerdictEngine:
             # Resolve the target before ordinary denial handling can treat
             # the denial and the negation inside its object as one negative.
             proposition = report.fullmatch(clause)
-            direct = explicit.fullmatch(clause) if not (proposition and proposition['denial']) else None
+            joined = proposition and proposition['denial']
+            response = None if joined else followup.fullmatch(clause)
+            if response:
+                proposition = None
+            direct = None if response or joined else explicit.fullmatch(clause)
             if direct:
                 proposition = response = direct
                 name = direct['speaker']
@@ -2830,11 +2839,34 @@ class VerdictEngine:
                     antecedents.add(name)
             else:
                 if not proposition:
-                    response = followup.fullmatch(clause)
                     if response:
                         name = response['speaker']
-                        if name and not (role and re.fullmatch(role, name)):
+                        is_role = name and role and re.fullmatch(role, name)
+                        if name and not is_role:
                             antecedents.add(name)
+                        if not clauses[index]:
+                            continue
+                        # Bind before filtering any different object. A neutral
+                        # clause does not change the last reported proposition.
+                        for prior in range(index - 1, -1, -1):
+                            mention = original[prior].strip()
+                            if report.fullmatch(mention) or _OPERATION_PREDICATE.search(mention):
+                                break
+                            previous = assertion.fullmatch(mention)
+                            if not previous:
+                                continue
+                            if not _has_event_action(previous['event']) and not _plan_prefix(previous['event']):
+                                break
+                            match = predicate.fullmatch(previous['event'])
+                            if previous['actor'] != subject or not match:
+                                if not predicate.search(previous['event']):
+                                    clauses[index] = ""
+                            elif not name or name == subject or is_role:
+                                ambiguous = is_role and any(n.endswith(endings) and n != subject for n in antecedents)
+                                polarity = "" if previous['negative'] else "并未"
+                                clauses[prior] = "" if ambiguous else subject + polarity + event
+                                clauses[index] = ""
+                            break
                     else:
                         antecedents.update(m[1] for m in re.finditer(rf"{when}({actor})", clause))
                     continue
@@ -3365,9 +3397,11 @@ class VerdictEngine:
                     first, second = parts[:2]
                     first_actor = first.partition(event)[0]
                     second_actor = second.partition(event)[0]
-                    first_match = subject in first_actor and event in first
+                    first_match = subject in first_actor and _has_event_object(first, event)
                     omitted = not (ENTITY_PATTERN.search(second_actor) or _OTHER_ACTOR.search(second_actor))
-                    second_match = event in second and (subject in second_actor or (subject in first_actor and omitted))
+                    second_match = _has_event_object(second, event) and (
+                        subject in second_actor or (subject in first_actor and omitted)
+                    )
                     if first_match != second_match:
                         # Only the matching proposition can supply polarity, even
                         # when the other institution made a negative statement.
