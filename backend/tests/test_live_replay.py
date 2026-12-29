@@ -1020,6 +1020,57 @@ def test_location_predicate_boundaries(tier, negative):
                                      tier, positive)
 
 
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('negative', [False, True])
+def test_location_speech_modifiers(tier, negative):
+    positive, denied = ('refuted', 'supported') if negative else ('supported', 'refuted')
+    for prefix in ('计划', '已计划', '已经开始筹备', '已', '已经', ''):
+        negation = '没有' + prefix if '计划' in prefix or '筹备' in prefix else '并未'
+        claim = '清河医院' + (negation if negative else prefix) + '开通夜诊'
+        confirm = '清河医院再次确认' + prefix + '开通夜诊'
+        for actor in ('南山医院', '清河医院'):
+            location = confirm + '，' + actor + '门口工作人员'
+            for modifier in ('', '昨天', '今天', '昨日', '刚刚', '昨天已正式', '今天向记者',
+                             '昨日向患者公开', '刚刚向媒体正式', '向记者', '对家属明确',
+                             '今天向记者们', '昨天向患者和家属', '昨晚通过新闻媒体'):
+                for action in ('发布停诊通告', '宣布停诊', '称假', '称重'):
+                    expected = denied if action == '称重' else positive
+                    for reply in ('随后否认该消息', '随后清河医院否认该消息', '该消息不实'):
+                        _check_institution_claim(claim, location + modifier + action + '，' + reply, tier, expected)
+            for action in ('昨天发布停诊消息', '昨天正式发布开放式停车场的通知', '向记者称真',
+                           '今天对患者通报停诊', '昨日向媒体宣布取消午诊'):
+                _check_institution_claim(claim, location + action + '，随后否认该消息', tier, positive)
+            for description in ('今天称重', '昨天有一座开放式停车场', '昨日摆放了发布会海报'):
+                _check_institution_claim(claim, location + description + '，随后否认该消息', tier, denied)
+            _check_institution_claim(claim, location + '昨天发布停诊通告。随后否认该消息', tier, positive)
+            pair = confirm + '，清河医院确认' + prefix + '开通夜诊服务平台，' + actor + '门口工作人员'
+            for reply, expected in (('前者消息不实', denied), ('后者消息不实', positive)):
+                _check_institution_claim(claim, pair + '昨天称重，' + reply, tier, expected)
+                _check_institution_claim(claim, pair + '昨天向记者宣布停诊，' + reply, tier, positive)
+
+
+@pytest.mark.parametrize('tier', ['S', 'A', 'B', 'C'])
+@pytest.mark.parametrize('negative', [False, True])
+def test_foreign_denial_after_location_status(tier, negative):
+    positive, denied = ('refuted', 'supported') if negative else ('supported', 'refuted')
+    for prefix in ('计划', '已计划', '已经开始筹备', '已', '已经', ''):
+        negation = '没有' + prefix if '计划' in prefix or '筹备' in prefix else '并未'
+        for obj in ('门诊', '门诊预约系统'):
+            claim = '清河诊所' + (negation if negative else prefix) + '恢复' + obj
+            event = prefix + '重启' + obj
+            confirm = '清河诊所再次确认' + event
+            for gap in ('', '，南山诊所门口有正常运行的设备', '，南山诊所门口有开放式停车场'):
+                for reply in ('随后否认该消息', '随后清河诊所否认该消息'):
+                    _check_institution_claim(claim, confirm + gap + '，' + reply, tier, denied)
+                for target in ('', '南山诊所', '自身'):
+                    for suffix in ('', '的消息', '的事实'):
+                        reply = '随后南山诊所否认' + target + event + suffix
+                        _check_institution_claim(claim, confirm + gap + '，' + reply, tier, positive)
+                for speaker in ('清河诊所', '南山诊所'):
+                    reply = '随后' + speaker + '否认清河诊所' + event + '的消息'
+                    _check_institution_claim(claim, confirm + gap + '，' + reply, tier, 'conflicting')
+
+
 def _check_institution_claim(claim, snippet, tier, expected, *, cited=True):
     row = dict(url='https://example.org/1', source_tier=tier, title='公告', source_name='公开报道',
                published_at='2026-01-02', result_id='r1', snippet=snippet)

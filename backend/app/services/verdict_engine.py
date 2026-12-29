@@ -1528,9 +1528,16 @@ def _named_context_action(text: str) -> bool:
 _LOCATION_SUBJECT = re.compile(
     r"(?:有|由|一名|一位|多名|几名|部分|当地|现场|该|的)*"
     r"(?:[\u4e00-\u9fff]{0,8}?(?:人员|员工|职员|负责人|代表|主管|主任|记者|医生|护士|"
-    r"教师|学生|保安|警察|民警|家属|居民|群众|专家|部门|机构|公司|团队|中心|方|人|员|者|台|处|组|队))"
+    r"教师|学生|保安|门卫|警察|民警|家属|居民|群众|专家|部门|机构|公司|团队|中心|方|人|员|者|台|处|组|队))"
 )
-_LOCATION_MODIFIERS = re.compile(rf"{_EVENT_TIME}(?:正在|正式|正|刚刚|刚|将|再次|明确|随后|已经|已)*")
+_LOCATION_MODIFIERS = re.compile(
+    r"(?:昨天|昨日|今天|今日|当天|当日|昨晚|今早|上午|下午|中午|晚上|近日|此前|随后|"
+    r"目前|现在|当前|现已|已经|确已|业已|已|曾|正在|正式|正|刚刚|刚|将|再次|明确|公开|"
+    r"直接|郑重|当即|随即|及时|主动|现场|还|又|也|并|在)*"
+)
+_RECIPIENT = rf"(?:{_LOCATION_SUBJECT.pattern}|(?:新闻|当地)?媒体|公众|患者|市民|大家|外界|外)们?"
+_LOCATION_RECIPIENT = re.compile(rf"(?:向|对|给|跟|同|通过){_RECIPIENT}(?:(?:和|及|与|、){_RECIPIENT})*")
+_SHORT_SPEECH_COMPLEMENT = re.compile(r"[真假是非对错有无可否行]")
 
 
 def _location_description(clause: str) -> bool:
@@ -1540,17 +1547,24 @@ def _location_description(clause: str) -> bool:
     remainder = clause[location.end():]
     # A locative phrase can introduce a speaker. Match the predicate after
     # that subject, so nouns inside an existential description stay intact.
-    actor = _LOCATION_SUBJECT.match(remainder)
-    if actor:
-        remainder = remainder[actor.end():]
     predicate = _LOCATION_MODIFIERS.sub("", remainder, count=1)
-    if _REPORT_REFERENCE.search(remainder) or _OPERATION_PREDICATE.search(remainder):
+    actor = _LOCATION_SUBJECT.match(predicate)
+    if actor and not _LOCATION_RECIPIENT.match(predicate):
+        predicate = _LOCATION_MODIFIERS.sub("", predicate[actor.end():], count=1)
+    recipient = _LOCATION_RECIPIENT.match(predicate)
+    if recipient:
+        predicate = _LOCATION_MODIFIERS.sub("", predicate[recipient.end():], count=1)
+    if _REPORT_REFERENCE.search(remainder):
         return False
-    # A single-character reporting verb needs a clause as its complement.
-    # A two-character compound alone does not introduce a new report.
+    # A status modifying a noun (e.g. 正常运行的设备) is not a separate assertion.
+    if any(not remainder.startswith("的", state.end()) for state in _OPERATION_PREDICATE.finditer(remainder)):
+        return False
+    # A short answer can be a complete judgment. A bare compound such as
+    # 称重 has no reporting complement.
     speech = _SPEECH_ACTION.match(predicate)
     if speech:
-        return len(speech[0]) == 1 and len(predicate[speech.end():]) < 2
+        complement = predicate[speech.end():]
+        return len(speech[0]) == 1 and len(complement) < 2 and not _SHORT_SPEECH_COMPLEMENT.fullmatch(complement)
     action = _OBJECT_ACTION.match(predicate) or _OTHER_ACTION_WITH_OBJECT.match(predicate)
     if action:
         return predicate[action.end(1):].startswith(("式", "型", "性", "的"))
@@ -2716,6 +2730,9 @@ class VerdictEngine:
                     continue
             # An operating status for a different object does not negate the event.
             status = _OPERATION_PREDICATE.search(clause)
+            if status and _location_description(clause):
+                # A nominal status cannot supply polarity after a foreign reply is removed.
+                continue
             if status and status.end() == len(clause):
                 obj = clause[:status.start()].removeprefix(subject).removeprefix("原有")
                 if obj and obj not in event and not any(marker in obj for marker in CLAIM_NEGATION_MARKERS):
@@ -2891,7 +2908,7 @@ class VerdictEngine:
                         # clause does not change the last reported proposition.
                         for prior in range(index - 1, -1, -1):
                             mention = original[prior].strip()
-                            if _OPERATION_PREDICATE.search(mention):
+                            if _OPERATION_PREDICATE.search(mention) and not _location_description(mention):
                                 break
                             reported = report.fullmatch(mention)
                             if reported:
