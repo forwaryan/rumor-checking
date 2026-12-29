@@ -61,6 +61,14 @@ def test_single_source_contradicts_exact_quantity(claim, text):
     ('城际列车执行3元起步价，市内公交全程最高8元。', 'conflicting'),
     ('城际列车执行3元起步价，市内公交票价2元，全程最高8元。', 'conflicting'),
     ('城际列车执行3元起步价，市内公交票价2元，城际列车全程最高8元。', 'refuted'),
+    ('城际列车执行3元起步价，城际列车接驳公交票价2元，全程最高8元。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元尚未证实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元的说法不实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元，价格保持不变。', 'refuted'),
+    ('城际列车执行3元起步价，全程最高8元，尚未证实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元，该上限不实。', 'conflicting'),
+    ('城际列车执行3元起步价，全程最高8元，消息不实。', 'conflicting'),
+    ('城际列车执行3元起步价，城际列车全程最高8元。', 'refuted'),
 ])
 def test_fare_ceiling_must_apply_to_the_same_service(text, expected):
     item = evidence(text).model_copy(update={'title': '城际列车票价维持3元起步'})
@@ -73,6 +81,9 @@ def test_fare_ceiling_must_apply_to_the_same_service(text, expected):
 @pytest.mark.parametrize('text', [
     '青松公司招聘100人，另招聘300人，合计400人。',
     '青松公司招聘100人，另招聘300人。',
+    '青松公司招聘100人，另聘300人。',
+    '青松公司招聘100人，另录用300名。',
+    '青松公司招聘100人，另有300人入职。',
     '青松公司招聘100人，合计400人。',
 ])
 def test_partial_recruitment_count_cannot_refute_total(text):

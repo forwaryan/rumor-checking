@@ -1818,6 +1818,9 @@ class VerdictEngine:
             supporting.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
             refuting.sort(key=lambda item: TIER_PRIORITY.get(item.source_tier, 99))
 
+        # Preserve recency and tier ordering before choosing one citation per URL.
+        supporting = self._unique_evidence(supporting)
+        refuting = self._unique_evidence(refuting)
         # Only weigh a quantitative conflict against evidence we've already
         # deemed on-topic for this claim (subject-anchor + term overlap). Scanning
         # the raw pool let an unrelated source's number masquerade as a conflict —
@@ -2121,8 +2124,7 @@ class VerdictEngine:
         # is explicitly shared. Never infer a new actor from an adverb.
         if ENTITY_PATTERN.search(between) and not _SHARED_SUBJECT.search(between):
             return ""
-        if (subject.endswith(("大学", "学校")) and "院方" in between
-                or subject.endswith("医院") and "校方" in between):
+        if VerdictEngine._different_institution_role(subject, between):
             return ""
         # Resolve the scope of the assertion before discarding another action.
         action, _, rest = tail.replace(",", "，").partition("，")
@@ -2265,6 +2267,11 @@ class VerdictEngine:
         return segment
 
     @staticmethod
+    def _different_institution_role(subject: str, text: str) -> bool:
+        return (subject.endswith(("大学", "学校")) and "院方" in text
+                or subject.endswith("医院") and "校方" in text)
+
+    @staticmethod
     def _event_assertions(
         text: str, subject: str, event: str, event_pattern: re.Pattern[str] | None,
     ) -> list[str]:
@@ -2284,6 +2291,11 @@ class VerdictEngine:
                 continue
             previous = "，".join(clauses[start:index])
             if not predicate.search(previous) or _REPORT_REFERENCE.search(previous):
+                continue
+            if VerdictEngine._different_institution_role(subject, clause[:match.start()]):
+                # A different speaker cannot qualify the earlier assertion.
+                parts.append(previous)
+                start = index + 1
                 continue
             if not clause.startswith(subject):
                 # An omitted actor inherits only the most recent institution.
@@ -2639,25 +2651,34 @@ class VerdictEngine:
         if expected.attribute == "recruitment":
             # A count can be a component of a total, even if the additional
             # hires or the total lack an explicit company name.
-            counts = [m for m in _measurements(item.snippet) if m.unit == expected.unit and not m.denied
-                      and (m.attribute == expected.attribute or "total" in m.scope)]
+            counts = [m for m in _measurements(item.snippet) if m.unit == expected.unit and not m.denied]
             if len(counts) != 1 or counts[0] != different[0]:
                 return False
             return any(_measurements(clause) == counts for clause in re.split(r"[，,。；;]", item.snippet))
-        if expected.attribute == "price" and re.search(r"票价(?:仍|继续)?(?:维持|保持)", item.title):
+        if expected.attribute == "price" and re.search(
+            rf"{re.escape(expected.context)}票价(?:仍|继续)?(?:维持|保持)", item.title,
+        ):
             # A bare ceiling inherits the immediately preceding service only.
             # Another fare between the two clauses ends that attribution.
             for sentence in re.split(r"[。！？!?；;]", item.snippet):
-                previous = ""
-                for clause in re.split(r"[，,]", sentence):
+                clauses = re.split(r"[，,]", sentence)
+                for index, clause in enumerate(clauses):
                     ceiling = clause.removeprefix(expected.context)
-                    if (clause.startswith(expected.context) or previous.startswith(expected.context)) and re.match(
-                        r"全程(?:最高|最多|不超过)", ceiling,
-                    ):
-                        if any(m.bounded and not m.denied and m.unit == expected.unit and m.value < expected.value
-                               for m in _measurements(ceiling)):
-                            return True
-                    previous = clause
+                    if not re.fullmatch(rf"全程(?:最高|最多|不超过){_MEASUREMENT.pattern}", ceiling):
+                        continue
+                    if clause == ceiling:
+                        previous = clauses[index - 1] if index else ""
+                        if not re.fullmatch(
+                            rf"{re.escape(expected.context)}(?:执行|票价(?:维持|保持|为)?){_MEASUREMENT.pattern}(?:起步价?)?",
+                            previous,
+                        ):
+                            continue
+                    following = clauses[index + 1] if index + 1 < len(clauses) else ""
+                    if (_REPORT_QUALIFIER.search(following) or _REPORT_CHECK.search(following)
+                            or re.match(rf"(?:{_REPORT_REFERENCE.pattern}|该上限|该价格)?(?:不实|不属实|有误|待定)", following)):
+                        continue
+                    if any(m.unit == expected.unit and m.value < expected.value for m in _measurements(ceiling)):
+                        return True
         return False
 
     def _detect_quantitative_conflict(

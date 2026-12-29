@@ -332,6 +332,10 @@ def test_explicit_subject_needs_event_and_local_polarity(claim, snippet, expecte
     ('青松大学停课', ['青松大学刚刚宣布停课，青松大学发布其他消息，校方明确否认。'], 'supported', [0]),
     ('青松大学停课', ['青松大学发布公告，院方明确否认停课。'], 'insufficient', []),
     ('青松大学停课', ['青松大学停课，院方明确否认停课。'], 'supported', [0]),
+    ('青松大学停课', ['青松大学停课，院方明确否认停课的消息。'], 'supported', [0]),
+    ('青松大学停课', ['青松大学停课，校方明确否认停课的消息。'], 'refuted', [0]),
+    ('青松医院恢复夜诊', ['青松医院恢复夜诊，校方明确否认恢复夜诊的消息。'], 'supported', [0]),
+    ('青松医院恢复夜诊', ['青松医院恢复夜诊，院方明确否认恢复夜诊的消息。'], 'refuted', [0]),
     ('青松医院恢复夜诊', ['青松医院恢复夜诊，校方明确否认恢复夜诊。'], 'supported', [0]),
     ('青松医院恢复夜诊', ['青松医院恢复夜诊，院方明确否认恢复夜诊。'], 'conflicting', [0]),
 ])
@@ -1367,7 +1371,7 @@ def test_non_fact_claims_get_insufficient():
 def _supporting_item(*, title: str, published_at: str | None, tier: str = "A") -> EvidenceItem:
     return EvidenceItem(
         title=title,
-        url=f"https://news.example.com/{title}",
+        url=f"https://news.example.com/{published_at}/{title}",
         source_name="财经日报",
         published_at=published_at,
         snippet=title,
@@ -1386,6 +1390,28 @@ def _refuting_item(*, title: str, published_at: str, tier: str = "A") -> Evidenc
         relevance_reason="直接相关的否定证据。",
         source_tier=tier,
     )
+
+
+@pytest.mark.parametrize(('snippet', 'verdict'), [
+    ('青松大学停课。', 'supported'), ('青松大学并未停课。', 'refuted'),
+    ('青松公司招聘400人。', 'supported'),
+])
+def test_repeated_url_does_not_raise_confidence(snippet, verdict):
+    claim = snippet.replace('并未', '').rstrip('。')
+    item = _supporting_item(title='公开信息', published_at='2026-03-01').model_copy(update={'snippet': snippet})
+    duplicate = item.model_copy(update={'title': '报道', 'published_at': '2026-03-02'})
+    other = duplicate.model_copy(update={'url': 'https://example.com/independent'})
+    for sources, confidence, urls in [
+        ([item, duplicate], 'medium', [item.url]),
+        ([item, duplicate, other], 'high', [item.url, other.url]),
+    ]:
+        result = VerdictEngine().evaluate(
+            request=AnalyzeRequest(raw_input=claim, mock_evidence=sources),
+            event=NormalizedEvent(raw_input=claim, summary=claim, input_type='text_news'),
+            claims=[ClaimItem(claim=claim, claim_type='fact')],
+        )[0][0]
+        assert (result.verdict, result.confidence) == (verdict, confidence)
+        assert [e.url for e in result.evidence] == urls
 
 
 def test_time_sensitive_claim_surfaces_newest_supporting_evidence_first():
