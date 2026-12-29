@@ -2363,26 +2363,35 @@ class VerdictEngine:
             clause = parts[index].strip()
             if not clause:
                 continue
-            if _OPERATION_PREDICATE.search(clause):
+            state = _OPERATION_PREDICATE.search(clause)
+            if state:
                 if answering:
                     assertions.clear()
                     answering = False
                 assertions.append(index)
-                continue
-            reference = _OPERATION_REFERENCE.match(clause)
-            reply = clause[reference.end():] if reference else clause
+                # A report attached to the predicate belongs to this assertion,
+                # just like a reply separated by a comma or a full stop.
+                reply = clause[state.end():].strip().removeprefix("的").strip()
+                if not _REPORT_REFERENCE.match(reply):
+                    continue
+                reference = None
+            else:
+                reference = _OPERATION_REFERENCE.match(clause)
+                reply = clause[reference.end():] if reference else clause
             denied = _REPORT_DENIAL.fullmatch(reply) or (reference and _ORDERED_DENIAL.fullmatch(clause))
             report = _REPORT_REFERENCE.match(reply)
             qualification = reply[report.end():] if report else reply
             uncertain = not denied and (
                 _REPORT_CHECK.fullmatch(reply) or _REPORT_QUALIFIER.fullmatch(qualification)
-                or re.fullmatch(rf"{_REPORT_REFERENCE.pattern}疑似谣言", clause)
+                or not reference and re.fullmatch(rf"{_REPORT_REFERENCE.pattern}疑似谣言", reply)
             )
             if not (denied or uncertain or _REPORT_CONFIRMATION.fullmatch(reply)):
                 assertions.clear()
                 continue
             answering = True
-            if reference and len(assertions) >= 2:
+            if state:
+                antecedent = index
+            elif reference and len(assertions) >= 2:
                 position = -2 if reference[1] == "前者" else -1
                 antecedent = assertions[position]
                 addressed.add(antecedent)
@@ -2394,7 +2403,7 @@ class VerdictEngine:
                 parts[index] = ""
                 continue
             replies.setdefault(antecedent, set()).add(None if uncertain else bool(denied))
-            parts[index] = ""
+            parts[index] = clause[:state.end()] if state else ""
         for index, outcomes in replies.items():
             if None in outcomes or len(outcomes) > 1:
                 # Preserve the actor for a following object with an omitted subject.

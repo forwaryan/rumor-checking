@@ -497,8 +497,48 @@ def test_operation_reply_scope_and_clarification(claim, snippet, expected):
     _assert_polarity(claim, '林海地铁正常运行？', snippet, expected)
 
 
+@pytest.mark.parametrize(('state', 'negative'), [('正常运行', False), ('未正常运行', True)])
+@pytest.mark.parametrize('negative_claim', [False, True])
+@pytest.mark.parametrize('separator', ['的', '，', '。'])
+@pytest.mark.parametrize('reply', ['消息不实', '消息属实', '消息尚未核实'])
+@pytest.mark.parametrize('prefix', ['', '消息属实，消息不实。'])
+def test_operation_clarification_with_report(state, negative, negative_claim, separator, reply, prefix):
+    title = '林海地铁正常运行？' if prefix else '公开信息'
+    claim = '林海地铁' + ('未' if negative_claim else '') + '正常运行'
+    snippet = f'{prefix}林海地铁澄清：{state}{separator}{reply}。'
+    expected = 'insufficient'
+    if reply != '消息尚未核实':
+        refuted = negative ^ negative_claim ^ (reply == '消息不实')
+        expected = 'refuted' if refuted else 'supported'
+    _assert_polarity(claim, title, snippet, expected)
+
+
+@pytest.mark.parametrize(('claim', 'snippet', 'expected'), [
+    ('林海地铁正常运行', '林海地铁未正常运行的消息不实。', 'supported'),
+    ('林海地铁正常运行', '林海地铁澄清:运行不正常的说法不属实。', 'supported'),
+    ('林海地铁正常运行', '林海地铁澄清无法继续正常运行的传闻系谣言。', 'supported'),
+    ('林海地铁正常运行', '林海地铁澄清：运行正常的报道未经证实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁澄清：未正常运行的消息疑似谣言。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁澄清：未正常运行的消息不实，消息属实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁澄清：未正常运行的消息不实。该消息尚未核实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁澄清：未正常运行的消息不实，消息不实。', 'supported'),
+    ('林海地铁正常运行', '东湾地铁澄清：未正常运行的消息不实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁售票机未正常运行的消息不实。', 'insufficient'),
+    ('林海地铁正常运行', '林海地铁正常运行，东湾地铁澄清：正常运行的消息不实。', 'supported'),
+    ('东湾地铁正常运行', '林海地铁正常运行，东湾地铁澄清：正常运行的消息不实。', 'refuted'),
+    ('林海地铁正常运行', '林海地铁未正常运行的消息不实，东湾地铁运行不正常。', 'supported'),
+    ('云溪大学宿舍正常运行', '云溪大学食堂正常运行的消息尚未核实，原有宿舍未正常运行的消息不实。', 'supported'),
+    ('云溪大学食堂正常运行', '云溪大学食堂正常运行的消息尚未核实，原有宿舍未正常运行的消息不实。', 'insufficient'),
+])
+def test_operation_report_scope(claim, snippet, expected):
+    _assert_polarity(claim, '公开信息', snippet, expected)
+
+
 @pytest.mark.parametrize('tier', ['B', 'C'])
 @pytest.mark.parametrize(('title', 'snippet'), [
+    ('公开信息', '林海地铁澄清：未正常运行的消息不实。'),
+    ('公开信息', '林海地铁澄清：正常运行的消息不实。'),
+    ('林海地铁正常运行？', '消息属实，消息不实。林海地铁澄清：未正常运行的消息不实。'),
     ('林海地铁正常运行？', '消息属实，消息不实。'),
     ('林海地铁未正常运行？', '消息不实。消息属实。'),
     ('林海地铁正常运行？', '消息属实，消息属实。'),
