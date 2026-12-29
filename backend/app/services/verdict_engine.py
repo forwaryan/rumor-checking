@@ -2764,12 +2764,13 @@ class VerdictEngine:
                 clauses[index:end] = [""] * (end - index)
                 continue
             if target == subject and not foreign_actor:
-                # The object has been bound. Keep the speaker and predicate
-                # together for the subsequent polarity check.
-                prefix = prefix.removesuffix(target)
-                clause = prefix + clause[match.start():]
-                clauses[index] = clause
-                match = predicate.search(clause)
+                # The explicit object identifies the event even when the speaker
+                # is omitted. Keep the denial with that object and avoid a second
+                # subject lookup against the preceding publisher.
+                denial = prefix.removeprefix(subject).removesuffix(target)
+                clauses[index] = subject + denial + clause[match.start():]
+                start = index
+                continue
             if prefix.startswith(subject):
                 # A temporal connector does not turn a named actor into an omission.
                 clauses[index] = prefix + clause[match.start():]
@@ -2788,9 +2789,11 @@ class VerdictEngine:
             # A direct denial by the same speaker retracts its adjacent
             # assertion. A separate status or an explicit return after an
             # intervening institution is handled by the scoped rules above.
-            if (clauses[index - 1] or target == subject) and not report and re.fullmatch(
+            if clauses[index - 1] and not report and re.fullmatch(
                 rf"(?:{re.escape(subject)}|校方|院方)否认", prefix
             ):
+                if foreign_institution(previous.rpartition(subject)[2]):
+                    start = index
                 continue
             # An explicit denial of the report qualifies its original mention.
             if not re.search(rf"(?:否认|辟谣).*{_REPORT_HEAD}", clause):

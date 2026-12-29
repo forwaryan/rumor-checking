@@ -277,18 +277,22 @@ def test_notice_speaker_scope(tier, subject, other, negative, publisher_is_subje
 @pytest.mark.parametrize('subject, other', [('清河医院', '南山诊所'), ('南山诊所', '清河医院')])
 @pytest.mark.parametrize('negative', [False, True])
 @pytest.mark.parametrize('publisher_is_subject', [False, True])
-@pytest.mark.parametrize('speaker_is_subject, target_is_subject', [
-    (True, True), (True, False), (False, True), (False, False),
-])
+@pytest.mark.parametrize('speaker_is_subject', [True, False, None])
+@pytest.mark.parametrize('target_is_subject', [True, False, None])
+@pytest.mark.parametrize('suffix', ['的消息', '的说法', '的传闻', ''])
 def test_notice_with_explicit_object(
-    tier, subject, other, negative, publisher_is_subject, speaker_is_subject, target_is_subject,
+    tier, subject, other, negative, publisher_is_subject, speaker_is_subject, target_is_subject, suffix,
 ):
     claim = subject + ('并未' if negative else '') + '开通夜诊'
     publisher = subject if publisher_is_subject else other
-    speaker = subject if speaker_is_subject else other
-    target = subject if target_is_subject else other
-    snippet = f'{subject}开通夜诊，{publisher}发布通告，随后{speaker}否认{target}开通夜诊的消息'
-    expected = 'refuted' if negative != target_is_subject else 'supported'
+    speaker = '' if speaker_is_subject is None else (subject if speaker_is_subject else other)
+    target = '' if target_is_subject is None else (subject if target_is_subject else other)
+    snippet = f'{subject}开通夜诊，{publisher}发布通告，随后{speaker}否认{target}开通夜诊{suffix}'
+    owner = target or speaker or publisher
+    expected = 'refuted' if negative != (owner == subject) else 'supported'
+    if not speaker and not target and not suffix and publisher == subject:
+        # An independent bare denial after an announcement can conflict with the first fact.
+        expected = 'conflicting'
     _check_institution_claim(claim, snippet, tier, expected)
 
 
