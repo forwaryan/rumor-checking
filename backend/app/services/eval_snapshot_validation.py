@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from pathlib import Path
 
+from backend.app.services.retrieval_url import retrieval_url_identity
+
 VERDICTS = {"supported", "refuted", "insufficient", "conflicting"}
 CLAIM_TYPES = {"fact", "opinion", "prediction", "unverifiable"}
 
@@ -110,6 +112,21 @@ def validate_snapshot(data: object, *, path: Path) -> None:
                 f"{field}.evidence", "non-insufficient gold must include evidence")
         evaluation = claim.get("evaluation", {})
         require(isinstance(evaluation, dict), f"{field}.evaluation", "must be an object")
+        if "forbidden_evidence_urls" in evaluation:
+            forbidden = evaluation["forbidden_evidence_urls"]
+            forbidden_field = f"{field}.evaluation.forbidden_evidence_urls"
+            require(isinstance(forbidden, list), forbidden_field, "must be an array")
+            allowed_identities = {retrieval_url_identity(url) for url in urls}
+            seen_identities: set[str] = set()
+            for url_index, url in enumerate(forbidden):
+                url_field = f"{forbidden_field}[{url_index}]"
+                require(text(url) and url == url.strip(), url_field, "must be nonempty URL text without padding")
+                identity = retrieval_url_identity(url)
+                require(identity is not None, url_field, "must be a valid HTTP(S) URL")
+                require(url in retrieval_urls, url_field, "absent from retrieval_results")
+                require(identity not in allowed_identities, url_field, "overlaps allowed evidence")
+                require(identity not in seen_identities, url_field, "duplicate forbidden evidence URL")
+                seen_identities.add(identity)
         for key in ("score_confidence", "require_high_trust", "require_dated_evidence"):
             if key in evaluation:
                 require(isinstance(evaluation[key], bool), f"{field}.evaluation.{key}", "must be boolean")
