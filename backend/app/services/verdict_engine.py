@@ -918,6 +918,9 @@ _COMPLETION_WHEN = r"(?:随后|之后|此前|近日|截至目前|目前|至今|�
 _COMPLETION_TIME = rf"{_COMPLETION_WHEN}(?:现已|已|已经|曾|再次)?"
 _COMPLETION_MODIFIER = r"(?:正式|明确|公开|郑重|坚决|直接|当即|严正|明确地|正式地)?(?:予以)?"
 _COMPLETION_REPLY = rf"{_COMPLETION_TIME}{_COMPLETION_MODIFIER}"
+_COMPLETION_NEGATIVE = r"(?:尚未|并未|未能|未|没有|否认(?:已|已经)?)完成"
+_COMPLETION_POSITIVE = r"(?:确认|证实|宣布|目前|现|已|已经|业已|正式|顺利|成功)*完成"
+_COMPLETION_STATE = rf"(?:{_COMPLETION_POSITIVE}|{_COMPLETION_REPLY}{_COMPLETION_NEGATIVE})"
 _COMPLETION_VERB = r"(?:否认|辟谣|确认|证实)"
 # An atomic connector prevents a failed predicate check from retrying only part of 并且.
 _COMPLETION_JOIN = r"(?>(?:并且|并(?!购|非|不)|且)(?:同时)?|同时)"
@@ -2183,6 +2186,23 @@ class VerdictEngine:
         )
 
     @staticmethod
+    def _completion_questions(segment: str, claim: re.Match[str]) -> list[str]:
+        # Each question takes only the following reply. A named assertion in
+        # the reply is independent evidence, even when separated by a comma.
+        if "？" not in segment:
+            return [segment]
+        actor, action, obj = claim.groups()
+        assertion = rf"{re.escape(actor)}{_COMPLETION_STATE}{re.escape(action)}了?{re.escape(obj)}(?=$|[，,])"
+        parts = re.split(r"([^，,？]+？)", segment)
+        result = [parts[0].rstrip("，,")]
+        for index in range(1, len(parts), 2):
+            answer = parts[index + 1].strip("，,")
+            clauses = re.split(rf"[，,](?={assertion})", answer)
+            result.append(parts[index] + clauses[0])
+            result.extend(clauses[1:])
+        return result
+
+    @staticmethod
     def _completion_segment(segment: str, claim: re.Match[str]) -> str:
         # A plan identifies the transaction. Only a completion statement about
         # that transaction establishes its outcome, including for generic actors.
@@ -2206,9 +2226,24 @@ class VerdictEngine:
             rf"{_COMPLETION_JOIN}(?:{_COMPLETION_INTRO})?\s*[，,：:]?\s*",
             r"\1，", segment,
         )
+        # A question supplies an antecedent, but only its answer supplies a stance.
+        question, mark, answer = segment.partition("？")
+        negative = _COMPLETION_NEGATIVE
+        predicate = rf"{re.escape(action)}了?{re.escape(obj)}"
+        if mark:
+            question = question.removesuffix("吗")
+            question = re.sub(rf"^((?:网传|据传)?{re.escape(actor)})是否", r"\1", question)
+            assertion = rf"{re.escape(actor)}{_COMPLETION_STATE}{predicate}"
+            # A complete answer stands on its own, including after an unrelated question.
+            if re.match(rf"{assertion}(?=$|[，,])", answer) or not re.fullmatch(
+                rf"(?:网传|据传)?{assertion}", question,
+            ):
+                mark = ""
+                segment = answer
+            else:
+                segment = question + "，" + answer
         match = re.search(
-            rf"{re.escape(actor)}(?P<state>[^，,]*?){re.escape(action)}(?:了)?{re.escape(obj)}(?=$|[，,])",
-            segment,
+            rf"{re.escape(actor)}(?P<state>[^，,]*?){predicate}(?=$|[，,])", segment,
         )
         target = VerdictEngine._completion_target(claim)
         # A bare quoted proposition can also match the transaction search.
@@ -2233,11 +2268,11 @@ class VerdictEngine:
             return ""
         # Match the whole completion predicate, then keep its adjacent
         # clarification in scope before choosing a stance.
-        negative = r"(?:尚未|并未|未能|未|没有|否认(?:已|已经)?)完成"
         result = ""
-        if re.fullmatch(rf"{_COMPLETION_REPLY}{negative}", state):
+        negative_question = bool(mark and re.fullmatch(rf"{_COMPLETION_REPLY}{negative}", state))
+        if not mark and re.fullmatch(rf"{_COMPLETION_REPLY}{negative}", state):
             result = "并未" + claim[0]
-        elif re.fullmatch(r"(?:确认|证实|宣布|目前|现|已|已经|业已|正式|顺利|成功)*完成", state):
+        elif not mark and re.fullmatch(_COMPLETION_POSITIVE, state):
             if not re.search(r"网传|传闻|传言|据传", segment[:match.start()]):
                 result = claim[0]
         reference = rf"(?:该笔|该项|该|这笔|此次)?(?:交易|{re.escape(action)})?"
@@ -2280,15 +2315,25 @@ class VerdictEngine:
             )
             if not match and not re.search(target, clause):
                 break
+            # A short reply refers to the question as phrased. An explicit
+            # completed proposition has its own polarity, even after a negative question.
+            reverse = negative_question and not re.search(target, clause)
             if reply:
                 verb = reply["active"] or reply["passive"]
-                if verb in ("否认", "辟谣"):
+                denied = verb in ("否认", "辟谣")
+            elif re.fullmatch(rf"{report_target}{_COMPLETION_FALSE}", clause) or (
+                mark and _REPORT_DENIAL.fullmatch(clause)
+            ):
+                denied = True
+            elif re.fullmatch(rf"{report_target}{_COMPLETION_TRUE}", clause) or (
+                mark and _REPORT_CONFIRMATION.fullmatch(clause)
+            ):
+                denied = False
+            else:
+                denied = None
+            if denied is not None:
+                if denied != reverse:
                     return "并未" + claim[0]
-                result = claim[0]
-                continue
-            if re.fullmatch(rf"{report_target}{_COMPLETION_FALSE}", clause):
-                return "并未" + claim[0]
-            if re.fullmatch(rf"{report_target}{_COMPLETION_TRUE}", clause):
                 result = claim[0]
                 continue
             if re.fullmatch(rf"{reference}(?:目前|至今|仍|还)*{negative}", clause) or re.fullmatch(
@@ -2708,6 +2753,8 @@ class VerdictEngine:
             # Keep a directly adjacent report reference with the assertion.
             segment_text = re.sub(rf"[。！!；;](?={_REPORT_REFERENCE.pattern})", "，", segment_text)
         if completion:
+            # Preserve the question boundary, including the title/body separator.
+            segment_text = re.sub(r"[？?]。?\s*", "？", segment_text)
             speaker = self._completion_speaker(completion["actor"])
             target = self._completion_target(completion)
             # Join only after the transaction, never after an unrelated title.
@@ -2720,6 +2767,12 @@ class VerdictEngine:
             )
         if school_closure:
             segments = _school_closure_clauses(segment_text, anchor_context_norm, school_closure)
+        elif completion:
+            segments = [
+                (part, anchor_context_norm)
+                for text in re.split(r"[。！!；;\n]", segment_text)
+                for part in self._completion_questions(text, completion)
+            ]
         else:
             segments = [(text, anchor_context_norm) for text in re.split(r"[。！？!?；;\n]", segment_text)]
         previous_unconfirmed = False
